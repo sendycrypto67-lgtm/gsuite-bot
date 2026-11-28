@@ -1978,14 +1978,13 @@ def create_order_and_show_qris(chat_id, username):
                     "Pesanan: %s\n"
                     "Produk: %s - %s akun\n"
                     "Total Bayar: %s\n"
-                    "Termasuk fee QRIS: %s\n"
                     "\n"
                     "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
                     "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
                     "\n"
                     "Ketik /batal untuk membatalkan pesanan ini." % (
                         order_id, product.get("name"), quantity,
-                        rp(pay_total), rp(pay_fee)))
+                        rp(pay_total)))
             kb = inline_keyboard([
                 [("❌ Batalkan", "batalkan")],
             ])
