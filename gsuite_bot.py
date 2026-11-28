@@ -730,13 +730,16 @@ def ipaymu_download_qr(qr_url, order_id):
         return None
 
 
-# Tarif QRIS dinamis iPaymu (halaman harga resmi, dicek 29 Nov 2026):
-# 0,5% untuk transaksi sampai Rp100.000, 0,7% di atasnya, cair H+2.
+# Tarif QRIS dinamis iPaymu (halaman harga resmi + dashboard, dicek
+# 29 Nov 2026): 0,5% untuk transaksi sampai Rp100.000, 0,7% di
+# atasnya, cair H+2. Akun ini pencairan H+0 (instan), tambah 1,8%:
+# jadi 2,3% sampai Rp100.000 dan 2,5% di atasnya. Terbukti dari
+# dashboard: order Rp2.011 dipotong Rp47 (2,3%), terima Rp1.964.
 # Fee dibebankan ke pembeli seperti bot MM: pembeli bayar harga + fee,
 # supaya yang diterima merchant tetap sama dengan harga jual.
 IPAYMU_FEE_THRESHOLD = 100000
-IPAYMU_FEE_LOW = 0.005
-IPAYMU_FEE_HIGH = 0.007
+IPAYMU_FEE_LOW = 0.023
+IPAYMU_FEE_HIGH = 0.025
 
 
 def ipaymu_fee_rate(gross):
@@ -748,13 +751,15 @@ def ipaymu_gross_up(net):
     """Dari harga jual (yang harus diterima merchant), hitung (gross,
     fee) yang harus dibayar pembeli: gross terkecil sehingga setelah
     iPaymu memotong fee dari gross, merchant tetap menerima >= net.
-    Tarif dipilih dari gross-nya, bukan dari net, karena iPaymu
-    mengenakan tarif dari nominal transaksi (order Rp100.000 yang
-    digross-up jadi Rp100.503 sudah kena tarif 0,7%, bukan 0,5%)."""
-    gross = (net * 1000 + 994) // 995  # tarif 0,5%
+    Berlaku untuk SEMUA nominal: tarif dipilih dari gross-nya, bukan
+    dari net, karena iPaymu mengenakan tarif dari nominal transaksi
+    (order Rp100.000 yang digross-up sudah kena tarif 2,5%, bukan
+    2,3%). iPaymu membulatkan fee ke atas, jadi
+    gross = ceil(net / (1 - tarif))."""
+    gross = (net * 1000 + 976) // 977  # tarif 2,3%
     if gross <= IPAYMU_FEE_THRESHOLD:
         return gross, gross - net
-    gross = (net * 1000 + 992) // 993  # tarif 0,7%
+    gross = (net * 1000 + 974) // 975  # tarif 2,5%
     return gross, gross - net
 
 
