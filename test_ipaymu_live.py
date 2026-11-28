@@ -18,7 +18,7 @@ if res.get("ok"):
     print("    balance field present:", "Balance" in data or "balance" in data)
 
 # 2) Buat pembayaran tes Rp2.000
-order = {"order_id": "TEST-GSB-001", "buyer_username": "Budi Santoso",
+order = {"order_id": "GSB-20261129-7F3A9C", "buyer_username": "Budi Santoso",
          "product_name": "GSuite Regular 1 Hari", "quantity": 10,
          "sell_each": 200, "sell_total": 2000}
 res = b.ipaymu_create_qris(order)
@@ -32,7 +32,7 @@ if res.get("ok"):
           "| QrString present:", bool(qr_str), "| pay Url present:", bool(pay_url),
           "| expired:", expired)
     if qr_url:
-        p = b.ipaymu_download_qr(qr_url, "TEST-GSB-001")
+        p = b.ipaymu_download_qr(qr_url, "GSB-20261129-7F3A9C")
         print("    QR download:", "OK (%s bytes)" % len(open(p, "rb").read()) if p else "FAILED")
         if p:
             os.remove(p)
