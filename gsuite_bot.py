@@ -632,6 +632,13 @@ def ipaymu_create_qris(order):
         "price": [order.get("sell_each") or 0],
         "referenceId": order.get("order_id"),
         "comments": order.get("order_id"),
+        # notifyUrl WAJIB menurut dokumen resmi iPaymu (tabel parameter:
+        # Mandatory Y) dan dikirim library resmi di directPayment().
+        # Domain ini sudah di-whitelist di dashboard iPaymu (Domain tambahan).
+        # Bot tidak memakai callback (polling status), jadi URL ini hanya
+        # memenuhi syarat wajib; notifikasi POST iPaymu ke halaman statis
+        # ini diabaikan.
+        "notifyUrl": "https://sendycrypto67-lgtm.github.io/sendy-store/",
         "expired": 1,
         "expiredType": "hours",
     }
