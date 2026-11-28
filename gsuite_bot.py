@@ -622,8 +622,12 @@ def ipaymu_create_qris(order):
     body = {
         "account": IPAYMU_VA,
         "name": buyer or "Pembeli",
-        "email": "sendycrypto67@gmail.com",
-        "phone": "081324702456",
+        # Email/telp pembeli: diisi dari order kalau ada (nanti dari data
+        # pembeli asli), kalau tidak ada pakai kontak merchant sebagai
+        # fallback. Catatan: iPaymu menolak 406 "Suspicious buyer" kalau
+        # kontak pembeli sama dengan kontak merchant (dites 29 Nov 01:15).
+        "email": order.get("buyer_email") or "sendycrypto67@gmail.com",
+        "phone": order.get("buyer_phone") or "081324702456",
         "amount": order.get("sell_total") or 0,
         "paymentMethod": "qris",
         "paymentChannel": "qris",
