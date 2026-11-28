@@ -1,0 +1,2721 @@
+#!/usr/bin/env python3
+"""Bot GSuite reseller @Bahangarapan_bot - meniru bot supplier @mmproject_gsuite_bot.
+
+Dibangun 27 Nov 2026 untuk VPS Altare (container proot, tanpa systemd/docker).
+Pola sama seperti vps_bot.py (Ngopibang): Python stdlib saja (urllib, json),
+polling getUpdates, tanpa library telegram.
+
+REBUILD 28 Nov 2026: duplikat 100% @mmproject_gsuite_bot, update real-time.
+TAMPILAN (meniru @mmproject_gsuite_bot, "MM PROJECT - GSUITE"):
+  - /start: foto banner (banner.jpg, "BELI GSUITE PREMIUM") + caption
+    "🌐 BELI GSUITE PREMIUM" + info user + Total Transaksi + Bronze label
+    + seksi STOCK (total Regular + rincian 1H/3H/7H, rincian hidden when
+    3H and 7H stock are both 0) + HARGA + STATISTIK
+    (order, user, akun created, hotmail terjual, Uptime).
+  - Menu utama (inline, urutan persis supplier): Order / History, Info,
+    Saldo: Rp0, Settings / S&K, Gabung Reseller, Refresh Stock.
+    No renewal feature: the MM reseller portal has no renewal at all
+    (decided by Sendy 28 Nov 2026), so that button is not built.
+  - Hamburger (menu garis tiga): /start, /info, /reseller, /admin.
+    /admin hanya untuk admin (Sendy); selain admin dijawab "Akses Ditolak".
+  - Order: pilih produk (GSuite / YouTube B / Hotmail) -> ringkasan
+    pesanan dengan tombol jumlah (10/20/50/100/200/500, default 10,
+    min 10 akun) atau ketik jumlah manual, durasi (1 / 3 / 7 / 35 hari),
+    tipe (Berurut / Acak), Domain Otomatis, Password acak otomatis,
+    total live (jumlah x harga jual) -> Bayar -> foto QRIS statis +
+    total -> pembeli kirim bukti FOTO -> admin konfirmasi (bot cek saldo
+    reseller dulu) -> bot buat akun ke MM dan kirim sebagai file .txt +
+    tombol "Lihat Email Saja". YouTube B adalah pilihan Order sendiri
+    (durasi 35 hari), bukan cuma opsi tersembunyi di dalam GSuite.
+    YouTube dan YouTube B sedang maintenance di supplier, tidak dijual.
+  - Gabung Reseller: pendaftaran saja (bukan sistem saldo reseller
+    terpisah). Bot mencatat calon reseller dan memberitahu admin.
+  - Broadcast: /broadcast kirim pesan ke semua pengguna; otomatis kirim
+    "STOK GSUITE READY" saat Regular/Hotmail restock, dan "BOT ON!!!"
+    ke admin saat bot nyala.
+  - Settings: pilih Workspace (Regular / YouTube B), Domain, Password.
+  - S&K: carousel 5 halaman (Ringkasan, Bonus & Kuota, Garansi & Akun
+    YouTube, Info Produk, Tips & Disclaimer). Bronze label for all users,
+    no member ranking system.
+  - History: 10 transaksi terakhir (ID, tanggal, total, status).
+  - Refresh Stock: edit caption /start dengan stok live terbaru.
+
+HARGA JUAL DIPUTUSKAN SENDY 28 NOV 2026 (final, jangan diubah tanpa dia):
+  - Untung Rp50/akun Regular semua durasi:
+    Regular 1 Hari Rp200, 3 Hari Rp400, 7 Hari Rp600 per akun
+    (modal 150 / 350 / 550).
+  - Untung Rp200/akun Hotmail: jual Rp1.000/akun (modal 800, min 200).
+  - YouTube B 35 Hari: jual Rp2.100/akun (modal 2.000) tapi sedang
+    maintenance di supplier, jadi TIDAK dijual sampai tersedia lagi.
+  Harga MODAL supplier TIDAK PERNAH tampil ke pembeli, hanya admin yang
+  melihatnya di pesan konfirmasi. Teks internal tidak ada di pesan pembeli.
+
+ALUR BELAKANG (tetap seperti sebelumnya):
+  1. Pembeli /start -> katalog LIVE dari GET /products (publik, tanpa key).
+  2. Pembeli pilih produk dan jumlah -> bot cek stok live lagi -> Ringkasan
+     -> QRIS statis -> pembeli transfer, kirim screenshot bukti bayar.
+  3. Bot teruskan bukti ke admin -> admin tap Konfirmasi / Tolak.
+  4. Kalau admin konfirmasi, bot POST /orders ke MM Project dengan
+     idempotency_key unik (= order_id), timeout 300 detik, lalu kirim
+     daftar akun ke pembeli + simpan trx_id.
+
+PEMBAYARAN: QRIS dinamis iPaymu dicek OTOMATIS (polling tiap 30 detik);
+kalau iPaymu tidak dikonfigurasi atau pembuatan QRIS gagal, bot jatuh
+ke QRIS statis dan verifikasi bukti tetap MANUAL oleh admin.
+
+PREFERENSI PEMBELI (disimpan per chat di prefs.json, dipakai saat order):
+  - Workspace: Regular (1 Hari) atau YouTube B (35 Hari).
+  - Domain: Otomatis atau pilih dari GET /domains.
+  - Password: Acak (supplier) atau ketik sendiri (min 8 karakter, tanpa spasi).
+  - Tipe: Urut (email_style berurut) / Acak (email_style acak).
+
+KONFIGURASI: isi file .env di folder yang sama (lihat .env.example).
+JANGAN hardcode token/key di file ini. Bot tidak akan jalan tanpa BOT_TOKEN.
+Jalankan (setelah .env diisi):
+  nohup python3 /root/gsuite-bot/gsuite_bot.py > /root/gsuite-bot/bot.log 2>&1 &
+Tes tanpa token:
+  python3 -m py_compile gsuite_bot.py
+  python3 gsuite_bot.py --test-products   # GET /products publik, tanpa key
+  python3 gsuite_bot.py --test-config     # cek env ada/tidak, tanpa cetak nilai
+  python3 gsuite_bot.py --set-commands    # atur menu hamburger /start /info /admin
+"""
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import urllib.parse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ENV_FILE = os.path.join(BASE_DIR, ".env")
+ORDERS_FILE = os.path.join(BASE_DIR, "orders.json")
+USERS_FILE = os.path.join(BASE_DIR, "users.json")
+STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
+PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
+STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
+PREFS_FILE = os.path.join(BASE_DIR, "prefs.json")
+STATES_FILE = os.path.join(BASE_DIR, "states.json")
+OFFSET_FILE = os.path.join(BASE_DIR, "offset.json")
+LOG_FILE = os.path.join(BASE_DIR, "gsuite_bot.log")
+
+MM_BASE = "https://apimmprojectgsuite.my.id/api/v1"
+PRODUCTS_URL = MM_BASE + "/products"
+
+# ---------- HARGA JUAL (DIPUTUSKAN SENDY 28 NOV 2026, FINAL) ----------
+# Harga per akun (Rp). Harga modal live dibaca dari GET /products tapi
+# TIDAK PERNAH ditampilkan ke pembeli.
+SELL_PRICE_PER_ACCOUNT = {
+    "regular_1d": 200,      # jual 200/akun (modal 150, untung 50)
+    "regular_3d": 400,      # jual 400/akun (modal 350, untung 50)
+    "regular_7d": 600,      # jual 600/akun (modal 550, untung 50)
+    "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
+    "hotmail": 1000,        # jual 1000/akun (modal 800, untung 200)
+}
+# Jumlah akun yang ditawarkan saat Order (ikut portal reseller MM):
+# GSuite: 10/20/50/100/200/500 (default 10, min 10). Hotmail: 200/500 (min 200).
+# Jumlah ketik manual ditolak kalau di bawah minimum (lihat handle_input_state).
+GSUITE_QUANTITIES = [10, 20, 50, 100, 200, 500]
+HOTMAIL_QUANTITIES = [200, 500]
+DEFAULT_GSUITE_QTY = 10
+DEFAULT_HOTMAIL_QTY = 200
+MIN_GSUITE_QTY = 10
+MIN_HOTMAIL_QTY = 200
+
+
+def fmt_n(n):
+    """Format angka gaya Indonesia: 2754 -> 2.754."""
+    try:
+        return "{:,}".format(int(n)).replace(",", ".")
+    except Exception:
+        return str(n)
+
+
+def log(msg):
+    line = time.strftime("%Y-%m-%d %H:%M:%S") + " " + str(msg)
+    print(line, flush=True)
+    try:
+        with open(LOG_FILE, "a") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def load_env():
+    cfg = {}
+    try:
+        with open(ENV_FILE) as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                cfg[k.strip()] = v.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    # Env OS menimpa file .env.
+    for k in ("BOT_TOKEN", "MM_API_KEY", "ADMIN_CHAT_ID", "QRIS_STATIC_TEXT",
+              "IPAYMU_VA", "IPAYMU_API_KEY", "IPAYMU_PRODUCTION"):
+        if os.environ.get(k):
+            cfg[k] = os.environ[k]
+    return cfg
+
+
+CFG = load_env()
+BOT_TOKEN = CFG.get("BOT_TOKEN", "")
+MM_API_KEY = CFG.get("MM_API_KEY", "")
+try:
+    ADMIN_CHAT_ID = int(CFG.get("ADMIN_CHAT_ID") or 0)
+except ValueError:
+    ADMIN_CHAT_ID = 0
+QRIS_STATIC_TEXT = CFG.get("QRIS_STATIC_TEXT", "")
+# iPaymu QRIS dinamis: VA + API key dari dashboard iPaymu, masuk .env
+# (vault tidak bisa dipakai, iPaymu menandatangani tiap request dengan
+# HMAC turunan). Tanpa keduanya, bot tetap jalan pakai QRIS statis.
+IPAYMU_VA = CFG.get("IPAYMU_VA", "")
+IPAYMU_API_KEY = CFG.get("IPAYMU_API_KEY", "")
+IPAYMU_PRODUCTION = (CFG.get("IPAYMU_PRODUCTION", "true").lower() == "true")
+IPAYMU_ENABLED = bool(IPAYMU_VA and IPAYMU_API_KEY)
+IPAYMU_BASE = ("https://my.ipaymu.com/api/v2" if IPAYMU_PRODUCTION
+               else "https://sandbox.ipaymu.com/api/v2")
+IPAYMU_STORE_URL = "https://sendycrypto67-lgtm.github.io/sendy-store/"
+
+_products_cache = {"at": 0, "data": None}
+_domains_cache = {"at": 0, "data": None}
+
+# Waktu bot mulai, dipakai untuk Uptime di /start (format "1h 0m").
+BOT_START_TIME = time.time()
+
+# Lock untuk semua baca/tulis file JSON, supaya thread sinkronisasi stok
+# tidak menimpa tulisan dari thread polling (lihat _load_json/_save_json).
+# Handler update Telegram sendiri berjalan single-thread.
+DATA_LOCK = threading.RLock()
+
+
+def format_uptime():
+    """Uptime sejak bot mulai, gaya supplier: '1h 0m'."""
+    total = int(time.time() - BOT_START_TIME)
+    hours, rem = divmod(total, 3600)
+    minutes = rem // 60
+    return "%dh %dm" % (hours, minutes)
+
+
+def rp(n):
+    try:
+        return "Rp" + format(int(n), ",").replace(",", ".")
+    except Exception:
+        return "Rp" + str(n)
+
+
+# ---------------- Telegram (stdlib, pola vps_bot.py) ----------------
+
+def _bot_url(method):
+    return "https://api.telegram.org/bot" + BOT_TOKEN + "/" + method
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise RuntimeError("redirect refused")
+
+
+def tg_call(method, params=None, timeout=30):
+    body = json.dumps(params or {}).encode()
+    req = urllib.request.Request(_bot_url(method), data=body, method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode()[:500]
+        except Exception:
+            detail = ""
+        log("tg %s HTTP %s %s" % (method, e.code, detail))
+        return {"ok": False, "error_code": e.code, "description": detail}
+    except Exception as e:
+        log("tg %s error %s" % (method, e))
+        return {"ok": False, "description": str(e)}
+
+
+def send_message(chat_id, text, reply_markup=None):
+    params = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    if reply_markup:
+        params["reply_markup"] = reply_markup
+    return tg_call("sendMessage", params)
+
+
+def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption=None, reply_markup=None):
+    """Kirim file lewat multipart/form-data (stdlib saja, tanpa requests)."""
+    import mimetypes
+    import uuid
+    boundary = uuid.uuid4().hex
+    parts = []
+    parts.append(("--" + boundary).encode())
+    parts.append(("Content-Disposition: form-data; name=\"chat_id\"").encode())
+    parts.append(b"")
+    parts.append(str(chat_id).encode())
+    parts.append(("--" + boundary).encode())
+    parts.append(("Content-Disposition: form-data; name=\"%s\"; filename=\"%s\"" % (field, filename)).encode())
+    parts.append(("Content-Type: %s" % (ctype or mimetypes.guess_type(filename)[0] or "application/octet-stream")).encode())
+    parts.append(b"")
+    parts.append(data_bytes)
+    if caption:
+        parts.append(("--" + boundary).encode())
+        parts.append(("Content-Disposition: form-data; name=\"caption\"").encode())
+        parts.append(b"")
+        parts.append(caption.encode())
+    if reply_markup:
+        parts.append(("--" + boundary).encode())
+        parts.append(("Content-Disposition: form-data; name=\"reply_markup\"").encode())
+        parts.append(b"")
+        parts.append(json.dumps(reply_markup).encode())
+    parts.append(("--" + boundary + "--").encode())
+    parts.append(b"")
+    body = b"\r\n".join(parts)
+    req = urllib.request.Request(_bot_url(method), data=body, method="POST")
+    req.add_header("Content-Type", "multipart/form-data; boundary=" + boundary)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
+            return json.loads(resp.read().decode())
+    except Exception as e:
+        log("%s error %s" % (method, e))
+        return {"ok": False, "description": str(e)}
+
+
+def send_photo(chat_id, path, caption=None, reply_markup=None):
+    with open(path, "rb") as f:
+        data = f.read()
+    return _send_multipart("sendPhoto", chat_id, "photo",
+                           os.path.basename(path), data, "image/jpeg", caption,
+                           reply_markup=reply_markup)
+
+
+def send_document(chat_id, path, caption=None):
+    with open(path, "rb") as f:
+        data = f.read()
+    return _send_multipart("sendDocument", chat_id, "document",
+                           os.path.basename(path), data, "text/plain", caption)
+
+
+def send_qris_photo(chat_id, caption):
+    """Kirim gambar QRIS statis (qris.jpg/png di folder bot) + caption.
+    Balik hasil tg_call apa adanya, supaya pemanggil bisa ambil
+    message_id foto QRIS-nya (untuk dihapus saat batal). Kalau file
+    tidak ada, balik {"ok": False} supaya pemanggil fallback ke teks."""
+    for name in ("qris.jpg", "qris.jpeg", "qris.png"):
+        path = os.path.join(BASE_DIR, name)
+        if os.path.isfile(path):
+            return send_photo(chat_id, path, caption=caption)
+    return {"ok": False, "description": "file qris tidak ada"}
+
+
+def inline_keyboard(rows):
+    # rows: list of list of (text, callback_data) atau (text, url, "url").
+    kb = []
+    for row in rows:
+        line = []
+        for item in row:
+            if len(item) == 3 and item[2] == "url":
+                line.append({"text": item[0], "url": item[1]})
+            else:
+                line.append({"text": item[0], "callback_data": item[1]})
+        kb.append(line)
+    return {"inline_keyboard": kb}
+
+
+def main_menu_keyboard():
+    # Button layout exactly like the supplier bot @mmproject_gsuite_bot.
+    # No renewal button: the MM reseller portal has no renewal feature.
+    # Warna tombol tidak bisa diatur lewat Bot API, jadi tampil standar.
+    rows = [
+        [("🛒 Order", "order"), ("📜 History", "riwayat")],
+        [("ℹ️ Info", "info")],
+        [("💰 Saldo: Rp0", "saldo")],
+        [("⚙️ Settings", "settings"), ("📄 S&K", "sk")],
+        [("🤝 Gabung Reseller", "reseller")],
+        [("🔄 Refresh Stock", "stock")],
+    ]
+    return inline_keyboard(rows)
+
+
+def edit_message(chat_id, message_id, text, reply_markup=None):
+    """Edit pesan yang sudah dikirim (untuk layar toggle ringkasan dan S&K).
+    Mengembalikan hasil tg_call; kalau gagal (misal teks sama), abaikan."""
+    body = {"chat_id": chat_id, "message_id": message_id, "text": text}
+    if reply_markup:
+        body["reply_markup"] = reply_markup
+    return tg_call("editMessageText", body)
+
+
+def delete_message(chat_id, message_id):
+    """Hapus satu pesan bot. Balik hasil tg_call, gagal tidak dilempar."""
+    if not message_id:
+        return {"ok": False, "description": "tanpa message_id"}
+    return tg_call("deleteMessage",
+                   {"chat_id": chat_id, "message_id": message_id})
+
+
+def edit_message_caption(chat_id, message_id, caption, reply_markup=None):
+    """Edit caption foto (dipakai untuk memudarkan QRIS kalau hapus gagal)."""
+    body = {"chat_id": chat_id, "message_id": message_id, "caption": caption}
+    if reply_markup:
+        body["reply_markup"] = reply_markup
+    return tg_call("editMessageCaption", body)
+
+
+def fade_qris(chat_id, order, button_message_id=None):
+    """Pudarkan QRIS pesanan yang dibatalkan: hapus foto QRIS-nya, dan
+    hapus pesan tombol Bayar/Batalkan-nya. Kalau hapus foto gagal
+    (misal pesan sudah terlalu lama), fallback edit caption foto jadi
+    teks batal supaya QRIS tidak kelihatan masih bisa dipakai.
+    Dipakai di semua jalur batal, jangan cuma ubah status di orders.json."""
+    if not order:
+        return
+    qris_id = order.get("qris_message_id")
+    if qris_id:
+        res = delete_message(chat_id, qris_id)
+        if not res.get("ok"):
+            edit_message_caption(
+                chat_id, qris_id,
+                "❌ Pesanan %s dibatalkan.\nQRIS di atas sudah TIDAK BERLAKU, jangan transfer."
+                % order.get("order_id"))
+            log("fade_qris: hapus foto %s gagal, caption diedit (%s)"
+                % (qris_id, res.get("description")))
+    btn_id = order.get("qris_buttons_message_id") or button_message_id
+    if btn_id and btn_id != qris_id:
+        res = delete_message(chat_id, btn_id)
+        if not res.get("ok"):
+            edit_message(chat_id, btn_id,
+                         "❌ Pesanan %s dibatalkan." % order.get("order_id"))
+
+
+def cancel_pending_order(chat_id, button_message_id=None):
+    """Batalkan pesanan aktif pembeli: status jadi cancelled, QRIS
+    dipudarkan lewat fade_qris, lalu kembalikan order-nya (atau None
+    kalau tidak ada pesanan aktif). Satu fungsi untuk /batal dan tombol
+    Batalkan, supaya keduanya berperilaku sama."""
+    orders = load_orders()
+    order = find_pending_order(orders, chat_id)
+    if not order:
+        return None
+    order["status"] = "cancelled"
+    save_orders(orders)
+    fade_qris(chat_id, order, button_message_id=button_message_id)
+    return order
+
+
+# ---------------- MM Project API ----------------
+
+def mm_request(method, path, body=None, timeout=30, need_key=True):
+    url = MM_BASE + path
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("User-Agent", "gsuite-bot/1.0")
+    if need_key:
+        if not MM_API_KEY:
+            return {"ok": False, "error": {"code": "no_api_key",
+                                            "message": "MM_API_KEY belum diisi di .env"}}
+        req.add_header("X-API-Key", MM_API_KEY)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return {"ok": True, "status": resp.status,
+                    "json": json.loads(resp.read().decode())}
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read().decode())
+        except Exception:
+            payload = {"success": False, "error": {"code": "http_%s" % e.code,
+                                                    "message": ""}}
+        return {"ok": False, "status": e.code, "json": payload}
+    except Exception as e:
+        return {"ok": False, "error": {"code": "network", "message": str(e)}}
+
+
+def get_products(force=False):
+    """GET /products publik, tanpa key. Cache 60 detik."""
+    now = time.time()
+    if not force and _products_cache["data"] and now - _products_cache["at"] < 60:
+        return _products_cache["data"]
+    try:
+        req = urllib.request.Request(PRODUCTS_URL, headers={"User-Agent": "gsuite-bot/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read().decode())
+    except Exception as e:
+        log("get_products error %s" % e)
+        return None
+    products = (payload or {}).get("data", {}).get("products") or []
+    _products_cache["at"] = now
+    _products_cache["data"] = products
+    return products
+
+
+def get_domains(force=False):
+    """GET /domains publik, tanpa key. Cache 10 menit."""
+    now = time.time()
+    if not force and _domains_cache["data"] is not None and now - _domains_cache["at"] < 600:
+        return _domains_cache["data"]
+    res = mm_request("GET", "/domains", timeout=30, need_key=False)
+    data = (res.get("json") or {}).get("data") or {}
+    result = {"domains": data.get("domains") or [],
+              "by_product": data.get("by_product") or {}}
+    if res.get("ok"):
+        _domains_cache["at"] = now
+        _domains_cache["data"] = result
+    else:
+        log("get_domains error %s" % (res.get("json") or res.get("error")))
+    return result
+
+
+def find_product(products, product_id):
+    for p in products or []:
+        if p.get("id") == product_id:
+            return p
+    return None
+
+
+def format_catalog(products):
+    """Katalog untuk pembeli: hanya harga JUAL dan stok live.
+    Harga modal supplier TIDAK PERNAH tampil di sini."""
+    if not products:
+        return "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi."
+    lines = ["📦 Katalog & Harga",
+             "",
+             "BELI GSUITE PREMIUM - @Bahangarapan_bot",
+             "Powered by @Sennn_67 SENDY STORE",
+             ""]
+    for p in products:
+        pid = p.get("id")
+        name = p.get("name", pid)
+        jual = SELL_PRICE_PER_ACCOUNT.get(pid)
+        stock = p.get("stock")
+        avail = p.get("available")
+        dur = p.get("duration_days")
+        dur_txt = (" - %s hari" % dur) if dur else ""
+        status = "TERSEDIA stok %s" % stock if avail else "HABIS stok %s" % stock
+        lines.append("%s%s" % (name, dur_txt))
+        lines.append("  Harga %s/akun | Min %s akun | %s" % (
+            rp(jual) if jual else "-", p.get("min_quantity"), status))
+    lines += ["",
+              "Cara order: /start, tekan Order, pilih jumlah dan durasi,",
+              "bayar QRIS, kirim foto bukti bayar, admin konfirmasi,",
+              "bot otomatis buatkan akun dan kirim ke kamu.",
+              "Pembayaran QRIS dicek manual oleh admin."]
+    return "\n".join(lines)
+
+
+def mm_create_order(product, quantity, idempotency_key,
+                    domain=None, password=None, email_style="berurut"):
+    """POST /orders, sinkron, timeout 300 detik. Retry 202 dengan key sama."""
+    body = {"product": product, "quantity": quantity,
+            "email_style": email_style, "idempotency_key": idempotency_key}
+    if domain:
+        body["domain"] = domain
+    if password:
+        body["password"] = password
+    for attempt in range(6):
+        res = mm_request("POST", "/orders", body=body, timeout=310)
+        if res.get("status") == 202:
+            log("order 202 masih diproses, tunggu 20 detik (percobaan %s)" % (attempt + 1))
+            time.sleep(20)
+            continue
+        return res
+    return {"ok": False, "error": {"code": "still_processing",
+                                    "message": "Order masih diproses setelah 6x cek, cek GET /orders/{trx_id}"}}
+
+
+def mm_get_order(trx_id):
+    return mm_request("GET", "/orders/" + urllib.parse.quote(trx_id), timeout=30)
+
+
+def mm_get_account():
+    return mm_request("GET", "/account", timeout=30)
+
+
+# ---------------- iPaymu QRIS dinamis ----------------
+# Implementasi mengikuti library resmi ipaymu/ipaymu-php-api:
+# signature = HMAC-SHA256("POST:<va>:<sha256(body_json)>:<api_key>", key=api_key),
+# header va / signature / timestamp (YmdHis), POST JSON ke /api/v2.
+# Nilai None TIDAK dikirim (dokumen iPaymu: nilai null bisa merusak
+# signature). Balasan iPaymu kadang pakai kunci "Status"/"Data" kapital,
+# kadang "status"/"data" kecil; keduanya ditangani.
+
+def _ipaymu_clean(body):
+    return {k: v for k, v in body.items() if v is not None}
+
+
+def _ipaymu_signature(body_json):
+    request_body = hashlib.sha256(body_json.encode()).hexdigest().lower()
+    string_to_sign = "POST:%s:%s:%s" % (IPAYMU_VA, request_body, IPAYMU_API_KEY)
+    return hmac.new(IPAYMU_API_KEY.encode(), string_to_sign.encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _ipaymu_status(resp):
+    """Balik (status, data) dari balasan iPaymu apa pun kapitalisasinya."""
+    if not isinstance(resp, dict):
+        return None, {}
+    st = resp.get("Status", resp.get("status"))
+    data = resp.get("Data", resp.get("data")) or {}
+    return st, data if isinstance(data, dict) else {}
+
+
+def ipaymu_request(path, body, timeout=30):
+    """POST ke iPaymu v2. Balik {"ok": bool, "json": dict} atau
+    {"ok": False, "error": str}. Tidak pernah melempar."""
+    if not IPAYMU_ENABLED:
+        return {"ok": False, "error": "iPaymu belum dikonfigurasi di .env"}
+    body = _ipaymu_clean(body)
+    # Samakan dengan PHP json_encode(JSON_UNESCAPED_SLASHES): tanpa spasi,
+    # slash tidak di-escape, unicode di-escape (ensure_ascii default True).
+    body_json = json.dumps(body, separators=(",", ":"))
+    req = urllib.request.Request(
+        IPAYMU_BASE + path, data=body_json.encode(), method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("va", IPAYMU_VA)
+    req.add_header("signature", _ipaymu_signature(body_json))
+    req.add_header("timestamp", time.strftime("%Y%m%d%H%M%S", time.localtime()))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            payload = json.loads(r.read().decode() or "{}")
+        st, _ = _ipaymu_status(payload)
+        if st in (200, "200"):
+            return {"ok": True, "json": payload}
+        return {"ok": False, "error": "ipaymu status %s: %s" % (
+            st, payload.get("Message", payload.get("message", "")))}
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read().decode() or "{}")
+        except Exception:
+            payload = {}
+        st, _ = _ipaymu_status(payload)
+        return {"ok": False, "error": "HTTP %s status %s: %s" % (
+            e.code, st, payload.get("Message", payload.get("message", "")))}
+    except Exception as e:
+        return {"ok": False, "error": "ipaymu request gagal: %s" % e}
+
+
+def ipaymu_check_balance():
+    return ipaymu_request("/balance", {"account": IPAYMU_VA})
+
+
+def ipaymu_check_transaction(trx_id):
+    return ipaymu_request("/transaction", {"transactionId": trx_id})
+
+
+def ipaymu_create_qris(order):
+    """Buat pembayaran QRIS dinamis untuk satu order. Balik hasil
+    ipaymu_request apa adanya. QRIS berlaku 1 jam."""
+    # Nama pembeli dari username Telegram; buang karakter yang bisa
+    # merusak signature (backtick / kutip) sesuai peringatan dokumen.
+    buyer = (order.get("buyer_username") or "Pembeli").replace("`", "").replace("'", "").replace('"', "")
+    body = {
+        "account": IPAYMU_VA,
+        "name": buyer or "Pembeli",
+        "email": "sendycrypto67@gmail.com",
+        "phone": "081324702456",
+        "amount": order.get("sell_total") or 0,
+        "paymentMethod": "qris",
+        "paymentChannel": "qris",
+        "product": [order.get("product_name") or "GSuite"],
+        "qty": [order.get("quantity") or 1],
+        "price": [order.get("sell_each") or 0],
+        "referenceId": order.get("order_id"),
+        "comments": order.get("order_id"),
+        "expired": 1,
+        "expiredType": "hours",
+    }
+    return ipaymu_request("/payment/direct", body)
+
+
+def ipaymu_payment_fields(resp_json):
+    """Ambil (transaction_id, qr_url, qr_string, payment_url, expired)
+    dari balasan create payment, apa pun nama kuncinya."""
+    _, data = _ipaymu_status(resp_json)
+    trx = (data.get("TransactionId") or data.get("transactionId")
+           or data.get("SessionID") or data.get("sessionId"))
+    qr_url = data.get("QrUrl") or data.get("qrUrl") or data.get("qr_url")
+    qr_str = data.get("QrString") or data.get("qrString") or data.get("qr_string")
+    pay_url = data.get("Url") or data.get("url") or data.get("paymentUrl")
+    expired = data.get("Expired") or data.get("expired")
+    return trx, qr_url, qr_str, pay_url, expired
+
+
+def ipaymu_is_paid(data):
+    """True kalau status transaksi iPaymu berarti sudah dibayar.
+    Nilai status persisnya diverifikasi lewat tes live; daftar ini
+    menampung varian yang dipakai iPaymu (kata dan angka)."""
+    if not isinstance(data, dict):
+        return False
+    for key in ("Status", "status", "PaymentStatus", "paymentStatus",
+                "TrxStatus", "trxStatus", "StatusDesc", "statusDesc"):
+        v = data.get(key)
+        if v is None:
+            continue
+        s = str(v).strip().lower()
+        if s in ("paid", "berhasil", "success", "successful", "completed",
+                 "settled", "1"):
+            return True
+        if s in ("pending", "unpaid", "expired", "failed", "cancelled",
+                 "cancel", "0"):
+            return False
+    return False
+
+
+def ipaymu_download_qr(qr_url, order_id):
+    """Unduh gambar QR dari iPaymu ke /tmp. Balik path lokal atau None."""
+    try:
+        req = urllib.request.Request(qr_url, method="GET")
+        req.add_header("User-Agent", "gsuite-bot/1.0")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+        if len(raw) < 100:
+            return None
+        path = os.path.join(tempfile.gettempdir(),
+                            "ipaymu_qr_%s.png" % order_id)
+        with open(path, "wb") as f:
+            f.write(raw)
+        return path
+    except Exception as e:
+        log("ipaymu download QR %s gagal: %s" % (order_id, e))
+        return None
+
+
+def ipaymu_poll_once():
+    """Satu putaran polling order awaiting_ipaymu: bayar -> penuhi,
+    kedaluwarsa -> tandai expired + kabari pembeli. Dipisah dari loop
+    supaya bisa dites tanpa thread."""
+    orders = load_orders()
+    now = int(time.time())
+    for o in list(orders):
+        if o.get("status") != "awaiting_ipaymu":
+            continue
+        exp = o.get("ipaymu_expired_at") or (o.get("created_at") or 0) + 3600
+        if now >= exp:
+            o["status"] = "expired_ipaymu"
+            save_orders(orders)
+            fade_qris(o["buyer_chat_id"], o)
+            send_message(o["buyer_chat_id"],
+                         "QRIS pesanan %s sudah kedaluwarsa (1 jam). "
+                         "Buat pesanan baru lewat /start." % o["order_id"],
+                         reply_markup=main_menu_keyboard())
+            continue
+        trx = o.get("ipaymu_trx_id")
+        if not trx:
+            continue
+        res = ipaymu_check_transaction(trx)
+        if not res.get("ok"):
+            log("ipaymu poll %s gagal: %s" % (o["order_id"], res.get("error")))
+            continue
+        _, data = _ipaymu_status(res.get("json"))
+        if ipaymu_is_paid(data):
+            log("ipaymu poll %s terbayar, penuhi order" % o["order_id"])
+            fulfill_paid_order(o["order_id"], "ipaymu")
+
+
+def ipaymu_poll_loop():
+    """Thread polling: cek tiap 30 detik order awaiting_ipaymu. Jalan
+    hanya kalau iPaymu dikonfigurasi."""
+    if not IPAYMU_ENABLED:
+        return
+    while True:
+        try:
+            time.sleep(30)
+            ipaymu_poll_once()
+        except Exception as e:
+            log("ipaymu poll error %s" % e)
+
+
+# ---------------- Penyimpanan lokal ----------------
+
+def _load_json(path, default):
+    with DATA_LOCK:
+        try:
+            with open(path) as f:
+                data = json.load(f)
+                return data if isinstance(data, type(default)) else default
+        except Exception:
+            return default
+
+
+def _save_json(path, data):
+    with DATA_LOCK:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+
+
+def load_orders():
+    return _load_json(ORDERS_FILE, [])
+
+
+def save_orders(orders):
+    _save_json(ORDERS_FILE, orders)
+
+
+def load_users():
+    return _load_json(USERS_FILE, {})
+
+
+def save_users(users):
+    _save_json(USERS_FILE, users)
+
+
+def track_user(chat_id, username="", first_name=""):
+    """Catat pengguna bot (khusus admin yang bisa melihat datanya).
+    Dipanggil di setiap pesan dan tombol yang masuk. Kalau pengguna baru
+    dan bukan admin, kabari admin sekali. Kembalikan True kalau baru."""
+    users = load_users()
+    key = str(chat_id)
+    now = int(time.time())
+    rec = users.get(key)
+    is_new = rec is None
+    if is_new:
+        rec = {"username": username or "", "first_name": first_name or "",
+               "first_seen": now, "last_seen": now, "count": 0}
+        users[key] = rec
+    rec["username"] = username or rec.get("username") or ""
+    rec["first_name"] = first_name or rec.get("first_name") or ""
+    rec["last_seen"] = now
+    rec["count"] = (rec.get("count") or 0) + 1
+    save_users(users)
+    if is_new and chat_id != ADMIN_CHAT_ID and ADMIN_CHAT_ID:
+        label = ("@" + username) if username else (first_name or "-")
+        send_message(ADMIN_CHAT_ID,
+                     "👤 Pengguna baru bot\n"
+                     "%s\n"
+                     "ID: %s" % (label, chat_id))
+    return is_new
+
+
+def show_users(admin_chat_id):
+    """Daftar pengguna bot, khusus admin. Urut dari yang terakhir aktif."""
+    users = load_users()
+    if not users:
+        send_message(admin_chat_id, "👥 Pengguna Bot (0)\n\nBelum ada pengguna.")
+        return
+    items = sorted(users.items(),
+                   key=lambda kv: kv[1].get("last_seen") or 0, reverse=True)[:20]
+    lines = ["👥 Pengguna Bot (%s)" % len(users), ""]
+    for i, (cid, u) in enumerate(items, 1):
+        total, akun = buyer_stats(int(cid))
+        label = ("@" + u.get("username")) if u.get("username") else (u.get("first_name") or "-")
+        first = time.strftime("%d %b %Y %H:%M", time.localtime(u.get("first_seen") or 0))
+        last = time.strftime("%d %b %Y %H:%M", time.localtime(u.get("last_seen") or 0))
+        lines.append("%s. %s — ID: %s" % (i, label, cid))
+        lines.append("   Order: %s | Belanja: %s" % (akun, rp(total)))
+        lines.append("   Pertama: %s | Terakhir: %s" % (first, last))
+    send_message(admin_chat_id, "\n".join(lines), reply_markup=inline_keyboard([
+        [("← Kembali ke Panel Admin", "admin_panel")],
+    ]))
+
+
+# ---------------- Sinkronisasi stok + jeda jualan ----------------
+
+def load_stock_snapshot():
+    return _load_json(STOCK_FILE, {})
+
+
+def save_stock_snapshot(snap):
+    _save_json(STOCK_FILE, snap)
+
+
+def load_paused():
+    return _load_json(PAUSED_FILE, {})
+
+
+def save_paused(paused):
+    _save_json(PAUSED_FILE, paused)
+
+
+def is_paused(product_id):
+    return bool(load_paused().get(product_id))
+
+
+def sync_stock_once():
+    """Satu putaran sinkronisasi stok dari supplier.
+    Bandingkan dengan snapshot terakhir, kabari admin kalau ada perubahan
+    (restock, habis, bisa dibeli lagi, maintenance). Putaran pertama hanya
+    menyimpan snapshot tanpa kabar, supaya restart bot tidak memicu
+    notifikasi palsu."""
+    products = get_products(force=True)
+    if not products:
+        return
+    snap = {p.get("id"): {"stock": p.get("stock") or 0,
+                          "available": bool(p.get("available")),
+                          "name": p.get("name") or p.get("id")}
+            for p in products if p.get("id")}
+    prev = load_stock_snapshot()
+    save_stock_snapshot(snap)
+    if not prev:
+        return
+    changes = []
+    restocked = False
+    for pid, cur in snap.items():
+        old = prev.get(pid)
+        if not old:
+            continue
+        name = cur["name"]
+        if (old.get("stock") or 0) == 0 and (cur.get("stock") or 0) > 0:
+            changes.append("🎉 %s restock: %s akun tersedia." % (name, fmt_n(cur["stock"])))
+            if pid in ("regular_1d", "regular_3d", "regular_7d", "hotmail"):
+                restocked = True
+        elif (old.get("stock") or 0) > 0 and (cur.get("stock") or 0) == 0:
+            changes.append("⚠️ %s habis (stok 0)." % name)
+        if not old.get("available") and cur.get("available"):
+            changes.append("✅ %s bisa dibeli lagi." % name)
+        elif old.get("available") and not cur.get("available"):
+            changes.append("⛔ %s tidak tersedia (maintenance dari supplier)." % name)
+    if changes and ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID, "📦 Perubahan Stok Supplier\n\n" + "\n".join(changes))
+    if restocked:
+        broadcast_stock_ready(products)
+
+
+def format_stock_ready_broadcast(products):
+    """Teks broadcast 'STOK GSUITE READY' ala MM, dengan harga JUAL.
+    No renewal promise: the MM reseller portal has no renewal feature."""
+    reg1 = find_product(products, "regular_1d")
+    hot = find_product(products, "hotmail")
+    domains = get_domains()
+    dom_list = (domains.get("by_product") or {}).get("regular_1d") or domains.get("domains") or []
+    reg1_stock = (reg1 or {}).get("stock") or 0
+    hot_stock = (hot or {}).get("stock") or 0
+    lines = ["🔥 STOK GSUITE READY! 🔥",
+             "",
+             "📦 Regular 1 Hari — %s+ akun" % fmt_n(reg1_stock),
+             "💵 %s/akun" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
+             ""]
+    if dom_list:
+        lines.append("🌐 Domain Regular tersedia:")
+        lines.append("• " + ", ".join(dom_list[:6]))
+        lines.append("• 1H — %s+ stok (gabungan)" % fmt_n(reg1_stock))
+        lines.append("")
+    lines += ["📧 Hotmail/Outlook — %s+ akun" % fmt_n(hot_stock),
+              "💵 mulai %s/akun (min. 200)" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
+              "",
+              "✅ Akun jadi otomatis dalam hitungan menit",
+              "✅ Bayar QRIS",
+              "✅ Order gagal? Hubungi admin, refund manual",
+              "",
+              "🤝 Mau jualan sendiri? Ketik /reseller — gratis, langsung aktif!",
+              "",
+              "👉 Ketik /start dan order sekarang 🚀"]
+    return "\n".join(lines)
+
+
+def broadcast_message(text):
+    """Kirim pesan ke semua pengguna di users.json. Jeda antar pesan
+    supaya tidak kena rate limit; gagal ke satu user tidak menghentikan
+    yang lain. Kembalikan (sukses, gagal)."""
+    users = load_users()
+    ok = fail = 0
+    for cid in list(users.keys()):
+        try:
+            res = send_message(int(cid), text)
+        except Exception as e:
+            log("broadcast ke %s error %s" % (cid, e))
+            res = {"ok": False}
+        if res.get("ok"):
+            ok += 1
+        else:
+            fail += 1
+            log("broadcast ke %s gagal: %s" % (cid, res.get("description")))
+        time.sleep(0.05)
+    log("broadcast selesai: ok %s, gagal %s" % (ok, fail))
+    return ok, fail
+
+
+def broadcast_stock_ready(products):
+    """Broadcast stok ready ke semua pengguna (dipanggil saat restock)."""
+    return broadcast_message(format_stock_ready_broadcast(products))
+
+
+def stock_sync_loop():
+    """Thread latar: sinkronisasi stok tiap STOCK_SYNC_INTERVAL detik."""
+    while True:
+        try:
+            sync_stock_once()
+        except Exception as e:
+            log("stock sync error %s" % e)
+        time.sleep(STOCK_SYNC_INTERVAL)
+
+
+DEFAULT_PREFS = {"workspace": "regular_1d",
+                 "domain": "otomatis", "password": "", "tipe": "urut"}
+
+
+def load_prefs():
+    return _load_json(PREFS_FILE, {})
+
+
+def save_prefs(prefs):
+    _save_json(PREFS_FILE, prefs)
+
+
+def get_prefs(chat_id):
+    prefs = load_prefs()
+    p = dict(DEFAULT_PREFS)
+    p.update(prefs.get(str(chat_id)) or {})
+    return p
+
+
+def save_pref(chat_id, key, value):
+    prefs = load_prefs()
+    p = prefs.get(str(chat_id)) or dict(DEFAULT_PREFS)
+    p[key] = value
+    prefs[str(chat_id)] = p
+    save_prefs(prefs)
+    return p
+
+
+def load_states():
+    return _load_json(STATES_FILE, {})
+
+
+def save_states(states):
+    _save_json(STATES_FILE, states)
+
+
+def get_state(chat_id):
+    return load_states().get(str(chat_id)) or {}
+
+
+def set_state(chat_id, input_state=None, draft=None):
+    states = load_states()
+    cur = states.get(str(chat_id)) or {}
+    if input_state is not None:
+        cur["input"] = input_state
+    if draft is not None:
+        cur["draft"] = draft
+    if input_state is None and draft is None:
+        cur = {}
+    states[str(chat_id)] = cur
+    save_states(states)
+
+
+def clear_state(chat_id):
+    states = load_states()
+    states.pop(str(chat_id), None)
+    save_states(states)
+
+
+def load_offset():
+    try:
+        with open(OFFSET_FILE) as f:
+            return int(json.load(f).get("offset", 0))
+    except Exception:
+        return 0
+
+
+def save_offset(offset):
+    with open(OFFSET_FILE, "w") as f:
+        json.dump({"offset": offset}, f)
+
+
+def new_order_id():
+    return "GSB-%s-%s" % (time.strftime("%Y%m%d"), secrets.token_hex(3).upper())
+
+
+PLACING_ORDER_TIMEOUT = 600  # detik; order placing lebih lama dari ini dianggap macet
+
+
+def find_pending_order(orders, chat_id):
+    """Cari pesanan aktif pembeli. Order placing_order yang sudah lebih
+    dari PLACING_ORDER_TIMEOUT detik dianggap macet (misal bot restart
+    saat proses): status diubah jadi failed_api supaya pembeli tidak
+    terkunci selamanya dan bisa order lagi."""
+    changed = False
+    now = int(time.time())
+    for o in orders:
+        if (o.get("buyer_chat_id") == chat_id
+                and o.get("status") == "placing_order"):
+            since = o.get("placing_since") or o.get("created_at") or 0
+            if now - since > PLACING_ORDER_TIMEOUT:
+                o["status"] = "failed_api"
+                o["api_error"] = "timeout placing_order, cek manual ke MM"
+                changed = True
+    if changed:
+        save_orders(orders)
+    for o in orders:
+        if o.get("buyer_chat_id") == chat_id and o.get("status") in (
+                "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order"):
+            return o
+    return None
+
+
+def find_order(orders, order_id):
+    for o in orders:
+        if o.get("order_id") == order_id:
+            return o
+    return None
+
+
+def buyer_stats(chat_id):
+    orders = load_orders()
+    mine = [o for o in orders if o.get("buyer_chat_id") == chat_id]
+    done = [o for o in mine if o.get("status") == "done"]
+    total = sum(o.get("sell_total") or 0 for o in done)
+    akun = sum(o.get("accounts_created") or o.get("quantity") or 0 for o in done)
+    return total, akun
+
+
+def stock_bar(stock):
+    """Bar stok 10 karakter ala supplier (Regular ░░░░░░░░░░ 2,754)."""
+    try:
+        stock = int(stock or 0)
+    except Exception:
+        stock = 0
+    if stock <= 0:
+        return "░" * 10
+    filled = min(10, max(1, stock // 300))
+    return "█" * filled + "░" * (10 - filled)
+
+
+def bot_stats():
+    """Statistik bot: total order, jumlah user, total akun dibuat,
+    dan total Hotmail terjual. Pesanan batal/ditolak/gagal tidak dihitung."""
+    orders = load_orders()
+    valid = [o for o in orders if o.get("status") not in (
+        "cancelled", "rejected", "failed_stock", "failed_api")]
+    users = len({o.get("buyer_chat_id") for o in valid})
+    created = sum(o.get("accounts_created") or 0 for o in valid)
+    hotmail_sold = sum(o.get("accounts_created") or o.get("quantity") or 0
+                       for o in valid if o.get("product") == "hotmail")
+    return len(valid), users, created, hotmail_sold
+
+
+# ---------------- Layar utama dan menu ----------------
+
+def welcome_text(chat_id, username, products):
+    """Sambutan gaya supplier MM: judul, info user, STOCK, HARGA, STATISTIK.
+    Harga yang tampil adalah harga JUAL, modal tidak pernah tampil.
+    "(0%)" di baris Regular meniru persis tampilan supplier."""
+    total, akun = buyer_stats(chat_id)
+    n_order, n_user, n_created, n_hotmail = bot_stats()
+    reg1 = find_product(products, "regular_1d")
+    reg3 = find_product(products, "regular_3d")
+    reg7 = find_product(products, "regular_7d")
+    ytb = find_product(products, "youtube_b_35d")
+    hot = find_product(products, "hotmail")
+    lines = ["🌐 BELI GSUITE PREMIUM",
+             "━━━━━━━━━━━━━━━━━━━",
+             "👤 %s • ID: %s" % (("@" + username) if username else "-", chat_id),
+             "💰 Total Transaksi: %s" % rp(total),
+             "🏅 Tier: Bronze",
+             "━━━ 📦 STOCK ━━━"]
+    reg_total = sum((p.get("stock") or 0) for p in (reg1, reg3, reg7) if p)
+    if reg1 or reg3 or reg7:
+        if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
+            lines.append("Regular ⏸ Dijeda")
+        else:
+            lines.append("Regular %s %s (0%%)" % (
+                stock_bar(reg_total), fmt_n(reg_total)))
+            # MM hides the 1H/3H/7H breakdown when 3H and 7H stock are 0.
+            if ((reg3 or {}).get("stock") or 0) > 0 or \
+                    ((reg7 or {}).get("stock") or 0) > 0:
+                lines.append("└ 1H %s • 3H %s • 7H %s" % (
+                    fmt_n((reg1 or {}).get("stock") or 0),
+                    fmt_n((reg3 or {}).get("stock") or 0),
+                    fmt_n((reg7 or {}).get("stock") or 0)))
+    lines.append("YouTube ⚠️ Maintenance")
+    if ytb:
+        if is_paused("youtube_b_35d"):
+            lines.append("YouTube B ⏸ Dijeda")
+        elif ytb.get("available"):
+            lines.append("YouTube B %s %s" % (
+                stock_bar(ytb.get("stock")), fmt_n(ytb.get("stock") or 0)))
+        else:
+            lines.append("YouTube B ⚠️ Maintenance")
+    if hot:
+        if is_paused("hotmail"):
+            lines.append("Hotmail ⏸ Dijeda")
+        elif not hot.get("available"):
+            lines.append("Hotmail ⚠️ Maintenance")
+        elif (hot.get("stock") or 0) <= 0:
+            lines.append("Hotmail 0 akun (Habis)")
+        else:
+            lines.append("Hotmail %s akun" % fmt_n(hot.get("stock") or 0))
+    lines += ["━━━ 💵 HARGA ━━━",
+              "📦 Regular 1 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
+              "⏱️ Regular 3 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
+              "📅 Regular 7 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
+              "📧 Hotmail/Outlook: mulai %s" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
+              "━━━ 📈 STATISTIK ━━━",
+              "🛒 %s order • 👥 %s user" % (fmt_n(n_order), fmt_n(n_user)),
+              "📧 %s akun created" % fmt_n(n_created),
+              "📨 %s hotmail terjual" % fmt_n(n_hotmail),
+              "⏱️ Uptime: %s" % format_uptime()]
+    return "\n".join(lines)
+
+
+BANNER_FILE = os.path.join(BASE_DIR, "banner.jpg")
+
+
+def send_menu_photo(chat_id, username, products=None):
+    """Kirim /start sebagai foto banner + caption sambutan (ala MM).
+    Kalau banner tidak ada atau caption kepanjangan (>1024 karakter),
+    fallback kirim teks biasa."""
+    text = welcome_text(chat_id, username, products or get_products())
+    kb = main_menu_keyboard()
+    if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
+        res = send_photo(chat_id, BANNER_FILE, caption=text, reply_markup=kb)
+        if res.get("ok"):
+            return res
+        log("send banner gagal, fallback teks: %s" % res.get("description"))
+    return send_message(chat_id, text, reply_markup=kb)
+
+
+def show_menu(chat_id, username, message_id=None):
+    """Tampilkan menu utama. Kalau dipanggil dari tombol di pesan foto
+    /start, edit caption-nya; kalau tidak bisa, kirim foto baru."""
+    products = get_products()
+    if message_id:
+        text = welcome_text(chat_id, username, products)
+        if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
+            res = edit_message_caption(chat_id, message_id, text,
+                                       reply_markup=main_menu_keyboard())
+            if res.get("ok"):
+                return res
+    return send_menu_photo(chat_id, username, products)
+
+
+# Gabung Reseller carousel 3 pages, adapted from the supplier texts for
+# THIS bot (the buyer resells to their own customers and orders here).
+# No reseller portal: registration only, admin activates manually.
+RESELLER_PAGES = [
+    ("🤝🏻 PROGRAM RESELLER GSUITE\n"
+     "─────────────────\n"
+     "Jualan GSuite & Hotmail pakai bot ini, dengan harga jualmu sendiri.\n"
+     "❓ Reseller itu gimana?\n"
+     "Kamu jualan ke pembelimu sendiri. Pembelimu order ke kamu, kamu order\n"
+     "di bot ini, akun langsung jadi dan kamu kirim ke pembeli. Kamu ga perlu\n"
+     "nyetok atau bikin akun sendiri.\n"
+     "📦 Produk yang bisa dijual\n"
+     "┊ GSuite Regular 1 Hari\n"
+     "┊ GSuite YouTube B 35 Hari\n"
+     "┊ Hotmail / Outlook"),
+    ("🤝🏻 PROGRAM RESELLER GSUITE\n"
+     "─────────────────\n"
+     "✅ Tanpa ribet\n"
+     "┊ Ga perlu punya domain\n"
+     "┊ Ga perlu urus Google Workspace\n"
+     "┊ Ga perlu server atau modal besar\n"
+     "🎁 Yang kamu dapat\n"
+     "┊ Akun jadi otomatis dalam hitungan detik\n"
+     "┊ Domain & password bebas per pelanggan\n"
+     "┊ Harga sama kayak di bot — selisih jual jadi untungmu\n"
+     "┊ Order gagal / stok kurang? Hubungi admin @Sennn_67\n"
+     "🆓 GRATIS — tanpa biaya daftar maupun bulanan. Kamu cuma bayar akun yang dibeli."),
+    ("🤝🏻 PROGRAM RESELLER GSUITE\n"
+     "─────────────────\n"
+     "💳 Pembayaran\n"
+     "Bayar per order lewat QRIS, tanpa top-up saldo.\n"
+     "🚀 Cara mulai\n"
+     "1. Tap Daftar Reseller di bawah — gratis, langsung aktif\n"
+     "2. Chat admin @Sennn_67 untuk aktivasi\n"
+     "3. Order di bot ini, kirim akun ke pembelimu\n"
+     "💡 Harga jualmu sendiri, selisihnya jadi untungmu."),
+]
+
+
+def show_reseller(chat_id, username, page=1, message_id=None):
+    """Reseller program carousel (3 pages) with the registration button."""
+    page = max(1, min(len(RESELLER_PAGES), page))
+    text = RESELLER_PAGES[page - 1]
+    rows = [[("◀️", "resellerpage:%s" % (page - 1)),
+             ("%s/%s" % (page, len(RESELLER_PAGES)), "noop"),
+             ("▶️", "resellerpage:%s" % (page + 1))],
+            [("✅ Daftar Reseller", "reseller_join")],
+            [("← Kembali ke Menu", "menu")]]
+    kb = inline_keyboard(rows)
+    if message_id:
+        edit_message(chat_id, message_id, text, kb)
+    else:
+        send_message(chat_id, text, reply_markup=kb)
+
+
+def join_reseller(chat_id, username, first_name):
+    """Catat calon reseller di users.json dan kabari admin."""
+    users = load_users()
+    rec = users.get(str(chat_id)) or {}
+    if rec.get("reseller"):
+        send_message(chat_id, "Kamu sudah terdaftar sebagai calon reseller. Admin akan segera hubungi kamu.")
+        return
+    rec["reseller"] = True
+    rec["reseller_at"] = int(time.time())
+    rec["username"] = username or rec.get("username") or ""
+    rec["first_name"] = first_name or rec.get("first_name") or ""
+    users[str(chat_id)] = rec
+    save_users(users)
+    send_message(chat_id, "✅ Pendaftaran reseller dicatat!\n"
+                 "Admin akan hubungi kamu untuk aktivasi. Sementara itu kamu tetap bisa order seperti biasa lewat /start.")
+    if ADMIN_CHAT_ID:
+        label = ("@" + username) if username else (first_name or "-")
+        send_message(ADMIN_CHAT_ID, "🤝 Calon reseller baru\n%s\nID: %s" % (label, chat_id))
+
+
+def show_saldo(chat_id):
+    send_message(chat_id,
+                 "💰 Saldo: Rp0\n"
+                 "\n"
+                 "Bot ini tidak pakai saldo internal. Pembayaran langsung\n"
+                 "per order lewat QRIS, tidak perlu top-up.\n"
+                 "\n"
+                 "Pilih paket di Beli Gsuite, transfer sesuai total bayar,\n"
+                 "kirim bukti bayar, admin konfirmasi, akun langsung dikirim.",
+                 reply_markup=inline_keyboard([
+                     [("🛒 Order", "order")],
+                     [("← Kembali ke Menu", "menu")],
+                 ]))
+
+
+# S&K carousel 5 pages, in the supplier order, with the supplier texts.
+# No member ranking system: that is the supplier loyalty program, not used
+# in this store. No renewal mention anywhere (see header docstring).
+SK_PAGES = [
+    ("Ringkasan",
+     "⚠️ TIDAK ADA GARANSI untuk semua paket GSuite & YouTube.\n"
+     "📧 HOTMAIL/OUTLOOK: garansi login (lihat halaman 4)."),
+    ("Bonus & Kuota",
+     "🎁 BONUS AKUN REGULAR 1 HARI:\n"
+     "Bonus diberikan otomatis setelah order selesai (jumlahnya tertera di struk setelah order selesai).\n"
+     "⏱️ Akun Regular aktif sesuai paket yang dipilih (1 / 3 / 7 hari, tergantung domain).\n"
+     "━━━━━━━━━━━━━━━━━━━━━━\n"
+     "📺 Kuota YouTube B:\n"
+     "• Semua member bisa order YouTube B\n"
+     "• Limit: 20 akun/hari per user (reset 00:00 WIB)"),
+    ("Garansi & Akun YouTube",
+     "🚫 Tidak Ada Garansi Untuk:\n"
+     "• Akun kena verifikasi nomor HP\n"
+     "• Akun suspend/banned\n"
+     "• Akun kena \"Oops\" di YouTube\n"
+     "• Masalah lain dari pihak Google\n"
+     "━━━━━━━━━━━━━━━━━━━━━━\n"
+     "📺 Akun YouTube kena \"Oops\":\n"
+     "1️⃣ LOGIN SEMUA AKUN! (WAJIB)\n"
+     "2️⃣ Cek berkala sejam sekali di salah satu akun\n"
+     "3️⃣ Kalau sudah bisa, akun lain akan mengikuti\n"
+     "4️⃣ Biasanya 3-5 jam, maksimal 24 jam\n"
+     "━━━━━━━━━━━━━━━━━━━━━━\n"
+     "🌍 Info Akun YouTube:\n"
+     "• Country/Region: Pakistan\n"
+     "• Cocok untuk monetisasi & streaming\n"
+     "• YouTube A: akses tidak tersedia\n"
+     "• YouTube B: semua member"),
+    ("Info Produk",
+     "📦 Info Akun GSuite Regular:\n"
+     "• 15GB Google Drive storage\n"
+     "• Full akses Google Apps\n"
+     "• Bisa untuk sign-up berbagai platform\n"
+     "━━━━━━━\n"
+     "📧 Info HOTMAIL/OUTLOOK:\n"
+     "• Format: email:password:refresh_token:client_id\n"
+     "• Minimal order 200 akun, makin banyak makin murah\n"
+     "• Akun dikirim otomatis dalam file .txt\n"
+     "• ✅ Garansi hanya jika akun tidak bisa login\n"
+     "• ❌ Refresh token / API / client_id rusak tidak bergaransi\n"
+     "• Klaim garansi ke admin @Sennn_67, sertakan invoice"),
+    ("Tips & Disclaimer",
+     "💡 Tips:\n"
+     "• Segera login setelah akun dibuat\n"
+     "• Jangan spam/abuse akun\n"
+     "• Gunakan sesuai kebutuhan\n"
+     "• Simpan password dengan aman\n"
+     "━━━━━━━━━━━━━━━━━━━━━━\n"
+     "⚖️ DISCLAIMER & BATASAN TANGGUNG JAWAB:\n"
+     "• Admin tidak bertanggung jawab atas tindakan ilegal yang dilakukan menggunakan akun ini\n"
+     "• Segala penyalahgunaan akun sepenuhnya tanggung jawab pengguna\n"
+     "• Admin tidak bertanggung jawab atas kehilangan saldo, data, file, atau informasi di dalam akun\n"
+     "• Admin tidak bertanggung jawab atas kerugian akibat akun suspend, banned, atau direset oleh Google\n"
+     "• Layanan ini bersifat as-is tanpa jaminan apapun\n"
+     "━━━━━━━━━━━━━━━━━━━━━━\n"
+     "✅ Dengan membeli = setuju dengan S&K ini."),
+]
+
+
+def show_sk(chat_id, page=1, message_id=None):
+    page = max(1, min(len(SK_PAGES), page))
+    title, body = SK_PAGES[page - 1]
+    text = "📄 S&K — %s (%s/%s)\n\n%s" % (title, page, len(SK_PAGES), body)
+    rows = [[("◀️", "skpage:%s" % (page - 1)),
+             ("%s/%s" % (page, len(SK_PAGES)), "noop"),
+             ("▶️", "skpage:%s" % (page + 1))],
+            [("🔙 Kembali", "menu")]]
+    kb = inline_keyboard(rows)
+    if message_id:
+        edit_message(chat_id, message_id, text, kb)
+    else:
+        send_message(chat_id, text, reply_markup=kb)
+
+
+def show_info(chat_id, username):
+    # Exact supplier Info text, branded for this store. The supplier
+    # Channel/Grup/Profil/Store buttons have no equivalent links here,
+    # so only Back is shown.
+    text = ("✨ Tentang Layanan GSuite\n"
+            "Akun GSuite adalah akun Google sementara yang bisa kamu gunakan untuk berbagai kebutuhan harian.\n"
+            "\n"
+            "🔧 Kelebihan:\n"
+            "• Tidak memerlukan verifikasi OTP\n"
+            "• Cocok untuk daftar aplikasi dan login cepat\n"
+            "• Mendukung semua layanan Google (Gmail, Drive, PlayStore)\n"
+            "• Bisa digunakan untuk pembayaran dan uji coba aplikasi\n"
+            "\n"
+            "Layanan bersifat sementara (harian), praktis, dan langsung siap pakai.\n"
+            "\n"
+            "Powered by @Sennn_67")
+    send_message(chat_id, text, reply_markup=inline_keyboard([
+        [("← Kembali", "menu")],
+    ]))
+
+
+def show_profil(chat_id, username):
+    total, akun = buyer_stats(chat_id)
+    text = ("👤 User Profile\n"
+            "┌ ID: %s\n"
+            "├ Username: %s\n"
+            "├ Total Transaksi: %s\n"
+            "└ Tier: Bronze\n"
+            "\n"
+            "🛒 Akun dibeli: %s\n"
+            "📅 %s" % (
+                chat_id, ("@" + username) if username else "-",
+                rp(total), akun,
+                time.strftime("%d %b %Y, %H:%M", time.localtime())))
+    send_message(chat_id, text, reply_markup=inline_keyboard([
+        [("← Kembali", "info")],
+    ]))
+
+
+STATUS_LABEL = {
+    "done": "✅ SELESAI",
+    "awaiting_proof": "⏳ MENUNGGU BAYAR",
+    "awaiting_ipaymu": "⏳ MENUNGGU BAYAR (QRIS)",
+    "awaiting_admin": "⏳ MENUNGGU KONFIRMASI",
+    "placing_order": "⏳ DIPROSES",
+    "expired_ipaymu": "❌ QRIS KEDALUWARSA",
+    "cancelled": "❌ DIBATALKAN",
+    "rejected": "❌ DITOLAK",
+    "failed_stock": "❌ GAGAL (STOK HABIS)",
+    "failed_api": "❌ GAGAL",
+}
+
+
+def show_riwayat(chat_id):
+    orders = load_orders()
+    mine = [o for o in orders if o.get("buyer_chat_id") == chat_id]
+    mine = sorted(mine, key=lambda o: o.get("created_at") or 0, reverse=True)[:10]
+    if not mine:
+        text = ("📜 Riwayat Pesanan Kamu\n"
+                "User ID: %s\n"
+                "\n"
+                "Belum ada transaksi." % chat_id)
+    else:
+        lines = ["📜 Riwayat Pesanan Kamu (10 terakhir)",
+                 "User ID: %s" % chat_id, ""]
+        for i, o in enumerate(mine, 1):
+            tgl = time.strftime("%d %b %Y %H:%M", time.localtime(o.get("created_at") or 0))
+            lines.append("%s. %s | %s" % (i, o.get("order_id"), tgl))
+            lines.append("   %s x%s akun | %s | %s" % (
+                o.get("product_name"), o.get("quantity"),
+                rp(o.get("sell_total") or 0),
+                STATUS_LABEL.get(o.get("status"), o.get("status"))))
+        text = "\n".join(lines)
+    send_message(chat_id, text, reply_markup=inline_keyboard([
+        [("← Kembali ke Menu", "menu")],
+    ]))
+
+
+def show_stock(chat_id):
+    """Refresh Stock screen in the supplier format: Regular / YouTube /
+    YouTube B sections, totals line, update timestamp, 'Data fresh'."""
+    products = get_products(force=True)
+    reg1 = find_product(products, "regular_1d")
+    reg3 = find_product(products, "regular_3d")
+    reg7 = find_product(products, "regular_7d")
+    ytb = find_product(products, "youtube_b_35d")
+
+    reg_total = sum((p.get("stock") or 0) for p in (reg1, reg3, reg7) if p)
+    reg_available = any(p and p.get("available")
+                        for p in (reg1, reg3, reg7))
+    if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
+        reg_section = "📦 Regular (1 Hari)\n⏸ Dijeda"
+    elif reg_available and reg_total > 0:
+        reg_section = ("📦 Regular (1 Hari)\n"
+                       "🎉 Stok Melimpah\n"
+                       "Tersedia: %s akun" % fmt_n(reg_total))
+    elif reg_available:
+        reg_section = ("📦 Regular (1 Hari)\n"
+                       "⚠️ Stok Habis\n"
+                       "Tersedia: 0 akun")
+    else:
+        reg_section = "📦 Regular (1 Hari)\n⚠️ Maintenance"
+
+    if is_paused("youtube_b_35d"):
+        ytb_section = "📦 YouTube B\n⏸ Dijeda"
+        ytb_stock = 0
+    elif ytb and ytb.get("available"):
+        ytb_stock = ytb.get("stock") or 0
+        ytb_section = ("📦 YouTube B\n"
+                       "🎉 Stok Melimpah\n"
+                       "Tersedia: %s akun" % fmt_n(ytb_stock))
+    else:
+        ytb_stock = 0
+        ytb_section = "📦 YouTube B\n⚠️ Maintenance"
+
+    total = reg_total + ytb_stock
+    text = ("📦 Info Stok Google Workspace\n"
+            "───────────────────────────────────\n"
+            "%s\n"
+            "───────────────────────────────────\n"
+            "📦 Paket YouTube (30 Hari)\n"
+            "⚠️ Monitoring belum dikonfigurasi\n"
+            "───────────────────────────────────\n"
+            "%s\n"
+            "═══════════════════════════════════\n"
+            "📊 Total Tersedia\n"
+            "Regular: %s • YT: 0 • YTB: %s\n"
+            "Total: %s akun\n"
+            "═══════════════════════════════════\n"
+            "♻️ Menyinkronkan stock dari supplier...\n"
+            "🕐 Update: %s WIB\n"
+            "📦 Data fresh (baru di-refresh)." % (
+                reg_section, ytb_section,
+                fmt_n(reg_total), fmt_n(ytb_stock), fmt_n(total),
+                time.strftime("%d/%m/%Y %H:%M", time.localtime())))
+    send_message(chat_id, text, reply_markup=inline_keyboard([
+        [("🛒 Order", "order")],
+        [("← Kembali ke Menu", "menu")],
+    ]))
+
+
+def show_admin_panel(chat_id):
+    """Panel admin (/admin): saldo reseller, stok live, pesanan pending."""
+    res = mm_get_account()
+    if res.get("ok"):
+        data = (res.get("json") or {}).get("data") or {}
+        bal = rp(data.get("balance", 0))
+        status = data.get("status") or "-"
+    else:
+        bal = "gagal cek"
+        status = "-"
+    products = get_products(force=True)
+    reg1 = find_product(products, "regular_1d")
+    reg3 = find_product(products, "regular_3d")
+    reg7 = find_product(products, "regular_7d")
+    ytb = find_product(products, "youtube_b_35d")
+    hot = find_product(products, "hotmail")
+    orders = load_orders()
+    pending = [o for o in orders if o.get("status") in (
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order")]
+    n_users = len(load_users())
+    paused = load_paused()
+    text = ("🔧 Panel Admin\n"
+            "\n"
+            "Saldo reseller: %s (status %s)\n"
+            "Stok live: Regular 1H %s, 3H %s, 7H %s, YouTube B %s, Hotmail %s\n"
+            "Pesanan pending: %s\n"
+            "Total pengguna: %s\n"
+            "\n"
+            "Jeda jualan: tap tombol produk untuk jeda / lanjutkan.\n"
+            "Perintah admin: /saldo, /stok, /users, /broadcast <pesan>, /resetorder <ID>" % (
+                bal, status,
+                fmt_n((reg1 or {}).get("stock") or 0),
+                fmt_n((reg3 or {}).get("stock") or 0),
+                fmt_n((reg7 or {}).get("stock") or 0),
+                fmt_n((ytb or {}).get("stock") or 0),
+                fmt_n((hot or {}).get("stock") or 0),
+                len(pending), n_users))
+    send_message(chat_id, text, reply_markup=inline_keyboard([
+        [("👥 Pengguna", "users")],
+        [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
+         ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
+        [("⏸ Jeda Regular 7H" if not paused.get("regular_7d") else "▶️ Jual Regular 7H", "pause:regular_7d"),
+         ("⏸ Jeda YT B" if not paused.get("youtube_b_35d") else "▶️ Jual YT B", "pause:youtube_b_35d")],
+        [("⏸ Jeda Hotmail" if not paused.get("hotmail") else "▶️ Jual Hotmail", "pause:hotmail")],
+        [("← Kembali ke Menu", "menu")],
+    ]))
+
+
+# ---------------- Settings (pengaturan pembeli) ----------------
+
+def show_settings(chat_id, message_id=None):
+    """Layar Settings ala supplier: Workspace, Domain, Password."""
+    prefs = get_prefs(chat_id)
+    ws = prefs.get("workspace") or "regular_1d"
+    ws_label = "Regular (1/3/7 Hari)" if ws == "regular_1d" else "YouTube B (35 Hari)"
+    domain = prefs.get("domain") or "otomatis"
+    pw = "Sudah diset" if prefs.get("password") else "Acak"
+    text = ("⚙️ Pengaturan Akun\n"
+            "\n"
+            "Pilih Workspace untuk mengatur domain dan password sesuai paket\n"
+            "yang akan dipesan.\n"
+            "📍 Workspace aktif: %s\n"
+            "\n"
+            "💡 Tips: Pilih workspace dulu, lalu set domain dan password." % ws_label)
+    rows = [
+        [("✅ 📦 Regular" if ws == "regular_1d" else "📦 Regular", "ws:regular_1d"),
+         ("✅ 📺 YouTube B" if ws == "youtube_b_35d" else "📺 YouTube B", "ws:youtube_b_35d")],
+        [("🌐 Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain")],
+        [("🔐 Password: %s" % pw, "set_pass")],
+        [("← Kembali ke Menu", "menu")],
+    ]
+    kb = inline_keyboard(rows)
+    if message_id:
+        edit_message(chat_id, message_id, text, kb)
+    else:
+        send_message(chat_id, text, reply_markup=kb)
+
+
+def show_set_domain(chat_id):
+    prefs = get_prefs(chat_id)
+    cur = prefs.get("domain") or "otomatis"
+    data = get_domains()
+    domains = data.get("by_product", {}).get("regular_1d") or data.get("domains") or []
+    text = ("🌐 Pilih Domain\n"
+            "\n"
+            "Domain dipakai untuk akun GSuite yang dibuat. Kalau pilih\n"
+            "Otomatis, supplier yang pilihkan domainnya.\n"
+            "\n"
+            "Domain saat ini: %s" % (
+                cur if cur != "otomatis" else "Otomatis"))
+    rows = [[("✅ Otomatis" if cur == "otomatis" else "Otomatis", "dom:otomatis")]]
+    for d in domains[:12]:
+        label = ("✅ " if d == cur else "") + "@" + d
+        rows.append([(label, "dom:" + d)])
+    if not domains:
+        text += "\n\nDaftar domain tidak bisa dimuat, hanya Otomatis yang bisa dipakai."
+    rows.append([("← Kembali", "settings")])
+    send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+
+
+def show_set_pass(chat_id):
+    prefs = get_prefs(chat_id)
+    text = ("🔐 Set Password\n"
+            "\n"
+            "Password dipakai untuk akun yang dibuat.\n"
+            "Saat ini: %s\n"
+            "\n"
+            "Ketik password baru di chat ini (minimal 8 karakter, tanpa spasi).\n"
+            "Atau tekan Acak supaya password dibuat acak oleh supplier." % (
+                "Sudah diset" if prefs.get("password") else "Acak"))
+    rows = [
+        [("🎲 Acak", "pass:acak")],
+        [("← Kembali", "settings")],
+    ]
+    send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+    set_state(chat_id, input_state="password")
+
+
+# ---------------- Alur order ----------------
+
+def show_order_menu(chat_id):
+    """Layar Order ala supplier: pilih produk GSuite, YouTube B, Hotmail.
+    Ketiganya harus tampil di sini, sama seperti di /start, jadi YouTube
+    bukan cuma opsi durasi tersembunyi di dalam GSuite."""
+    products = get_products(force=True)
+    ytb = find_product(products, "youtube_b_35d")
+    hot = find_product(products, "hotmail")
+    hot_stock = hot.get("stock") if hot else 0
+    if is_paused("youtube_b_35d"):
+        ytb_label = "📺 YouTube B 35 Hari (⏸ Dijeda)"
+    elif ytb and ytb.get("available"):
+        ytb_label = "📺 YouTube B 35 Hari (stok %s)" % fmt_n(ytb.get("stock") or 0)
+    else:
+        ytb_label = "📺 YouTube B 35 Hari (⚠️ Maintenance)"
+    send_message(chat_id,
+                 "🛒 Order\n"
+                 "\n"
+                 "Pilih produk:",
+                 reply_markup=inline_keyboard([
+                     [("🏢 GSuite (Regular 1/3/7 Hari)", "order_gsuite")],
+                     [(ytb_label, "order_youtube")],
+                     [("📧 HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail")],
+                     [("← Kembali ke Menu", "menu")],
+                 ]))
+
+
+DUR_TO_PRODUCT = {"1": "regular_1d", "3": "regular_3d",
+                  "7": "regular_7d", "35": "youtube_b_35d"}
+
+
+def gsuite_summary_text(chat_id, qty, dur, tipe):
+    """Teks ringkasan pesanan GSuite ala supplier. Total dihitung live
+    (jumlah x harga jual). Domain Otomatis, Password acak otomatis,
+    gaya email Berurut/Acak ikut pengaturan pembeli."""
+    products = get_products(force=True)
+    product_id = DUR_TO_PRODUCT.get(dur, "regular_1d")
+    product = find_product(products, product_id)
+    prefs = get_prefs(chat_id)
+    sell_each = SELL_PRICE_PER_ACCOUNT[product_id]
+    sell_total = sell_each * qty
+    domain = prefs.get("domain") or "otomatis"
+    password = prefs.get("password") or ""
+    stock = product.get("stock") if product else 0
+    avail = product.get("available") if product else False
+    paket = "YouTube B" if dur == "35" else "Regular"
+    lines = ["🛒 Ringkasan Pesanan",
+             "┌ Paket: %s" % paket,
+             "├ Jumlah: %s pcs" % qty,
+             "├ 🎁 Bonus: otomatis (tertera di struk)",
+             "├ Durasi: %s hari" % dur,
+             "├ Tipe: %s" % ("Berurut" if tipe == "urut" else "Acak"),
+             "├ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"),
+             "└ Password: %s" % ("Sudah diset" if password else "Acak (otomatis)"),
+             "└─────────────────────",
+             "💰 Harga Satuan: %s" % rp(sell_each),
+             "💳 Total Produk: %s" % rp(sell_total),
+             "ℹ️ Akun %s aktif %s hari." % (paket, dur),
+             "Tekan Bayar untuk membuat QRIS."]
+    if is_paused(product_id):
+        lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
+    if product_id == "youtube_b_35d" or not avail:
+        lines.append("⚠️ %s sedang maintenance, tidak bisa dibeli." % (
+            product.get("name") if product else paket))
+    elif (stock or 0) < qty:
+        lines.append("⚠️ Stok %s saat ini %s, kurang dari %s." % (
+            product.get("name") if product else "-", fmt_n(stock), qty))
+    return "\n".join(lines), product_id
+
+
+def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message_id=None):
+    """Ringkasan GSuite dengan tombol jumlah / durasi / tipe (edit pesan).
+    Jumlah bisa juga diketik manual lewat tombol Jumlah Lain."""
+    prefs = get_prefs(chat_id)
+    draft = get_state(chat_id).get("draft") or {}
+    if qty is None:
+        if draft.get("product") in DUR_TO_PRODUCT.values():
+            qty = draft.get("quantity") or DEFAULT_GSUITE_QTY
+            dur = dur or draft.get("dur") or "1"
+            tipe = tipe or draft.get("tipe") or prefs.get("tipe") or "urut"
+        else:
+            qty = DEFAULT_GSUITE_QTY
+            dur = dur or ("1" if (prefs.get("workspace") or "regular_1d") == "regular_1d" else "35")
+            tipe = tipe or prefs.get("tipe") or "urut"
+    if dur is None:
+        dur = "1"
+    if tipe is None:
+        tipe = prefs.get("tipe") or "urut"
+    text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe)
+    qrow = []
+    for q in GSUITE_QUANTITIES:
+        label = ("✅ %spcs" % q) if q == qty else ("%spcs" % q)
+        qrow.append((label, "oq:%s" % q))
+    rows = [qrow[:3], qrow[3:],
+            [("✏️ Jumlah Lain (min 10)", "oqty_custom")],
+            [("✅ 1 Hari" if dur == "1" else "1 Hari", "odur:1"),
+             ("✅ 3 Hari" if dur == "3" else "3 Hari", "odur:3"),
+             ("✅ 7 Hari" if dur == "7" else "7 Hari", "odur:7")],
+            [("✅ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35")],
+            [("✅ Berurut" if tipe == "urut" else "Berurut", "otipe:urut"),
+             ("✅ Acak" if tipe == "acak" else "Acak", "otipe:acak")],
+            [("💳 Bayar", "bayar")],
+            [("← Kembali", "order")]]
+    kb = inline_keyboard(rows)
+    set_state(chat_id, draft={"product": product_id, "quantity": qty,
+                              "tipe": tipe, "dur": dur})
+    if message_id:
+        edit_message(chat_id, message_id, text, kb)
+    else:
+        send_message(chat_id, text, reply_markup=kb)
+
+
+def hotmail_summary_text(chat_id, qty):
+    product = find_product(get_products(force=True), "hotmail")
+    sell_each = SELL_PRICE_PER_ACCOUNT["hotmail"]
+    sell_total = sell_each * qty
+    stock = product.get("stock") if product else 0
+    avail = product.get("available") if product else False
+    lines = ["🛒 Ringkasan Pesanan",
+             "┌ Paket: Hotmail/Outlook",
+             "├ Jumlah: %s pcs" % qty,
+             "├ Format: email:password:refresh_token:client_id",
+             "└─────────────────────",
+             "💰 Harga Satuan: %s" % rp(sell_each),
+             "💳 Total Produk: %s" % rp(sell_total),
+             "ℹ️ Garansi hanya jika akun tidak bisa login.",
+             "Tekan Bayar untuk membuat QRIS."]
+    if is_paused("hotmail"):
+        lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
+    if not avail or (stock or 0) < qty:
+        lines.append("⚠️ Stok Hotmail saat ini %s, kurang dari %s." % (
+            fmt_n(stock), qty))
+    return "\n".join(lines)
+
+
+def show_hotmail_order(chat_id, qty=None, message_id=None):
+    """Ringkasan Hotmail dengan tombol jumlah (edit pesan)."""
+    draft = get_state(chat_id).get("draft") or {}
+    if qty is None:
+        qty = draft.get("quantity") if draft.get("product") == "hotmail" else DEFAULT_HOTMAIL_QTY
+        qty = qty or DEFAULT_HOTMAIL_QTY
+    text = hotmail_summary_text(chat_id, qty)
+    qrow = []
+    for q in HOTMAIL_QUANTITIES:
+        label = ("✅ %spcs" % q) if q == qty else ("%spcs" % q)
+        qrow.append((label, "ohq:%s" % q))
+    rows = [qrow,
+            [("✏️ Jumlah Lain (min 200)", "ohqty_custom")],
+            [("💳 Bayar", "bayar")],
+            [("← Kembali", "order")]]
+    kb = inline_keyboard(rows)
+    set_state(chat_id, draft={"product": "hotmail", "quantity": qty, "tipe": "urut"})
+    if message_id:
+        edit_message(chat_id, message_id, text, kb)
+    else:
+        send_message(chat_id, text, reply_markup=kb)
+
+
+def create_order_and_show_qris(chat_id, username):
+    draft = get_state(chat_id).get("draft") or {}
+    product_id = draft.get("product")
+    quantity = draft.get("quantity")
+    if not product_id or not quantity:
+        send_message(chat_id, "Pilih paket dulu dari Beli Gsuite.",
+                     reply_markup=main_menu_keyboard())
+        return
+    orders = load_orders()
+    existing = find_pending_order(orders, chat_id)
+    if existing:
+        send_message(chat_id, "Kamu masih punya pesanan %s (%s) yang belum selesai.\n"
+                     "Kirim bukti bayar, atau /batal untuk membatalkan." % (
+                         existing["order_id"], existing["status"]))
+        return
+    products = get_products(force=True)
+    product = find_product(products, product_id) if products else None
+    if not product:
+        send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
+        return
+    # Minimum ikut portal reseller MM: Regular 10 akun, Hotmail 200 akun.
+    # Dicek lagi di sini sebagai pertahanan terakhir, selain validasi
+    # saat pilih jumlah dan saat ketik manual.
+    min_qty = MIN_HOTMAIL_QTY if product_id == "hotmail" else MIN_GSUITE_QTY
+    if quantity < min_qty:
+        send_message(chat_id, "Minimal pembelian %s adalah %s akun (kamu minta %s).\n"
+                     "Pilih jumlah %s atau lebih." % (
+                         product.get("name"), min_qty, quantity, min_qty))
+        return
+    if is_paused(product_id):
+        send_message(chat_id, "⏸ %s sedang dijeda oleh admin, belum bisa dibeli.\n"
+                     "Coba lagi nanti atau cek paket lain." % product.get("name"))
+        return
+    if not product.get("available") or (product.get("stock") or 0) < quantity:
+        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).\n"
+                     "Coba paket lain atau cek /stok lagi nanti." % (
+                         product.get("name"), product.get("stock"), quantity))
+        return
+    # Cek saldo reseller DULU sebelum QRIS tampil: kalau saldo kurang,
+    # pembeli tidak boleh sampai bayar. Dulu cek ini hanya ada saat admin
+    # konfirmasi, sesudah pembeli transfer, jadi uang pembeli bisa nyangkut.
+    modal_total = (product.get("price_per_account") or 0) * quantity
+    acc = mm_get_account()
+    if acc.get("ok"):
+        balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
+        if balance < modal_total:
+            send_message(chat_id, "Maaf, %s sedang tidak tersedia saat ini.\n"
+                         "Coba lagi nanti atau hubungi admin @Sennn_67." % product.get("name"),
+                         reply_markup=main_menu_keyboard())
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID, "⛔ Pembeli (chat %s) mau order %s - %s akun, tapi saldo reseller kurang: %s, butuh %s.\n"
+                             "Topup dulu di portal, baru pembeli bisa order." % (
+                                 chat_id, product.get("name"), quantity,
+                                 rp(balance), rp(modal_total)))
+            return
+    else:
+        err = ((acc.get("json") or {}).get("error") or {})
+        send_message(chat_id, "Saldo supplier sedang tidak bisa dicek (%s %s).\n"
+                     "Coba lagi sebentar lagi, jangan transfer dulu." % (
+                         err.get("code"), err.get("message")),
+                     reply_markup=main_menu_keyboard())
+        return
+    prefs = get_prefs(chat_id)
+    sell_each = SELL_PRICE_PER_ACCOUNT.get(product_id, product.get("price_per_account") or 0)
+    sell_total = sell_each * quantity
+    order_id = new_order_id()
+    order = {
+        "order_id": order_id, "buyer_chat_id": chat_id,
+        "buyer_username": username, "product": product_id,
+        "product_name": product.get("name"), "quantity": quantity,
+        "modal_each": product.get("price_per_account") or 0,
+        "modal_total": (product.get("price_per_account") or 0) * quantity,
+        "sell_each": sell_each, "sell_total": sell_total,
+        "domain": prefs.get("domain") or "otomatis",
+        "req_password": prefs.get("password") or "",
+        "tipe": draft.get("tipe") or prefs.get("tipe") or "urut",
+        "nama": "Gsuite (Default)",
+        "status": "awaiting_proof", "created_at": int(time.time()),
+        "proof_file_id": None, "trx_id": None, "accounts": [],
+    }
+    orders.append(order)
+    save_orders(orders)
+    clear_state(chat_id)
+    # QRIS DINAMIS dulu kalau iPaymu dikonfigurasi: buat pembayaran,
+    # kirim QR-nya, bot cek otomatis lewat polling. Kalau pembuatan
+    # gagal (API down / kredensial / IP belum whitelist), jatuh ke
+    # QRIS statis di bawah + kabari admin, pembeli tetap bisa bayar.
+    if IPAYMU_ENABLED:
+        created = ipaymu_create_qris(order)
+        if created.get("ok"):
+            trx, qr_url, qr_str, pay_url, _exp = ipaymu_payment_fields(created.get("json"))
+            order["status"] = "awaiting_ipaymu"
+            order["ipaymu_trx_id"] = trx
+            order["ipaymu_expired_at"] = int(time.time()) + 3600
+            save_orders(orders)
+            text = ("💳 Pembayaran QRIS (otomatis)\n"
+                    "\n"
+                    "Pesanan: %s\n"
+                    "Produk: %s - %s akun\n"
+                    "Total Bayar: %s\n"
+                    "\n"
+                    "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
+                    "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
+                    "\n"
+                    "Ketik /batal untuk membatalkan pesanan ini." % (
+                        order_id, product.get("name"), quantity,
+                        rp(sell_total)))
+            kb = inline_keyboard([
+                [("❌ Batalkan", "batalkan")],
+            ])
+            qr_path = ipaymu_download_qr(qr_url, order_id) if qr_url else None
+            if qr_path:
+                qris_res = send_photo(chat_id, qr_path, caption=text)
+                try:
+                    os.remove(qr_path)
+                except OSError:
+                    pass
+            elif pay_url:
+                qris_res = send_message(
+                    chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
+                    reply_markup=kb)
+                order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+                order["qris_buttons_message_id"] = order["qris_message_id"]
+                save_orders(orders)
+                return
+            elif qr_str:
+                # iPaymu hanya memberi string QRIS (tanpa gambar/link):
+                # kirim sebagai teks supaya pembeli bisa salin-tempel ke
+                # aplikasi e-wallet-nya.
+                qris_res = send_message(
+                    chat_id, text + "\n\nSalin kode QRIS ini ke aplikasi bayarmu:\n%s" % qr_str,
+                    reply_markup=kb)
+                order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+                order["qris_buttons_message_id"] = order["qris_message_id"]
+                save_orders(orders)
+                return
+            else:
+                qris_res = {"ok": False, "description": "tanpa QrUrl/QrString"}
+            if qris_res.get("ok"):
+                order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+                btn_res = send_message(chat_id, "Tekan Batalkan kalau tidak jadi bayar.",
+                                       reply_markup=kb)
+                order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+                save_orders(orders)
+                return
+            # QR tidak bisa dikirim (foto gagal): kembalikan ke statis.
+            order["status"] = "awaiting_proof"
+            order["ipaymu_trx_id"] = None
+            save_orders(orders)
+            log("ipaymu QR %s tidak bisa dikirim, jatuh ke statis" % order_id)
+        else:
+            log("ipaymu create %s gagal: %s, jatuh ke statis" % (
+                order_id, created.get("error")))
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID,
+                             "⚠️ QRIS dinamis gagal untuk order %s (%s). "
+                             "Pembeli diarahkan ke QRIS statis." % (
+                                 order_id, created.get("error")))
+    qris = QRIS_STATIC_TEXT or "[QRIS statis belum diisi di .env - hubungi admin]"
+    text = ("💳 Pembayaran QRIS\n"
+            "\n"
+            "Pesanan: %s\n"
+            "Produk: %s - %s akun\n"
+            "Total Bayar: %s\n"
+            "\n"
+            "Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.\n"
+            "Admin akan konfirmasi, baru bot buatkan akun otomatis.\n"
+            "QRIS dicek manual oleh admin.\n"
+            "\n"
+            "Ketik /batal untuk membatalkan pesanan ini." % (
+                order_id, product.get("name"), quantity,
+                rp(sell_total)))
+    if not QRIS_STATIC_TEXT:
+        text += "\n\nTeks QRIS:\n%s" % qris
+    kb = inline_keyboard([
+        [("✅ Saya Sudah Bayar", "sudah_bayar")],
+        [("❌ Batalkan", "batalkan")],
+    ])
+    # Kirim gambar QRIS sebagai foto kalau file qris.jpg/png ada di folder
+    # bot, supaya pembeli bisa scan. Kalau tidak ada, kirim teks saja.
+    # Simpan message_id foto QRIS + pesan tombolnya di order, supaya
+    # saat pembeli batal, foto QRIS bisa dihapus/dipudarkan (fade_qris),
+    # bukan dibiarkan tetap bisa di-scan.
+    qris_res = send_qris_photo(chat_id, text)
+    if qris_res.get("ok"):
+        order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+        btn_res = send_message(chat_id, "Tekan tombol di bawah kalau sudah transfer.",
+                               reply_markup=kb)
+        order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+    else:
+        txt_res = send_message(chat_id, text, reply_markup=kb)
+        order["qris_message_id"] = (txt_res.get("result") or {}).get("message_id")
+        order["qris_buttons_message_id"] = order["qris_message_id"]
+    save_orders(orders)
+
+
+# ---------------- Bukti bayar dan konfirmasi admin ----------------
+
+def handle_proof(chat_id, message):
+    orders = load_orders()
+    order = find_pending_order(orders, chat_id)
+    if not order:
+        return False
+    if order["status"] == "awaiting_ipaymu":
+        send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % order["order_id"])
+        return True
+    if order["status"] != "awaiting_proof":
+        return False
+    photo = message.get("photo") or []
+    doc = message.get("document") or {}
+    doc_is_image = (doc.get("mime_type") or "").startswith("image/")
+    if not photo and not doc_is_image:
+        # Bukti bayar harus foto/screenshot. Teks acak bukan bukti.
+        send_message(chat_id, "Bukti bayar harus berupa FOTO/screenshot transfer, "
+                     "teks saja tidak bisa dipakai.\n"
+                     "Kirim foto bukti bayar pesanan %s, atau /batal untuk membatalkan." % order["order_id"])
+        return True
+    if photo:
+        file_id = photo[-1].get("file_id")
+    else:
+        file_id = doc.get("file_id")
+    text = message.get("text") or message.get("caption") or ""
+    order["status"] = "awaiting_admin"
+    order["proof_file_id"] = file_id
+    order["proof_text"] = text
+    save_orders(orders)
+    send_message(chat_id, "Bukti bayar pesanan %s diterima.\n"
+                 "Menunggu konfirmasi admin. Jangan buat pesanan baru dulu." % order["order_id"])
+    if ADMIN_CHAT_ID:
+        # Pesan ini hanya untuk admin: harga modal supplier boleh tampil di sini.
+        admin_text = ("Bukti bayar masuk\n"
+                      "Order: %s\n"
+                      "Pembeli: %s (chat %s)\n"
+                      "Produk: %s - %s akun\n"
+                      "Total bayar: %s | Modal: %s\n"
+                      "Domain: %s | Tipe: %s\n"
+                      "Bukti: %s\n"
+                      "Konfirmasi kalau uang sudah masuk, baru bot order ke supplier." % (
+                          order["order_id"], order.get("buyer_username") or "-",
+                          chat_id, order["product_name"], order["quantity"],
+                          rp(order["sell_total"]), rp(order["modal_total"]),
+                          order.get("domain"), order.get("tipe"),
+                          ("foto, lihat forward di bawah" if file_id else text or "-")))
+        kb = inline_keyboard([
+            [("Konfirmasi bayar, proses order", "confirm:%s" % order["order_id"])],
+            [("Tolak / refund manual", "reject:%s" % order["order_id"])],
+        ])
+        send_message(ADMIN_CHAT_ID, admin_text, reply_markup=kb)
+        if file_id:
+            tg_call("forwardMessage", {"chat_id": ADMIN_CHAT_ID,
+                                       "from_chat_id": chat_id,
+                                       "message_id": message.get("message_id")})
+    else:
+        log("ADMIN_CHAT_ID belum diisi, bukti %s tidak diteruskan" % order["order_id"])
+    return True
+
+
+def deliver_accounts(order):
+    chat_id = order["buyer_chat_id"]
+    accounts = order.get("accounts") or []
+    trx = order.get("trx_id") or "-"
+    dur = {"regular_1d": "1 hari", "regular_3d": "3 hari",
+           "regular_7d": "7 hari", "youtube_b_35d": "35 hari"}.get(
+               order["product"], "")
+    header = ("✅ Order Selesai\n"
+              "ID: %s\n"
+              "Domain: %s\n"
+              "%s akun x %s\n"
+              "Nama: %s\n"
+              "Pass: %s\n"
+              "Tipe: %s\n"
+              "Dibuat: %s\n"
+              "Aktif sampai (UTC): %s\n"
+              "Hasil: %s/%s" % (
+                  order["order_id"],
+                  order.get("domain_final") or order.get("domain") or "-",
+                  order.get("accounts_created") or len(accounts),
+                  dur if dur else "-",
+                  order.get("nama") or "-",
+                  order.get("password") or order.get("req_password") or "-",
+                  "Urut" if order.get("tipe") == "urut" else "Acak",
+                  time.strftime("%d %b %Y, %H:%M", time.localtime(order.get("created_at") or 0)),
+                  order.get("expires_at") or "-",
+                  order.get("accounts_created") or len(accounts),
+                  order["quantity"]))
+    if order.get("bonus_accounts"):
+        header += "\n🎁 Bonus: %s akun" % order["bonus_accounts"]
+    send_message(chat_id, header)
+    sent_file = False
+    if accounts:
+        fname = "gsuite_%s.txt" % order["order_id"]
+        fpath = os.path.join(BASE_DIR, fname)
+        try:
+            with open(fpath, "w") as f:
+                f.write("\n".join(str(a) for a in accounts))
+            result = send_document(chat_id, fpath,
+                                   caption="Daftar akun pesanan %s" % order["order_id"])
+            sent_file = bool(result.get("ok"))
+        except Exception as e:
+            log("write/send txt error %s" % e)
+            sent_file = False
+        finally:
+            # Hapus file kredensial dari server setelah terkirim,
+            # supaya tidak menumpuk dan tidak tersebar.
+            try:
+                if os.path.exists(fpath):
+                    os.remove(fpath)
+            except Exception as e:
+                log("hapus txt gagal %s" % e)
+    if not sent_file:
+        # Fallback: kirim akun per chunk agar tidak kena batas 4096 karakter.
+        chunk_size = 5 if order["product"] == "hotmail" else 10
+        for i in range(0, len(accounts), chunk_size):
+            chunk = accounts[i:i + chunk_size]
+            send_message(chat_id, "\n".join(str(a) for a in chunk))
+    if not accounts:
+        send_message(chat_id, "Daftar akun kosong dari supplier. Hubungi admin dengan trx %s." % trx)
+    send_message(chat_id,
+                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar." % (dur if dur else "-"),
+                 reply_markup=inline_keyboard([
+                     [("👁 Lihat Email Saja", "emails:%s" % order["order_id"])],
+                     [("📄 Syarat & Ketentuan", "sk")],
+                 ]))
+
+
+def send_emails_only(chat_id, order_id):
+    orders = load_orders()
+    order = find_order(orders, order_id)
+    if not order:
+        send_message(chat_id, "Order %s tidak ditemukan." % order_id)
+        return
+    if order.get("buyer_chat_id") != chat_id and chat_id != ADMIN_CHAT_ID:
+        send_message(chat_id, "Pesanan ini bukan milikmu.")
+        return
+    accounts = order.get("accounts") or []
+    if not accounts:
+        send_message(chat_id, "Belum ada akun untuk order %s." % order_id)
+        return
+    emails = []
+    for a in accounts:
+        a = str(a)
+        emails.append(a.split(":")[0] if ":" in a else a)
+    # Kirim bersambung per halaman (maks ~4000 karakter), jangan potong diam-diam.
+    pages = []
+    current = "📧 Email pesanan %s:" % order_id
+    for email in emails:
+        if len(current) + 1 + len(email) > 4000:
+            pages.append(current)
+            current = email
+        else:
+            current += "\n" + email
+    pages.append(current)
+    for i, page in enumerate(pages, 1):
+        if len(pages) > 1:
+            page = "%s\n\n(Halaman %s/%s)" % (page, i, len(pages))
+        send_message(chat_id, page)
+
+
+def fulfill_paid_order(order_id, source):
+    """Proses order yang sudah dibayar (source "admin" = konfirmasi manual
+    admin, "ipaymu" = pembayaran QRIS terdeteksi polling). Cek saldo +
+    stok, buat order ke MM, kirim akun. Balik True kalau akun terkirim."""
+    orders = load_orders()
+    order = find_order(orders, order_id)
+    if not order:
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID, "Order %s tidak ditemukan." % order_id)
+        return False
+    if order["status"] not in ("awaiting_admin", "placing_order", "awaiting_ipaymu"):
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID, "Order %s sudah %s, tidak bisa diproses lagi." % (
+                order_id, order["status"]))
+        return False
+    if not MM_API_KEY:
+        send_message(ADMIN_CHAT_ID, "MM_API_KEY belum diisi di .env. Isi dulu, restart bot, lalu konfirmasi ulang order %s." % order_id)
+        return
+    # Cek saldo reseller DULU sebelum potong: kalau saldo kurang, jangan
+    # proses order. Pesanan tetap awaiting_admin supaya bisa dikonfirmasi
+    # ulang setelah admin topup.
+    acc = mm_get_account()
+    if acc.get("ok"):
+        balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
+        need = order.get("modal_total") or 0
+        if balance < need:
+            if source == "ipaymu":
+                # Uang sudah masuk via QRIS: jangan biarkan poller mengulang
+                # tiap 30 detik. Pindah ke awaiting_admin supaya admin bisa
+                # konfirmasi manual setelah topup; jangan refund dulu.
+                order["status"] = "awaiting_admin"
+                save_orders(orders)
+                send_message(ADMIN_CHAT_ID, "⛔ Order %s SUDAH DIBAYAR via QRIS tapi saldo reseller kurang: %s, butuh %s.\n"
+                             "Topup dulu di portal, lalu konfirmasi manual. Jangan refund dulu." % (
+                                 order_id, rp(balance), rp(need)))
+                send_message(order["buyer_chat_id"], "Pembayaran %s sudah masuk, tapi saldo supplier sedang kurang. Admin akan topup dulu, akun dibuat setelah itu." % order_id)
+            else:
+                send_message(ADMIN_CHAT_ID, "⛔ Saldo reseller kurang: %s, butuh %s untuk order %s.\n"
+                             "Topup dulu di portal, lalu konfirmasi ulang. Pesanan TIDAK diproses, saldo tidak terpotong." % (
+                                 rp(balance), rp(need), order_id))
+                send_message(order["buyer_chat_id"], "Pesanan %s ditahan dulu, saldo supplier sedang kurang. Admin akan topup, kamu akan dikabari." % order_id)
+            return
+    else:
+        err = ((acc.get("json") or {}).get("error") or {})
+        if source == "ipaymu":
+            # Poller coba lagi 30 detik lagi tanpa spam pembeli/admin.
+            log("fulfill %s: gagal cek saldo (%s %s), coba lagi nanti" % (
+                order_id, err.get("code"), err.get("message")))
+            return
+        send_message(ADMIN_CHAT_ID, "Gagal cek saldo reseller (%s %s), order %s TIDAK diproses. Coba konfirmasi ulang sebentar lagi." % (
+            err.get("code"), err.get("message"), order_id))
+        return
+    # Cek stok live sekali lagi sebelum potong saldo.
+    products = get_products(force=True)
+    product = find_product(products, order["product"]) if products else None
+    if not product or not product.get("available") or (product.get("stock") or 0) < order["quantity"]:
+        order["status"] = "failed_stock"
+        save_orders(orders)
+        send_message(ADMIN_CHAT_ID, "Stok %s habis saat konfirmasi. Order %s dibatalkan, saldo TIDAK terpotong. Refund pembeli secara manual." % (
+            order["product_name"], order_id))
+        send_message(order["buyer_chat_id"], "Maaf, stok %s baru saja habis. Pesanan %s dibatalkan, admin akan refund manual." % (
+            order["product_name"], order_id))
+        return
+    order["status"] = "placing_order"
+    order["placing_since"] = int(time.time())
+    save_orders(orders)
+    if source == "ipaymu":
+        send_message(order["buyer_chat_id"], "Pembayaran QRIS %s terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
+    else:
+        send_message(order["buyer_chat_id"], "Pembayaran %s dikonfirmasi admin. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
+    send_message(ADMIN_CHAT_ID, "Memproses order %s ke MM Project (timeout 300 detik, via %s)..." % (order_id, source))
+    domain = order.get("domain") if order.get("domain") not in (None, "", "otomatis") else None
+    req_password = order.get("req_password") or None
+    email_style = "berurut" if order.get("tipe") == "urut" else "acak"
+    res = mm_create_order(order["product"], order["quantity"], order["order_id"],
+                          domain=domain, password=req_password, email_style=email_style)
+    if not res.get("ok"):
+        payload = res.get("json") or {}
+        err = payload.get("error") or res.get("error") or {}
+        code = err.get("code", "unknown")
+        msg = err.get("message", "")
+        order["status"] = "failed_api"
+        order["api_error"] = "%s %s" % (code, msg)
+        save_orders(orders)
+        if code == "insufficient_balance":
+            admin_note = "Saldo reseller kurang (402). Topup dulu di portal (min Rp10.000, biaya 6% + Rp1.000), lalu buat order baru setelah topup. 402 saldo TIDAK terpotong."
+            if source == "ipaymu":
+                buyer_note = "Saldo supplier habis, pesanan %s gagal. Admin akan refund pembayaranmu secara manual." % order_id
+            else:
+                buyer_note = "Saldo supplier sedang habis, pesanan %s ditahan. Admin akan topup dulu, kamu akan dikabari." % order_id
+        elif code == "invalid_api_key":
+            admin_note = "API key salah / sudah diganti (401). Ganti key di portal, salin key LENGKAP yang tampil sekali (bukan yang tersensor di Profil), isi .env, restart bot."
+            buyer_note = "Pesanan %s gagal karena kunci supplier bermasalah. Admin sedang perbaiki." % order_id
+        elif code == "out_of_stock":
+            admin_note = "Stok habis (409). Saldo tidak terpotong. Refund pembeli manual."
+            buyer_note = "Maaf, stok %s habis. Pesanan %s dibatalkan, admin akan refund." % (order["product_name"], order_id)
+        elif "maintenance" in str(msg).lower() or "maintenance" in str(code).lower():
+            admin_note = "Supplier sedang maintenance, order %s ditolak. Saldo biasanya tidak terpotong. Refund pembeli manual." % order_id
+            buyer_note = "Maaf, supplier sedang maintenance. Pesanan %s dibatalkan, admin akan refund." % order_id
+        else:
+            admin_note = "Order gagal: %s %s. Saldo biasanya kembali otomatis kalau 502. Cek GET /orders kalau ragu." % (code, msg)
+            buyer_note = "Pesanan %s gagal diproses supplier (%s). Hubungi admin." % (order_id, code)
+        send_message(ADMIN_CHAT_ID, admin_note)
+        send_message(order["buyer_chat_id"], buyer_note)
+        return
+    data = (res.get("json") or {}).get("data") or {}
+    order["trx_id"] = data.get("trx_id")
+    order["accounts"] = data.get("accounts") or []
+    order["accounts_created"] = data.get("accounts_created")
+    order["bonus_accounts"] = data.get("bonus_accounts")
+    order["password"] = data.get("password")
+    order["domain_final"] = data.get("domain")
+    order["expires_at"] = data.get("expires_at")
+    order["charged"] = data.get("charged")
+    order["refunded"] = data.get("refunded")
+    status = data.get("status")
+    order["status"] = "done" if status in ("success", "partial") else "failed_api"
+    save_orders(orders)
+    send_message(ADMIN_CHAT_ID, "Order %s selesai: trx %s, status %s, jadi %s akun, bonus %s, charged %s, refunded %s." % (
+        order_id, order["trx_id"], status, order.get("accounts_created"),
+        order.get("bonus_accounts"), rp(order.get("charged") or 0),
+        rp(order.get("refunded") or 0)))
+    deliver_accounts(order)
+    return True
+
+
+def admin_confirm(order_id, admin_chat_id):
+    """Konfirmasi manual admin (tombol di pesan bukti bayar). Guard status
+    di sini, eksekusi di fulfill_paid_order."""
+    orders = load_orders()
+    order = find_order(orders, order_id)
+    if not order:
+        send_message(admin_chat_id, "Order %s tidak ditemukan." % order_id)
+        return
+    if order["status"] not in ("awaiting_admin", "placing_order"):
+        send_message(admin_chat_id, "Order %s sudah %s, tidak bisa dikonfirmasi lagi." % (
+            order_id, order["status"]))
+        return
+    fulfill_paid_order(order_id, "admin")
+
+
+def admin_reject(order_id, admin_chat_id):
+    orders = load_orders()
+    order = find_order(orders, order_id)
+    if not order:
+        send_message(admin_chat_id, "Order %s tidak ditemukan." % order_id)
+        return
+    order["status"] = "rejected"
+    save_orders(orders)
+    send_message(admin_chat_id, "Order %s ditolak. Refund pembeli secara manual kalau sudah transfer." % order_id)
+    send_message(order["buyer_chat_id"], "Maaf, bukti bayar pesanan %s ditolak admin. Hubungi admin untuk refund / kirim bukti yang benar." % order_id)
+
+
+# ---------------- Handler update Telegram ----------------
+
+def handle_input_state(chat_id, username, text):
+    """Tangani teks saat bot menunggu input (password / jumlah manual)."""
+    state = get_state(chat_id).get("input")
+    if state == "password":
+        pw = text.strip()
+        if len(pw) < 8 or " " in pw:
+            send_message(chat_id, "Password minimal 8 karakter dan tanpa spasi. Ketik lagi, atau tekan Acak.")
+            return True
+        save_pref(chat_id, "password", pw)
+        clear_state(chat_id)
+        show_settings(chat_id)
+        return True
+    if state in ("qty_gsuite", "qty_hotmail"):
+        draft = get_state(chat_id).get("draft") or {}
+        is_hotmail = state == "qty_hotmail"
+        min_qty = MIN_HOTMAIL_QTY if is_hotmail else MIN_GSUITE_QTY
+        try:
+            qty = int(text.strip().replace(".", "").replace(",", ""))
+        except ValueError:
+            send_message(chat_id, "Jumlah harus angka. Contoh: %s" % min_qty)
+            return True
+        if qty < min_qty:
+            send_message(chat_id, "❌ Minimal pembelian adalah %s akun (kamu ketik %s).\n"
+                         "Ketik jumlah %s atau lebih, atau /start untuk kembali." % (
+                             min_qty, qty, min_qty))
+            return True
+        clear_state(chat_id)
+        if is_hotmail:
+            show_hotmail_order(chat_id, qty=qty)
+        else:
+            show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "1",
+                              tipe=draft.get("tipe") or "urut")
+        return True
+    return False
+
+
+def handle_message(msg):
+    chat = msg.get("chat") or {}
+    chat_id = chat.get("id")
+    from_user = msg.get("from") or {}
+    username = from_user.get("username") or ""
+    first_name = from_user.get("first_name") or ""
+    text = (msg.get("text") or "").strip()
+    if not chat_id:
+        return
+    track_user(chat_id, username, first_name)
+    if text.startswith("/start"):
+        clear_state(chat_id)
+        show_menu(chat_id, username)
+        return
+    if text.startswith("/info"):
+        show_info(chat_id, username)
+        return
+    if text.startswith("/admin"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "❌ Akses Ditolak\n"
+                         "Kamu tidak memiliki izin untuk mengakses menu admin.")
+            return
+        show_admin_panel(chat_id)
+        return
+    if text.startswith("/users"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Perintah ini hanya untuk admin.")
+            return
+        show_users(chat_id)
+        return
+    if text.startswith("/katalog"):
+        send_message(chat_id, format_catalog(get_products(force=True)),
+                     reply_markup=main_menu_keyboard())
+        return
+    if text.startswith("/batal"):
+        order = cancel_pending_order(chat_id)
+        if order:
+            send_message(chat_id, "Pesanan %s dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi." % order["order_id"])
+        else:
+            send_message(chat_id, "Tidak ada pesanan aktif.")
+        return
+    if text.startswith("/saldo"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Perintah ini hanya untuk admin.")
+            return
+        res = mm_get_account()
+        if res.get("ok"):
+            data = (res.get("json") or {}).get("data") or {}
+            send_message(chat_id, "Saldo reseller: %s\nStatus: %s\nReseller ID: %s" % (
+                rp(data.get("balance", 0)), data.get("status"), data.get("reseller_id")))
+        else:
+            err = ((res.get("json") or {}).get("error") or {})
+            send_message(chat_id, "Gagal cek saldo: %s %s" % (err.get("code"), err.get("message")))
+        return
+    if text.startswith("/stok"):
+        show_stock(chat_id)
+        return
+    if text.startswith("/reseller"):
+        show_reseller(chat_id, username)
+        return
+    if text.startswith("/broadcast"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Perintah ini hanya untuk admin.")
+            return
+        pesan = text[len("/broadcast"):].strip()
+        if not pesan:
+            send_message(chat_id, "Pakai: /broadcast <pesan>\nContoh: /broadcast Stok Regular sudah ready, sikat!")
+            return
+        ok, fail = broadcast_message(pesan)
+        send_message(chat_id, "📣 Broadcast terkirim ke %s pengguna, gagal %s." % (ok, fail))
+        return
+    if text.startswith("/resetorder"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Perintah ini hanya untuk admin.")
+            return
+        parts = text.split()
+        if len(parts) < 2:
+            send_message(chat_id, "Pakai: /resetorder <ORDER_ID>\nContoh: /resetorder GSB-20261128-ABCDEF")
+            return
+        orders = load_orders()
+        order = find_order(orders, parts[1].strip())
+        if not order:
+            send_message(chat_id, "Order %s tidak ditemukan." % parts[1].strip())
+            return
+        order["status"] = "cancelled"
+        order["api_error"] = "direset admin (%s)" % time.strftime("%H:%M")
+        save_orders(orders)
+        send_message(chat_id, "Order %s direset jadi dibatalkan. Pembeli bisa order lagi." % order["order_id"])
+        send_message(order["buyer_chat_id"], "Pesanan %s dibatalkan admin (order macet direset). Kamu bisa order lagi lewat /start." % order["order_id"])
+        return
+    # Input yang ditunggu (nama custom / password) didahulukan.
+    if text and handle_input_state(chat_id, username, text):
+        return
+    # Bukti bayar: foto/dokumen gambar atau teks saat menunggu bukti.
+    if msg.get("photo") or msg.get("document") or text:
+        if handle_proof(chat_id, msg):
+            return
+    send_message(chat_id, "Ketik /start untuk lihat menu dan order.",
+                 reply_markup=main_menu_keyboard())
+
+
+def handle_callback(query):
+    data = query.get("data") or ""
+    msg = query.get("message") or {}
+    chat = msg.get("chat") or {}
+    chat_id = chat.get("id")
+    from_user = query.get("from") or {}
+    username = from_user.get("username") or ""
+    first_name = from_user.get("first_name") or ""
+    message_id = msg.get("message_id")
+    tg_call("answerCallbackQuery", {"callback_query_id": query.get("id")})
+    if not chat_id:
+        return
+    track_user(chat_id, username, first_name)
+    if data == "noop":
+        return
+    if data == "menu":
+        clear_state(chat_id)
+        show_menu(chat_id, username, message_id=message_id)
+        return
+    if data == "saldo":
+        show_saldo(chat_id)
+        return
+    if data == "reseller":
+        show_reseller(chat_id, username)
+        return
+    if data.startswith("resellerpage:"):
+        try:
+            page = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        show_reseller(chat_id, username, page, message_id=message_id)
+        return
+    if data == "reseller_join":
+        join_reseller(chat_id, username, first_name)
+        return
+    if data == "sk":
+        show_sk(chat_id, 1)
+        return
+    if data.startswith("skpage:"):
+        try:
+            page = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        show_sk(chat_id, page, message_id=message_id)
+        return
+    if data == "info":
+        show_info(chat_id, username)
+        return
+    if data == "profil":
+        show_profil(chat_id, username)
+        return
+    if data == "riwayat":
+        show_riwayat(chat_id)
+        return
+    if data == "stock":
+        # Refresh Stock ala supplier: ambil stok live dan edit caption
+        # pesan /start (foto banner). Kalau pesan ini bukan foto, kirim
+        # menu baru.
+        products = get_products(force=True)
+        text = welcome_text(chat_id, username, products)
+        if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
+            res = edit_message_caption(chat_id, message_id, text,
+                                       reply_markup=main_menu_keyboard())
+            if res.get("ok"):
+                return
+        show_menu(chat_id, username)
+        return
+    if data == "users":
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa melihat daftar pengguna.")
+            return
+        show_users(chat_id)
+        return
+    if data == "admin_panel":
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa membuka panel admin.")
+            return
+        show_admin_panel(chat_id)
+        return
+    if data.startswith("pause:"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa jeda jualan.")
+            return
+        pid = data.split(":", 1)[1]
+        paused = load_paused()
+        if paused.get(pid):
+            paused.pop(pid, None)
+            note = "▶️ Jualan %s dilanjutkan lagi." % pid
+        else:
+            paused[pid] = True
+            note = "⏸ Jualan %s dijeda. Pembeli tidak bisa bayar sampai dilanjutkan." % pid
+        save_paused(paused)
+        send_message(chat_id, note)
+        show_admin_panel(chat_id)
+        return
+    if data == "settings":
+        show_settings(chat_id)
+        return
+    if data.startswith("ws:"):
+        ws = data.split(":", 1)[1]
+        if ws in ("regular_1d", "youtube_b_35d"):
+            save_pref(chat_id, "workspace", ws)
+            show_settings(chat_id, message_id=message_id)
+        return
+    if data == "set_domain":
+        show_set_domain(chat_id)
+        return
+    if data == "set_pass":
+        show_set_pass(chat_id)
+        return
+    if data.startswith("dom:"):
+        domain = data.split(":", 1)[1]
+        save_pref(chat_id, "domain", domain)
+        clear_state(chat_id)
+        show_settings(chat_id)
+        return
+    if data == "pass:acak":
+        save_pref(chat_id, "password", "")
+        clear_state(chat_id)
+        show_settings(chat_id)
+        return
+    if data == "order":
+        show_order_menu(chat_id)
+        return
+    if data == "order_gsuite":
+        show_gsuite_order(chat_id)
+        return
+    if data == "order_youtube":
+        show_gsuite_order(chat_id, qty=DEFAULT_GSUITE_QTY, dur="35",
+                          tipe=get_prefs(chat_id).get("tipe") or "urut")
+        return
+    if data == "order_hotmail":
+        show_hotmail_order(chat_id)
+        return
+    if data.startswith("oq:"):
+        try:
+            qty = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        draft = get_state(chat_id).get("draft") or {}
+        if qty == draft.get("quantity"):
+            return
+        show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "1",
+                          tipe=draft.get("tipe") or "urut", message_id=message_id)
+        return
+    if data.startswith("odur:"):
+        dur = data.split(":", 1)[1]
+        draft = get_state(chat_id).get("draft") or {}
+        if dur == draft.get("dur"):
+            return
+        show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
+                          dur=dur, tipe=draft.get("tipe") or "urut",
+                          message_id=message_id)
+        return
+    if data.startswith("otipe:"):
+        tipe = data.split(":", 1)[1]
+        draft = get_state(chat_id).get("draft") or {}
+        if tipe == draft.get("tipe"):
+            return
+        show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
+                          dur=draft.get("dur") or "1", tipe=tipe,
+                          message_id=message_id)
+        return
+    if data.startswith("ohq:"):
+        try:
+            qty = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        draft = get_state(chat_id).get("draft") or {}
+        if qty == draft.get("quantity"):
+            return
+        show_hotmail_order(chat_id, qty=qty, message_id=message_id)
+        return
+    if data == "oqty_custom":
+        set_state(chat_id, input_state="qty_gsuite")
+        send_message(chat_id, "✏️ Jumlah Manual (Regular)\n\nKetik jumlah akun yang mau dibeli (angka saja).\nMinimal 10 akun, contoh: 25")
+        return
+    if data == "ohqty_custom":
+        set_state(chat_id, input_state="qty_hotmail")
+        send_message(chat_id, "✏️ Jumlah Manual (Hotmail)\n\nKetik jumlah akun yang mau dibeli (angka saja).\nMinimal 200 akun, contoh: 250")
+        return
+    if data == "bayar":
+        create_order_and_show_qris(chat_id, username)
+        return
+    if data == "sudah_bayar":
+        _o = find_pending_order(load_orders(), chat_id)
+        if _o and _o.get("status") == "awaiting_ipaymu":
+            send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % _o["order_id"])
+            return
+        send_message(chat_id, "Silakan kirim screenshot bukti bayar di chat ini. "
+                     "Admin akan konfirmasi, baru bot buatkan akun otomatis.")
+        return
+    if data == "batalkan":
+        order = cancel_pending_order(chat_id, button_message_id=message_id)
+        if order:
+            send_message(chat_id, "Pesanan %s dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi." % order["order_id"],
+                         reply_markup=main_menu_keyboard())
+        else:
+            send_message(chat_id, "Tidak ada pesanan aktif.",
+                         reply_markup=main_menu_keyboard())
+        return
+    if data.startswith("emails:"):
+        send_emails_only(chat_id, data.split(":", 1)[1])
+        return
+    if data.startswith("confirm:"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa konfirmasi.")
+            return
+        admin_confirm(data.split(":", 1)[1], chat_id)
+        return
+    if data.startswith("reject:"):
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa menolak.")
+            return
+        admin_reject(data.split(":", 1)[1], chat_id)
+        return
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--test-products":
+        products = get_products(force=True)
+        if not products:
+            print("FAIL: GET /products gagal")
+            return 2
+        for p in products:
+            print("%s | %s | modal %s | min %s | stok %s | available %s" % (
+                p.get("id"), p.get("name"), p.get("price_per_account"),
+                p.get("min_quantity"), p.get("stock"), p.get("available")))
+        print("OK: %s produk dibaca live tanpa key" % len(products))
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "--test-config":
+        print("BOT_TOKEN: %s" % ("ADA" if BOT_TOKEN else "KOSONG"))
+        print("MM_API_KEY: %s" % ("ADA" if MM_API_KEY else "KOSONG"))
+        print("ADMIN_CHAT_ID: %s" % (ADMIN_CHAT_ID if ADMIN_CHAT_ID else "KOSONG"))
+        print("QRIS_STATIC_TEXT: %s" % ("ADA" if QRIS_STATIC_TEXT else "KOSONG"))
+        print("IPAYMU_VA: %s" % ("ADA" if IPAYMU_VA else "KOSONG"))
+        print("IPAYMU_API_KEY: %s" % ("ADA" if IPAYMU_API_KEY else "KOSONG"))
+        print("IPAYMU: %s (%s)" % ("AKTIF" if IPAYMU_ENABLED else "NONAKTIF",
+                                    "production" if IPAYMU_PRODUCTION else "sandbox"))
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "--set-commands":
+        if not BOT_TOKEN:
+            print("BOT_TOKEN belum diisi di .env.")
+            return 2
+        res = tg_call("setMyCommands", {"commands": [
+            {"command": "start", "description": "Menu utama dan beli GSuite"},
+            {"command": "info", "description": "Tentang layanan & informasi"},
+            {"command": "reseller", "description": "Gabung reseller, gratis"},
+            {"command": "admin", "description": "Panel admin"},
+        ]})
+        if res.get("ok"):
+            mb = tg_call("setChatMenuButton", {"menu_button": {"type": "commands"}})
+            if mb.get("ok"):
+                print("OK setMyCommands + setChatMenuButton: /start, /info, /reseller, /admin")
+            else:
+                print("OK setMyCommands, tapi setChatMenuButton gagal: %s" % mb.get("description"))
+            return 0
+        print("FAIL setMyCommands: %s" % res.get("description"))
+        return 2
+    if not BOT_TOKEN:
+        print("BOT_TOKEN belum diisi di .env. Isi dulu, lalu jalankan lagi.")
+        print("Tes tanpa token: python3 gsuite_bot.py --test-products")
+        return 2
+    log("gsuite-bot mulai, admin=%s, key MM %s" % (
+        ADMIN_CHAT_ID, "ADA" if MM_API_KEY else "KOSONG"))
+    threading.Thread(target=stock_sync_loop, daemon=True).start()
+    log("stock sync jalan tiap %s detik" % STOCK_SYNC_INTERVAL)
+    if IPAYMU_ENABLED:
+        threading.Thread(target=ipaymu_poll_loop, daemon=True).start()
+        log("ipaymu poll jalan tiap 30 detik (%s)" % (
+            "production" if IPAYMU_PRODUCTION else "sandbox"))
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID, "🟢 BOT ON!!!\n\nBot GSuite reseller sudah nyala dan siap menerima order.")
+    offset = load_offset()
+    while True:
+        try:
+            res = tg_call("getUpdates", {"offset": offset, "timeout": 30}, timeout=40)
+            if not res.get("ok"):
+                time.sleep(5)
+                continue
+            for upd in res.get("result") or []:
+                offset = upd.get("update_id", offset) + 1
+                save_offset(offset)
+                if "callback_query" in upd:
+                    handle_callback(upd["callback_query"])
+                elif "message" in upd:
+                    handle_message(upd["message"])
+        except KeyboardInterrupt:
+            break
+        except Exception as e:
+            log("loop error %s" % e)
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
