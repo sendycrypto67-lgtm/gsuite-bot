@@ -633,7 +633,7 @@ def ipaymu_create_qris(order):
         # Bot yang memberi tahu pembeli lewat Telegram kalau sudah bayar.
         "email": "bagus@gmail.com",
         "phone": "08123123139",
-        "amount": order.get("sell_total") or 0,
+        "amount": order.get("pay_total") or order.get("sell_total") or 0,
         "paymentMethod": "qris",
         "paymentChannel": "qris",
         "product": [order.get("product_name") or "GSuite"],
@@ -727,6 +727,60 @@ def ipaymu_download_qr(qr_url, order_id):
         return path
     except Exception as e:
         log("ipaymu download QR %s gagal: %s" % (order_id, e))
+        return None
+
+
+# Tarif QRIS dinamis iPaymu (halaman harga resmi, dicek 29 Nov 2026):
+# 0,5% untuk transaksi sampai Rp100.000, 0,7% di atasnya, cair H+2.
+# Fee dibebankan ke pembeli seperti bot MM: pembeli bayar harga + fee,
+# supaya yang diterima merchant tetap sama dengan harga jual.
+IPAYMU_FEE_THRESHOLD = 100000
+IPAYMU_FEE_LOW = 0.005
+IPAYMU_FEE_HIGH = 0.007
+
+
+def ipaymu_fee_rate(gross):
+    """Tarif fee iPaymu dari nominal transaksi (yang dibayar pembeli)."""
+    return IPAYMU_FEE_LOW if gross <= IPAYMU_FEE_THRESHOLD else IPAYMU_FEE_HIGH
+
+
+def ipaymu_gross_up(net):
+    """Dari harga jual (yang harus diterima merchant), hitung (gross,
+    fee) yang harus dibayar pembeli: gross terkecil sehingga setelah
+    iPaymu memotong fee dari gross, merchant tetap menerima >= net.
+    Tarif dipilih dari gross-nya, bukan dari net, karena iPaymu
+    mengenakan tarif dari nominal transaksi (order Rp100.000 yang
+    digross-up jadi Rp100.503 sudah kena tarif 0,7%, bukan 0,5%)."""
+    gross = (net * 1000 + 994) // 995  # tarif 0,5%
+    if gross <= IPAYMU_FEE_THRESHOLD:
+        return gross, gross - net
+    gross = (net * 1000 + 992) // 993  # tarif 0,7%
+    return gross, gross - net
+
+
+def ipaymu_qr_image_local(qr_str, order_id):
+    """Buat gambar QR dari QrString iPaymu langsung di server (pakai
+    pustaka segno). Gambar QR jadi tidak tergantung unduhan dari server
+    iPaymu yang ternyata tidak bisa diambil (tes 29 Nov 01:45: tidak
+    ada gambar, hanya teks QrString). Balik path lokal atau None kalau
+    segno belum terpasang (pasang: pip3 install --break-system-packages
+    segno). Isi gambarnya sama persis dengan gambar iPaymu, karena
+    keduanya hanya me-render QrString yang sama (terverifikasi
+    round-trip encode-decode 29 Nov 01:49)."""
+    if not qr_str:
+        return None
+    try:
+        import segno
+    except ImportError:
+        log("segno belum terpasang, gambar QR dari unduhan iPaymu")
+        return None
+    try:
+        path = os.path.join(tempfile.gettempdir(),
+                            "ipaymu_qr_local_%s.png" % order_id)
+        segno.make(qr_str, error="m").save(path, scale=8, border=2)
+        return path
+    except Exception as e:
+        log("ipaymu buat QR lokal %s gagal: %s" % (order_id, e))
         return None
 
 
@@ -1884,6 +1938,10 @@ def create_order_and_show_qris(chat_id, username):
     prefs = get_prefs(chat_id)
     sell_each = SELL_PRICE_PER_ACCOUNT.get(product_id, product.get("price_per_account") or 0)
     sell_total = sell_each * quantity
+    # Pembeli bayar harga + fee iPaymu (seperti bot MM); yang diterima
+    # merchant tetap harga jual. QRIS statis tidak kena fee ini.
+    pay_total, pay_fee = (ipaymu_gross_up(sell_total) if IPAYMU_ENABLED
+                          else (sell_total, 0))
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
@@ -1892,6 +1950,7 @@ def create_order_and_show_qris(chat_id, username):
         "modal_each": product.get("price_per_account") or 0,
         "modal_total": (product.get("price_per_account") or 0) * quantity,
         "sell_each": sell_each, "sell_total": sell_total,
+        "pay_total": pay_total, "pay_fee": pay_fee,
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
         "tipe": draft.get("tipe") or prefs.get("tipe") or "urut",
@@ -1919,22 +1978,28 @@ def create_order_and_show_qris(chat_id, username):
                     "Pesanan: %s\n"
                     "Produk: %s - %s akun\n"
                     "Total Bayar: %s\n"
+                    "Termasuk fee QRIS: %s\n"
                     "\n"
                     "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
                     "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
                     "\n"
                     "Ketik /batal untuk membatalkan pesanan ini." % (
                         order_id, product.get("name"), quantity,
-                        rp(sell_total)))
+                        rp(pay_total), rp(pay_fee)))
             kb = inline_keyboard([
                 [("❌ Batalkan", "batalkan")],
             ])
-            # Kirim QR lewat beberapa jalan, berurutan: foto QR dulu,
-            # kalau foto gagal coba link bayar, kalau itu tidak ada coba
-            # QrString sebagai teks. Baru kalau semuanya gagal, jatuh ke
-            # QRIS statis + kabari admin (sebelumnya jalur ini diam,
-            # jadi penyebab gagalnya tidak ketahuan).
-            qr_path = ipaymu_download_qr(qr_url, order_id) if qr_url else None
+            # Kirim QR lewat beberapa jalan, berurutan: gambar QR yang
+            # dibuat lokal dari QrString dulu (paling bisa diandalkan),
+            # kalau itu tidak ada coba unduh gambar dari iPaymu, kalau
+            # itu gagal coba link bayar. Pembeli HARUS scan gambar,
+            # bukan salin kode: QrString tidak pernah dikirim sebagai
+            # teks (keputusan Sendy 29 Nov 01:50). Baru kalau semuanya
+            # gagal, jatuh ke QRIS statis + kabari admin (sebelumnya
+            # jalur ini diam, jadi penyebab gagalnya tidak ketahuan).
+            qr_path = ipaymu_qr_image_local(qr_str, order_id)
+            if not qr_path and qr_url:
+                qr_path = ipaymu_download_qr(qr_url, order_id)
             sent_qr = False
             via_photo = False
             if qr_path:
@@ -1949,15 +2014,6 @@ def create_order_and_show_qris(chat_id, username):
             if not sent_qr and pay_url:
                 qris_res = send_message(
                     chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
-                    reply_markup=kb)
-                if qris_res.get("ok"):
-                    sent_qr = True
-            if not sent_qr and qr_str:
-                # iPaymu hanya memberi string QRIS (tanpa gambar/link):
-                # kirim sebagai teks supaya pembeli bisa salin-tempel ke
-                # aplikasi e-wallet-nya.
-                qris_res = send_message(
-                    chat_id, text + "\n\nSalin kode QRIS ini ke aplikasi bayarmu:\n%s" % qr_str,
                     reply_markup=kb)
                 if qris_res.get("ok"):
                     sent_qr = True
