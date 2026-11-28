@@ -19,6 +19,7 @@ if res.get("ok"):
 
 # 2) Buat pembayaran tes Rp2.000
 order = {"order_id": "GSB-20261129-7F3A9C", "buyer_username": "Budi Santoso",
+         "buyer_email": "bagus@gmail.com", "buyer_phone": "08123123139",
          "product_name": "GSuite Regular 1 Hari", "quantity": 10,
          "sell_each": 200, "sell_total": 2000}
 res = b.ipaymu_create_qris(order)
