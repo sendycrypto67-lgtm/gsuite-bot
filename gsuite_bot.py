@@ -565,7 +565,7 @@ def _ipaymu_status(resp):
     return st, data if isinstance(data, dict) else {}
 
 
-def ipaymu_request(path, body, timeout=30):
+def ipaymu_request(path, body, timeout=60):
     """POST ke iPaymu v2. Balik {"ok": bool, "json": dict} atau
     {"ok": False, "error": str}. Tidak pernah melempar."""
     if not IPAYMU_ENABLED:
@@ -579,7 +579,12 @@ def ipaymu_request(path, body, timeout=30):
     req.add_header("Content-Type", "application/json")
     req.add_header("va", IPAYMU_VA)
     req.add_header("signature", _ipaymu_signature(body_json))
-    req.add_header("timestamp", time.strftime("%Y%m%d%H%M%S", time.localtime()))
+    # Timestamp HARUS WIB (UTC+7), bukan waktu lokal server: server Altare
+    # di CET (UTC+1, selisih 6 jam) dan server Muse di UTC (selisih 7 jam).
+    # Library resmi PHP memakai waktu lokal server merchant (WIB); timestamp
+    # yang meleset jam-an diduga penyebab iPaymu membalas HTTP 500.
+    req.add_header("timestamp", time.strftime(
+        "%Y%m%d%H%M%S", time.gmtime(time.time() + 7 * 3600)))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             payload = json.loads(r.read().decode() or "{}")
