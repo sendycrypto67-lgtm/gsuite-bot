@@ -2142,6 +2142,17 @@ def handle_proof(chat_id, message):
     return True
 
 
+def format_account_line(account, password):
+    """Satu baris akun untuk pembeli: email:password. Password-nya
+    password order yang sama untuk semua akun. Kalau akun dari supplier
+    sudah lengkap (misal Hotmail: email:password:refresh_token:
+    client_id), dipakai apa adanya supaya tidak dobel."""
+    a = str(account)
+    if ":" in a:
+        return a
+    return "%s:%s" % (a, password) if password else a
+
+
 def deliver_accounts(order):
     chat_id = order["buyer_chat_id"]
     accounts = order.get("accounts") or []
@@ -2173,13 +2184,17 @@ def deliver_accounts(order):
     if order.get("bonus_accounts"):
         header += "\n🎁 Bonus: %s akun" % order["bonus_accounts"]
     send_message(chat_id, header)
+    # Daftar akun dikirim sebagai email:password (seperti bot MM),
+    # bukan email saja.
+    pw = order.get("password") or order.get("req_password") or ""
+    lines = [format_account_line(a, pw) for a in accounts]
     sent_file = False
     if accounts:
         fname = "gsuite_%s.txt" % order["order_id"]
         fpath = os.path.join(BASE_DIR, fname)
         try:
             with open(fpath, "w") as f:
-                f.write("\n".join(str(a) for a in accounts))
+                f.write("\n".join(lines))
             result = send_document(chat_id, fpath,
                                    caption="Daftar akun pesanan %s" % order["order_id"])
             sent_file = bool(result.get("ok"))
@@ -2197,9 +2212,8 @@ def deliver_accounts(order):
     if not sent_file:
         # Fallback: kirim akun per chunk agar tidak kena batas 4096 karakter.
         chunk_size = 5 if order["product"] == "hotmail" else 10
-        for i in range(0, len(accounts), chunk_size):
-            chunk = accounts[i:i + chunk_size]
-            send_message(chat_id, "\n".join(str(a) for a in chunk))
+        for i in range(0, len(lines), chunk_size):
+            send_message(chat_id, "\n".join(lines[i:i + chunk_size]))
     if not accounts:
         send_message(chat_id, "Daftar akun kosong dari supplier. Hubungi admin dengan trx %s." % trx)
     send_message(chat_id,
@@ -2313,6 +2327,9 @@ def fulfill_paid_order(order_id, source):
         send_message(order["buyer_chat_id"], "Pembayaran QRIS %s terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
     else:
         send_message(order["buyer_chat_id"], "Pembayaran %s dikonfirmasi admin. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
+    # QRIS sekali pakai: begitu pembayaran diterima, hapus/pudarkan foto
+    # QRIS-nya seperti bot MM, supaya tidak bisa di-scan lagi.
+    fade_qris(order["buyer_chat_id"], order)
     send_message(ADMIN_CHAT_ID, "Memproses order %s ke MM Project (timeout 300 detik, via %s)..." % (order_id, source))
     domain = order.get("domain") if order.get("domain") not in (None, "", "otomatis") else None
     req_password = order.get("req_password") or None
