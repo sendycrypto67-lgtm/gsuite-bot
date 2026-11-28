@@ -655,7 +655,12 @@ def ipaymu_payment_fields(resp_json):
     _, data = _ipaymu_status(resp_json)
     trx = (data.get("TransactionId") or data.get("transactionId")
            or data.get("SessionID") or data.get("sessionId"))
-    qr_url = data.get("QrUrl") or data.get("qrUrl") or data.get("qr_url")
+    # iPaymu TIDAK mengembalikan QrUrl; gambar QR ada di QrImage, berupa
+    # URL https://my.ipaymu.com/qris-bas... (diverifikasi tes live
+    # 29 Nov 01:22, len 62). Dipakai sebagai URL QR yang diunduh.
+    qr_url = (data.get("QrUrl") or data.get("qrUrl") or data.get("qr_url")
+              or data.get("QrImage") or data.get("qrImage")
+              or data.get("qr_image"))
     qr_str = data.get("QrString") or data.get("qrString") or data.get("qr_string")
     pay_url = data.get("Url") or data.get("url") or data.get("paymentUrl")
     expired = data.get("Expired") or data.get("expired")
@@ -1789,6 +1794,120 @@ def show_hotmail_order(chat_id, qty=None, message_id=None):
         send_message(chat_id, text, reply_markup=kb)
 
 
+# ---------------- Kontak pembeli untuk QRIS dinamis ----------------
+# iPaymu menolak 406 "Suspicious buyer" kalau email/telp pembeli sama
+# dengan kontak merchant (tes live 29 Nov 01:17). Jadi bot minta nomor HP
+# + email pembeli asli sekali saat order pertama, simpan di users.json,
+# pakai lagi untuk order berikutnya. Tanpa kontak asli, QRIS dinamis
+# tidak bisa dibuat dan order jatuh ke QRIS statis.
+
+def _normalize_phone(raw):
+    """Normalisasi nomor HP ke format 08xx. Terima 08xx, +62xx, 62xx,
+    plus spasi/tanda hubung. Balik "" kalau tidak valid."""
+    if not raw:
+        return ""
+    s = "".join(ch for ch in str(raw) if ch.isdigit() or ch == "+")
+    if s.startswith("+"):
+        s = s[1:]
+    if s.startswith("62"):
+        s = "0" + s[2:]
+    if not s.isdigit() or not s.startswith("0"):
+        return ""
+    if len(s) < 9 or len(s) > 15:
+        return ""
+    return s
+
+
+def _valid_email(raw):
+    if not raw:
+        return False
+    s = str(raw).strip().lower()
+    if " " in s or s.count("@") != 1 or len(s) < 6:
+        return False
+    local, domain = s.split("@")
+    if not local or "." not in domain:
+        return False
+    if domain.startswith(".") or domain.endswith("."):
+        return False
+    return True
+
+
+def get_buyer_contact(chat_id):
+    """Balik (phone, email) pembeli dari users.json ("" kalau belum ada
+    atau tidak valid)."""
+    rec = (load_users().get(str(chat_id)) or {})
+    phone = _normalize_phone(rec.get("phone") or "")
+    email = (rec.get("email") or "").strip().lower()
+    if not _valid_email(email):
+        email = ""
+    return phone, email
+
+
+def save_buyer_contact(chat_id, phone=None, email=None):
+    users = load_users()
+    rec = users.get(str(chat_id)) or {}
+    if phone is not None:
+        rec["phone"] = phone
+    if email is not None:
+        rec["email"] = email
+    users[str(chat_id)] = rec
+    save_users(users)
+
+
+def clear_input_state(chat_id):
+    """Hapus status input saja, draft order tetap disimpan."""
+    states = load_states()
+    cur = states.get(str(chat_id)) or {}
+    cur.pop("input", None)
+    states[str(chat_id)] = cur
+    save_states(states)
+
+
+def ask_contact(chat_id, need_phone):
+    """Minta kontak pembeli yang belum ada. need_phone True -> minta HP
+    (tombol bagikan kontak + boleh ketik); False -> minta email."""
+    if need_phone:
+        send_message(chat_id,
+                     "📱 Nomor HP Pembeli\n"
+                     "\n"
+                     "Untuk pembayaran QRIS, iPaymu butuh nomor HP pembeli asli.\n"
+                     "Tekan tombol di bawah untuk bagikan nomormu, atau ketik manual (contoh: 081234567890).\n"
+                     "\n"
+                     "Nomor ini disimpan dan dipakai lagi untuk order berikutnya.\n"
+                     "Ketik /start untuk batal.",
+                     reply_markup={"keyboard": [[{"text": "📱 Bagikan Nomor HP",
+                                                 "request_contact": True}]],
+                                   "resize_keyboard": True,
+                                   "one_time_keyboard": True})
+    else:
+        send_message(chat_id,
+                     "✉️ Email Pembeli\n"
+                     "\n"
+                     "Untuk pembayaran QRIS, iPaymu butuh email pembeli asli.\n"
+                     "Ketik alamat email kamu (contoh: nama@gmail.com).\n"
+                     "\n"
+                     "Email ini disimpan dan dipakai lagi untuk order berikutnya.\n"
+                     "Ketik /start untuk batal.",
+                     reply_markup={"remove_keyboard": True})
+
+
+def _resume_order_after_contact(chat_id, username):
+    """Lanjutkan order yang tertunda setelah kontak lengkap."""
+    phone, email = get_buyer_contact(chat_id)
+    if not phone:
+        set_state(chat_id, input_state="contact_phone")
+        ask_contact(chat_id, need_phone=True)
+        return
+    if not email:
+        set_state(chat_id, input_state="contact_email")
+        ask_contact(chat_id, need_phone=False)
+        return
+    send_message(chat_id, "Kontak tersimpan. Lanjutkan ke pembayaran...",
+                 reply_markup={"remove_keyboard": True})
+    clear_input_state(chat_id)
+    create_order_and_show_qris(chat_id, username)
+
+
 def create_order_and_show_qris(chat_id, username):
     draft = get_state(chat_id).get("draft") or {}
     product_id = draft.get("product")
@@ -1851,13 +1970,24 @@ def create_order_and_show_qris(chat_id, username):
                          err.get("code"), err.get("message")),
                      reply_markup=main_menu_keyboard())
         return
+    # Kontak pembeli wajib untuk QRIS dinamis (lihat atas): kalau belum
+    # ada, minta dulu, order dilanjutkan otomatis setelah lengkap.
+    # Cek ini setelah saldo lolos, supaya pembeli hanya ditanya kalau
+    # order memang bisa jalan.
+    phone, email = get_buyer_contact(chat_id)
+    if IPAYMU_ENABLED and (not phone or not email):
+        set_state(chat_id,
+                  input_state="contact_phone" if not phone else "contact_email")
+        ask_contact(chat_id, need_phone=not phone)
+        return
     prefs = get_prefs(chat_id)
     sell_each = SELL_PRICE_PER_ACCOUNT.get(product_id, product.get("price_per_account") or 0)
     sell_total = sell_each * quantity
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
-        "buyer_username": username, "product": product_id,
+        "buyer_username": username, "buyer_phone": phone,
+        "buyer_email": email, "product": product_id,
         "product_name": product.get("name"), "quantity": quantity,
         "modal_each": product.get("price_per_account") or 0,
         "modal_total": (product.get("price_per_account") or 0) * quantity,
@@ -2303,8 +2433,25 @@ def admin_reject(order_id, admin_chat_id):
 # ---------------- Handler update Telegram ----------------
 
 def handle_input_state(chat_id, username, text):
-    """Tangani teks saat bot menunggu input (password / jumlah manual)."""
+    """Tangani teks saat bot menunggu input (password / jumlah manual /
+    kontak pembeli)."""
     state = get_state(chat_id).get("input")
+    if state == "contact_phone":
+        phone = _normalize_phone(text)
+        if not phone:
+            send_message(chat_id, "Nomor HP tidak valid. Ketik nomor HP Indonesia (contoh: 081234567890), atau tekan tombol Bagikan Nomor HP. Ketik /start untuk batal.")
+            return True
+        save_buyer_contact(chat_id, phone=phone)
+        _resume_order_after_contact(chat_id, username)
+        return True
+    if state == "contact_email":
+        email = text.strip().lower()
+        if not _valid_email(email):
+            send_message(chat_id, "Email tidak valid. Ketik alamat email yang benar (contoh: nama@gmail.com). Ketik /start untuk batal.")
+            return True
+        save_buyer_contact(chat_id, email=email)
+        _resume_order_after_contact(chat_id, username)
+        return True
     if state == "password":
         pw = text.strip()
         if len(pw) < 8 or " " in pw:
@@ -2427,6 +2574,19 @@ def handle_message(msg):
         save_orders(orders)
         send_message(chat_id, "Order %s direset jadi dibatalkan. Pembeli bisa order lagi." % order["order_id"])
         send_message(order["buyer_chat_id"], "Pesanan %s dibatalkan admin (order macet direset). Kamu bisa order lagi lewat /start." % order["order_id"])
+        return
+    # Kontak yang dibagikan lewat tombol: hanya diterima saat bot sedang
+    # menunggu nomor HP, dan hanya nomor sendiri (user_id == chat_id).
+    contact = msg.get("contact") or {}
+    if contact:
+        if (get_state(chat_id).get("input") == "contact_phone"
+                and contact.get("user_id") == chat_id):
+            phone = _normalize_phone(contact.get("phone_number") or "")
+            if phone:
+                save_buyer_contact(chat_id, phone=phone)
+                _resume_order_after_contact(chat_id, username)
+            else:
+                send_message(chat_id, "Nomor HP dari kontak tidak valid. Ketik manual (contoh: 081234567890).")
         return
     # Input yang ditunggu (nama custom / password) didahulukan.
     if text and handle_input_state(chat_id, username, text):
