@@ -2378,10 +2378,48 @@ def fulfill_paid_order(order_id, source):
     status = data.get("status")
     order["status"] = "done" if status in ("success", "partial") else "failed_api"
     save_orders(orders)
-    send_message(ADMIN_CHAT_ID, "Order %s selesai: trx %s, status %s, jadi %s akun, bonus %s, charged %s, refunded %s." % (
-        order_id, order["trx_id"], status, order.get("accounts_created"),
-        order.get("bonus_accounts"), rp(order.get("charged") or 0),
-        rp(order.get("refunded") or 0)))
+    # Notifikasi admin mengikuti format bot MM (PESANAN API BERHASIL).
+    created = order.get("accounts_created") or len(order.get("accounts") or [])
+    bonus = order.get("bonus_accounts") or 0
+    if bonus:
+        jumlah = "%s dipesan → %s akun (bonus %s)" % (order["quantity"], created, bonus)
+    else:
+        jumlah = "%s akun" % created
+    admin_text = ("✅ PESANAN API BERHASIL\n"
+                  "─────────────────\n"
+                  "ID Transaksi\n"
+                  "%s\n"
+                  "\n"
+                  "Produk\n"
+                  "%s\n"
+                  "\n"
+                  "Jumlah\n"
+                  "%s\n"
+                  "\n"
+                  "Akun dibuat\n"
+                  "%s berhasil\n"
+                  "\n"
+                  "Domain\n"
+                  "%s\n"
+                  "\n"
+                  "Password\n"
+                  "%s\n"
+                  "\n"
+                  "Gaya email\n"
+                  "%s\n"
+                  "─────────────────\n"
+                  "Dibayar %s\n"
+                  "Sisa saldo %s" % (
+                      order["trx_id"], order.get("product_name"),
+                      jumlah, created,
+                      order.get("domain_final") or order.get("domain") or "-",
+                      order.get("password") or order.get("req_password") or "-",
+                      "Berurut" if order.get("tipe") == "urut" else "Acak",
+                      rp(order.get("charged") or 0),
+                      rp(balance - (order.get("charged") or 0))))
+    if order.get("refunded"):
+        admin_text += "\nRefund %s" % rp(order.get("refunded"))
+    send_message(ADMIN_CHAT_ID, admin_text)
     deliver_accounts(order)
     return True
 
