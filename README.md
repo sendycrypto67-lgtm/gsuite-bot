@@ -28,10 +28,10 @@ Ngopibang (@Ngopibang_bot) yang sudah distop 27 Nov.
 - /start: foto banner + caption gaya MM (Tier Bronze, stok total Regular +
   rincian 1H/3H/7H, harga jual, statistik + hotmail terjual + Uptime)
 - Tombol persis MM: Order, History, Info, Saldo Rp0, Settings, S&K,
-  Gabung Reseller, Refresh Stock. TANPA Perpanjang (portal reseller MM
+  Refresh Stock. TANPA Perpanjang (portal reseller MM
   tidak punya perpanjangan).
-- Gabung Reseller: pendaftaran saja (bukan sistem saldo reseller terpisah).
-  Bot mencatat calon reseller dan memberitahu admin.
+- Gabung Reseller DIHAPUS 29 Nov 2026 atas kata Sendy (fitur itu cuma ada
+  di bot MM, bot ini reseller dari MM).
 - Broadcast: /broadcast <pesan> ke semua pengguna; otomatis kirim
   "STOK GSUITE READY" saat Regular/Hotmail restock; "BOT ON!!!" ke admin
   saat bot nyala.
@@ -58,7 +58,7 @@ Ngopibang (@Ngopibang_bot) yang sudah distop 27 Nov.
 3. Tes produk live (tanpa key): `python3 gsuite_bot.py --test-products`
 4. Tes config (tanpa cetak nilai): `python3 gsuite_bot.py --test-config`
 5. Atur menu hamburger: `python3 gsuite_bot.py --set-commands`
-   (/start, /info, /reseller, /admin)
+   (/start, /info, /admin)
 
 ## Jalankan (nohup, tanpa systemd di container Altare)
 ```
