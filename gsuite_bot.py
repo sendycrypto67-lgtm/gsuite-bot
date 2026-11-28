@@ -13,10 +13,10 @@ TAMPILAN (meniru @mmproject_gsuite_bot, "MM PROJECT - GSUITE"):
     3H and 7H stock are both 0) + HARGA + STATISTIK
     (order, user, akun created, hotmail terjual, Uptime).
   - Menu utama (inline, urutan persis supplier): Order / History, Info,
-    Saldo: Rp0, Settings / S&K, Gabung Reseller, Refresh Stock.
+    Saldo: Rp0, Settings / S&K, Refresh Stock.
     No renewal feature: the MM reseller portal has no renewal at all
     (decided by Sendy 28 Nov 2026), so that button is not built.
-  - Hamburger (menu garis tiga): /start, /info, /reseller, /admin.
+  - Hamburger (menu garis tiga): /start, /info, /admin.
     /admin hanya untuk admin (Sendy); selain admin dijawab "Akses Ditolak".
   - Order: pilih produk (GSuite / YouTube B / Hotmail) -> ringkasan
     pesanan dengan tombol jumlah (10/20/50/100/200/500, default 10,
@@ -28,8 +28,10 @@ TAMPILAN (meniru @mmproject_gsuite_bot, "MM PROJECT - GSUITE"):
     tombol "Lihat Email Saja". YouTube B adalah pilihan Order sendiri
     (durasi 35 hari), bukan cuma opsi tersembunyi di dalam GSuite.
     YouTube dan YouTube B sedang maintenance di supplier, tidak dijual.
-  - Gabung Reseller: pendaftaran saja (bukan sistem saldo reseller
-    terpisah). Bot mencatat calon reseller dan memberitahu admin.
+  - Gabung Reseller DIHAPUS 29 Nov 2026 atas kata Sendy: fitur itu cuma
+    ada di bot MM, bot ini reseller dari MM jadi tidak menawarkan
+    pendaftaran reseller. Tombol menu, /reseller, carousel, dan
+    pendaftarannya dihapus semua.
   - Broadcast: /broadcast kirim pesan ke semua pengguna; otomatis kirim
     "STOK GSUITE READY" saat Regular/Hotmail restock, dan "BOT ON!!!"
     ke admin saat bot nyala.
@@ -339,7 +341,6 @@ def main_menu_keyboard():
         [("ℹ️ Info", "info")],
         [("💰 Saldo: Rp0", "saldo")],
         [("⚙️ Settings", "settings"), ("📄 S&K", "sk")],
-        [("🤝 Gabung Reseller", "reseller")],
         [("🔄 Refresh Stock", "stock")],
     ]
     return inline_keyboard(rows)
@@ -1007,8 +1008,6 @@ def format_stock_ready_broadcast(products):
               "✅ Bayar QRIS",
               "✅ Order gagal? Hubungi admin, refund manual",
               "",
-              "🤝 Mau jualan sendiri? Ketik /reseller — gratis, langsung aktif!",
-              "",
               "👉 Ketik /start dan order sekarang 🚀"]
     return "\n".join(lines)
 
@@ -1287,81 +1286,6 @@ def show_menu(chat_id, username, message_id=None):
             if res.get("ok"):
                 return res
     return send_menu_photo(chat_id, username, products)
-
-
-# Gabung Reseller carousel 3 pages, adapted from the supplier texts for
-# THIS bot (the buyer resells to their own customers and orders here).
-# No reseller portal: registration only, admin activates manually.
-RESELLER_PAGES = [
-    ("🤝🏻 PROGRAM RESELLER GSUITE\n"
-     "─────────────────\n"
-     "Jualan GSuite & Hotmail pakai bot ini, dengan harga jualmu sendiri.\n"
-     "❓ Reseller itu gimana?\n"
-     "Kamu jualan ke pembelimu sendiri. Pembelimu order ke kamu, kamu order\n"
-     "di bot ini, akun langsung jadi dan kamu kirim ke pembeli. Kamu ga perlu\n"
-     "nyetok atau bikin akun sendiri.\n"
-     "📦 Produk yang bisa dijual\n"
-     "┊ GSuite Regular 1 Hari\n"
-     "┊ GSuite YouTube B 35 Hari\n"
-     "┊ Hotmail / Outlook"),
-    ("🤝🏻 PROGRAM RESELLER GSUITE\n"
-     "─────────────────\n"
-     "✅ Tanpa ribet\n"
-     "┊ Ga perlu punya domain\n"
-     "┊ Ga perlu urus Google Workspace\n"
-     "┊ Ga perlu server atau modal besar\n"
-     "🎁 Yang kamu dapat\n"
-     "┊ Akun jadi otomatis dalam hitungan detik\n"
-     "┊ Domain & password bebas per pelanggan\n"
-     "┊ Harga sama kayak di bot — selisih jual jadi untungmu\n"
-     "┊ Order gagal / stok kurang? Hubungi admin @Sennn_67\n"
-     "🆓 GRATIS — tanpa biaya daftar maupun bulanan. Kamu cuma bayar akun yang dibeli."),
-    ("🤝🏻 PROGRAM RESELLER GSUITE\n"
-     "─────────────────\n"
-     "💳 Pembayaran\n"
-     "Bayar per order lewat QRIS, tanpa top-up saldo.\n"
-     "🚀 Cara mulai\n"
-     "1. Tap Daftar Reseller di bawah — gratis, langsung aktif\n"
-     "2. Chat admin @Sennn_67 untuk aktivasi\n"
-     "3. Order di bot ini, kirim akun ke pembelimu\n"
-     "💡 Harga jualmu sendiri, selisihnya jadi untungmu."),
-]
-
-
-def show_reseller(chat_id, username, page=1, message_id=None):
-    """Reseller program carousel (3 pages) with the registration button."""
-    page = max(1, min(len(RESELLER_PAGES), page))
-    text = RESELLER_PAGES[page - 1]
-    rows = [[("◀️", "resellerpage:%s" % (page - 1)),
-             ("%s/%s" % (page, len(RESELLER_PAGES)), "noop"),
-             ("▶️", "resellerpage:%s" % (page + 1))],
-            [("✅ Daftar Reseller", "reseller_join")],
-            [("← Kembali ke Menu", "menu")]]
-    kb = inline_keyboard(rows)
-    if message_id:
-        edit_message(chat_id, message_id, text, kb)
-    else:
-        send_message(chat_id, text, reply_markup=kb)
-
-
-def join_reseller(chat_id, username, first_name):
-    """Catat calon reseller di users.json dan kabari admin."""
-    users = load_users()
-    rec = users.get(str(chat_id)) or {}
-    if rec.get("reseller"):
-        send_message(chat_id, "Kamu sudah terdaftar sebagai calon reseller. Admin akan segera hubungi kamu.")
-        return
-    rec["reseller"] = True
-    rec["reseller_at"] = int(time.time())
-    rec["username"] = username or rec.get("username") or ""
-    rec["first_name"] = first_name or rec.get("first_name") or ""
-    users[str(chat_id)] = rec
-    save_users(users)
-    send_message(chat_id, "✅ Pendaftaran reseller dicatat!\n"
-                 "Admin akan hubungi kamu untuk aktivasi. Sementara itu kamu tetap bisa order seperti biasa lewat /start.")
-    if ADMIN_CHAT_ID:
-        label = ("@" + username) if username else (first_name or "-")
-        send_message(ADMIN_CHAT_ID, "🤝 Calon reseller baru\n%s\nID: %s" % (label, chat_id))
 
 
 def show_saldo(chat_id):
@@ -2551,9 +2475,6 @@ def handle_message(msg):
     if text.startswith("/stok"):
         show_stock(chat_id)
         return
-    if text.startswith("/reseller"):
-        show_reseller(chat_id, username)
-        return
     if text.startswith("/broadcast"):
         if chat_id != ADMIN_CHAT_ID:
             send_message(chat_id, "Perintah ini hanya untuk admin.")
@@ -2616,19 +2537,6 @@ def handle_callback(query):
         return
     if data == "saldo":
         show_saldo(chat_id)
-        return
-    if data == "reseller":
-        show_reseller(chat_id, username)
-        return
-    if data.startswith("resellerpage:"):
-        try:
-            page = int(data.split(":", 1)[1])
-        except ValueError:
-            return
-        show_reseller(chat_id, username, page, message_id=message_id)
-        return
-    if data == "reseller_join":
-        join_reseller(chat_id, username, first_name)
         return
     if data == "sk":
         show_sk(chat_id, 1)
@@ -2842,13 +2750,12 @@ def main():
         res = tg_call("setMyCommands", {"commands": [
             {"command": "start", "description": "Menu utama dan beli GSuite"},
             {"command": "info", "description": "Tentang layanan & informasi"},
-            {"command": "reseller", "description": "Gabung reseller, gratis"},
             {"command": "admin", "description": "Panel admin"},
         ]})
         if res.get("ok"):
             mb = tg_call("setChatMenuButton", {"menu_button": {"type": "commands"}})
             if mb.get("ok"):
-                print("OK setMyCommands + setChatMenuButton: /start, /info, /reseller, /admin")
+                print("OK setMyCommands + setChatMenuButton: /start, /info, /admin")
             else:
                 print("OK setMyCommands, tapi setChatMenuButton gagal: %s" % mb.get("description"))
             return 0
