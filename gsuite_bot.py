@@ -943,12 +943,21 @@ def is_paused(product_id):
     return bool(load_paused().get(product_id))
 
 
+# True sampai putaran pertama stock sync selesai setelah bot nyala.
+# Dipakai supaya restart/perbaikan bot tidak broadcast ke pembeli.
+_FIRST_SYNC = True
+
+
 def sync_stock_once():
     """Satu putaran sinkronisasi stok dari supplier.
     Bandingkan dengan snapshot terakhir, kabari admin kalau ada perubahan
-    (restock, habis, bisa dibeli lagi, maintenance). Putaran pertama hanya
-    menyimpan snapshot tanpa kabar, supaya restart bot tidak memicu
-    notifikasi palsu."""
+    (restock, habis, bisa dibeli lagi, maintenance). Putaran pertama
+    setelah bot nyala TIDAK broadcast ke pembeli: perubahan stok yang
+    ketahuan saat itu dilaporkan ke admin saja, supaya restart/perbaikan
+    bot tidak memicu broadcast "STOK GSUITE READY" ke semua pembeli
+    (keputusan Sendy 29 Nov 2026). Restock beneran saat bot sedang jalan
+    tetap di-broadcast seperti biasa."""
+    global _FIRST_SYNC
     products = get_products(force=True)
     if not products:
         return
@@ -979,8 +988,9 @@ def sync_stock_once():
             changes.append("⛔ %s tidak tersedia (maintenance dari supplier)." % name)
     if changes and ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID, "📦 Perubahan Stok Supplier\n\n" + "\n".join(changes))
-    if restocked:
+    if restocked and not _FIRST_SYNC:
         broadcast_stock_ready(products)
+    _FIRST_SYNC = False
 
 
 def format_stock_ready_broadcast(products):
