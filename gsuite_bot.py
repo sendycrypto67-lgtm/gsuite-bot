@@ -6,27 +6,27 @@ Pola sama seperti vps_bot.py (Ngopibang): Python stdlib saja (urllib, json),
 polling getUpdates, tanpa library telegram.
 
 REBUILD 28 Nov 2026: duplikat 100% @mmproject_gsuite_bot, update real-time.
-TAMPILAN (meniru @mmproject_gsuite_bot, "MM PROJECT - GSUITE"):
+TAMPILAN (meniru @mmproject_gsuite_bot, UI BARU 29 Nov 2026,
+MM_EXPLORATION_20261129.md):
   - /start: foto banner (banner.jpg, "BELI GSUITE PREMIUM") + caption
-    "🌐 BELI GSUITE PREMIUM" + info user + Total Transaksi + Bronze label
-    + seksi STOCK (total Regular + rincian 1H/3H/7H, rincian hidden when
-    3H and 7H stock are both 0) + HARGA + STATISTIK
-    (order, user, akun created, hotmail terjual, Uptime).
-  - Menu utama (inline, urutan persis supplier): Order / History, Info,
-    Saldo: Rp0, Settings / S&K, Refresh Stock.
+    "Halo {nama} ✦" + tanggal WIB + "✦ BELI GSUITE PREMIUM" + info user
+    (Username, ID, Total Transaksi, Tier) + seksi Stok (angka polos) +
+    Harga + Statistik (order, user, akun dibuat + hotmail terjual,
+    Uptime).
+  - Menu utama (inline, urutan persis supplier): Saldo: Rp0, Order /
+    History, Info / S&K, Settings, Refresh Stok.
     No renewal feature: the MM reseller portal has no renewal at all
     (decided by Sendy 28 Nov 2026), so that button is not built.
   - Hamburger (menu garis tiga): /start, /info, /admin.
     /admin hanya untuk admin (Sendy); selain admin dijawab "Akses Ditolak".
-  - Order: pilih produk (GSuite / YouTube B / Hotmail) -> ringkasan
-    pesanan dengan tombol jumlah (10/20/50/100/200/500, default 10,
-    min 10 akun) atau ketik jumlah manual, durasi (1 / 3 / 7 / 35 hari),
-    tipe (Berurut / Acak), Domain Otomatis, Password acak otomatis,
-    total live (jumlah x harga jual) -> Bayar -> foto QRIS statis +
-    total -> pembeli kirim bukti FOTO -> admin konfirmasi (bot cek saldo
-    reseller dulu) -> bot buat akun ke MM dan kirim sebagai file .txt +
-    tombol "Lihat Email Saja". YouTube B adalah pilihan Order sendiri
-    (durasi 35 hari), bukan cuma opsi tersembunyi di dalam GSuite.
+  - Order: pilih produk (GSuite / Hotmail) -> ringkasan pesanan dengan
+    tombol jumlah (10/20/50/100/200/500, default 10, min 10 akun) atau
+    ketik jumlah manual, durasi (1 / 3 / 7 hari; 35 hari hanya kalau
+    workspace YouTube B), tipe (Urut / Random), Domain Otomatis,
+    Password acak otomatis, total live (jumlah x harga jual) -> Bayar
+    -> pilihan QRIS Otomatis / Manual -> akun dibuat dan dikirim
+    sebagai file .txt + tombol "Lihat Email Saja". Hotmail punya layar
+    intro sendiri (stok, min 200, harga, garansi) ala supplier.
     YouTube dan YouTube B sedang maintenance di supplier, tidak dijual.
   - Gabung Reseller DIHAPUS 29 Nov 2026 atas kata Sendy: fitur itu cuma
     ada di bot MM, bot ini reseller dari MM jadi tidak menawarkan
@@ -155,6 +155,28 @@ def wib_str(fmt, epoch=None):
     if epoch is None:
         epoch = time.time()
     return time.strftime(fmt, time.gmtime(epoch + WIB_OFFSET))
+
+
+HARI_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+BULAN_ID = ["Januari", "Februari", "Maret", "April", "Mei", "Juni",
+            "Juli", "Agustus", "September", "Oktober", "November",
+            "Desember"]
+
+
+def wib_long_str(epoch=None):
+    """'Minggu, 29 November 2026 \u2013 20:49:06' (WIB, nama Indonesia)."""
+    t = time.gmtime((time.time() if epoch is None else epoch) + WIB_OFFSET)
+    return "%s, %d %s %d \u2013 %02d:%02d:%02d" % (
+        HARI_ID[t.tm_wday], t.tm_mday, BULAN_ID[t.tm_mon - 1],
+        t.tm_year, t.tm_hour, t.tm_min, t.tm_sec)
+
+
+def wib_date_time_str(epoch):
+    """'Minggu, 29 November 2026 \u2022 18:24 WIB' (riwayat pesanan)."""
+    t = time.gmtime(epoch + WIB_OFFSET)
+    return "%s, %d %s %d \u2022 %02d:%02d WIB" % (
+        HARI_ID[t.tm_wday], t.tm_mday, BULAN_ID[t.tm_mon - 1],
+        t.tm_year, t.tm_hour, t.tm_min)
 
 
 def wib_from_iso(iso_str):
@@ -388,15 +410,17 @@ def inline_keyboard(rows):
 
 
 def main_menu_keyboard():
-    # Button layout exactly like the supplier bot @mmproject_gsuite_bot.
-    # No renewal button: the MM reseller portal has no renewal feature.
-    # Warna tombol tidak bisa diatur lewat Bot API, jadi tampil standar.
+    # Button layout exactly like the supplier bot @mmproject_gsuite_bot
+    # (UI baru 29 Nov 2026). No renewal button: the MM reseller portal
+    # has no renewal feature. No Gabung Reseller: this bot IS a reseller
+    # of MM, it does not recruit resellers. Warna tombol tidak bisa
+    # diatur lewat Bot API, jadi tampil standar.
     rows = [
-        [("🛒 Order", "order"), ("📜 History", "riwayat")],
-        [("ℹ️ Info", "info")],
-        [("💰 Saldo: Rp0", "saldo")],
-        [("⚙️ Settings", "settings"), ("📄 S&K", "sk")],
-        [("🔄 Refresh Stock", "stock")],
+        [("✦ Saldo: Rp0", "saldo")],
+        [("◈ Order", "order"), ("◈ History", "riwayat")],
+        [("◈ Info", "info"), ("◈ S&K", "sk")],
+        [("◈ Settings", "settings")],
+        [("↻ Refresh Stok", "stock")],
     ]
     return inline_keyboard(rows)
 
@@ -1582,11 +1606,10 @@ def bot_stats():
 # ---------------- Layar utama dan menu ----------------
 
 def welcome_text(chat_id, username, products):
-    """Sambutan gaya supplier MM: judul, info user, STOCK, HARGA, STATISTIK.
-    Harga yang tampil adalah harga JUAL, modal tidak pernah tampil.
-    Baris stok Regular jelas: ✅ Tersedia + jumlah stok live MM
-    (bar + '(0%)' ala supplier DIHAPUS 29 Nov 2026 atas kata Sendy,
-    membingungkan pembeli)."""
+    """Sambutan gaya supplier MM (UI baru 29 Nov 2026): sapaan + tanggal,
+    judul, info user, Stok, Harga, Statistik. Harga yang tampil adalah
+    harga JUAL, modal tidak pernah tampil. Stok Regular tampil angka
+    polos ala supplier baru (tanpa bar, tanpa ✅/❌)."""
     total, akun = buyer_stats(chat_id)
     n_order, n_user, n_created, n_hotmail = bot_stats()
     reg1 = find_product(products, "regular_1d")
@@ -1594,59 +1617,50 @@ def welcome_text(chat_id, username, products):
     reg7 = find_product(products, "regular_7d")
     ytb = find_product(products, "youtube_b_35d")
     hot = find_product(products, "hotmail")
-    lines = ["🌐 BELI GSUITE PREMIUM",
-             "━━━━━━━━━━━━━━━━━━━",
-             "👤 %s • ID: %s" % (("@" + username) if username else "-", chat_id),
-             "💰 Total Transaksi: %s" % rp(total),
-             "🏅 Tier: Bronze",
-             "━━━ 📦 STOCK ━━━"]
+    first = (load_users().get(str(chat_id)) or {}).get("first_name") \
+        or username or "Kamu"
+    lines = ["Halo %s ✦" % first,
+             wib_long_str(),
+             "✦ BELI GSUITE PREMIUM",
+             "◈ Username: %s" % (("@" + username) if username else "-"),
+             "◈ ID: %s" % chat_id,
+             "◈ Total Transaksi: %s" % rp(total),
+             "◈ Tier: Bronze",
+             "✦ Stok"]
     reg_total = sum((p.get("stock") or 0) for p in (reg1, reg3, reg7) if p)
     if reg1 or reg3 or reg7:
         if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
-            lines.append("Regular ⏸ Dijeda")
+            lines.append("◈ Regular: ⏸ Dijeda")
         else:
-            if reg_total > 0:
-                lines.append("Regular ✅ Tersedia: %s akun" % fmt_n(reg_total))
-            else:
-                lines.append("Regular ❌ Habis")
-            # MM hides the 1H/3H/7H breakdown when 3H and 7H stock are 0.
-            if ((reg3 or {}).get("stock") or 0) > 0 or \
-                    ((reg7 or {}).get("stock") or 0) > 0:
-                lines.append("└ 1H %s • 3H %s • 7H %s" % (
-                    fmt_n((reg1 or {}).get("stock") or 0),
-                    fmt_n((reg3 or {}).get("stock") or 0),
-                    fmt_n((reg7 or {}).get("stock") or 0)))
-    lines.append("YouTube ⚠️ Maintenance")
+            lines.append("◈ Regular: %s" % fmt_n(reg_total))
+    lines.append("◈ YouTube: Maintenance")
     if ytb:
         if is_paused("youtube_b_35d"):
-            lines.append("YouTube B ⏸ Dijeda")
+            lines.append("◈ YouTube B: Maintenance")
         elif ytb.get("available"):
-            ytb_stock = ytb.get("stock") or 0
-            if ytb_stock > 0:
-                lines.append("YouTube B ✅ Tersedia: %s akun" % fmt_n(ytb_stock))
-            else:
-                lines.append("YouTube B ❌ Habis")
+            lines.append("◈ YouTube B: %s akun" % fmt_n(ytb.get("stock") or 0))
         else:
-            lines.append("YouTube B ⚠️ Maintenance")
+            lines.append("◈ YouTube B: Maintenance")
+    else:
+        lines.append("◈ YouTube B: Maintenance")
     if hot:
         if is_paused("hotmail"):
-            lines.append("Hotmail ⏸ Dijeda")
+            lines.append("◈ Hotmail: ⏸ Dijeda")
         elif not hot.get("available"):
-            lines.append("Hotmail ⚠️ Maintenance")
-        elif (hot.get("stock") or 0) <= 0:
-            lines.append("Hotmail 0 akun (Habis)")
+            lines.append("◈ Hotmail: Maintenance")
         else:
-            lines.append("Hotmail %s akun" % fmt_n(hot.get("stock") or 0))
-    lines += ["━━━ 💵 HARGA ━━━",
-              "📦 Regular 1 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
-              "⏱️ Regular 3 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
-              "📅 Regular 7 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
-              "📧 Hotmail/Outlook: mulai %s" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
-              "━━━ 📈 STATISTIK ━━━",
-              "🛒 %s order • 👥 %s user" % (fmt_n(n_order), fmt_n(n_user)),
-              "📧 %s akun created" % fmt_n(n_created),
-              "📨 %s hotmail terjual" % fmt_n(n_hotmail),
-              "⏱️ Uptime: %s" % format_uptime()]
+            lines.append("◈ Hotmail: %s akun" % fmt_n(hot.get("stock") or 0))
+    else:
+        lines.append("◈ Hotmail: 0 akun")
+    lines += ["✦ Harga",
+              "◈ Regular 1 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
+              "◈ Regular 3 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
+              "◈ Regular 7 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
+              "◈ Hotmail/Outlook: mulai %s" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
+              "✦ Statistik",
+              "◈ %s order • %s user" % (fmt_n(n_order), fmt_n(n_user)),
+              "◈ %s akun dibuat • %s hotmail terjual" % (fmt_n(n_created), fmt_n(n_hotmail)),
+              "◈ Uptime: %s" % format_uptime()]
     return "\n".join(lines)
 
 
@@ -1683,7 +1697,7 @@ def show_menu(chat_id, username, message_id=None):
 
 def show_saldo(chat_id):
     send_message(chat_id,
-                 "💰 Saldo: Rp0\n"
+                 "✦ Saldo: Rp0\n"
                  "\n"
                  "Bot ini tidak pakai saldo internal. Pembayaran langsung\n"
                  "per order lewat QRIS, tidak perlu top-up.\n"
@@ -1691,8 +1705,8 @@ def show_saldo(chat_id):
                  "Pilih paket di Beli Gsuite, transfer sesuai total bayar,\n"
                  "kirim bukti bayar, admin konfirmasi, akun langsung dikirim.",
                  reply_markup=inline_keyboard([
-                     [("🛒 Order", "order")],
-                     [("← Kembali ke Menu", "menu")],
+                     [("◈ Order", "order")],
+                     [("« Kembali", "menu")],
                  ]))
 
 
@@ -1701,72 +1715,72 @@ def show_saldo(chat_id):
 # in this store. No renewal mention anywhere (see header docstring).
 SK_PAGES = [
     ("Ringkasan",
-     "⚠️ TIDAK ADA GARANSI untuk semua paket GSuite & YouTube.\n"
-     "📧 HOTMAIL/OUTLOOK: garansi login (lihat halaman 4)."),
+     "! TIDAK ADA GARANSI untuk semua paket GSuite & YouTube.\n"
+     "◈ HOTMAIL/OUTLOOK: garansi login (lihat halaman 4)."),
     ("Bonus & Kuota",
-     "🎁 BONUS AKUN REGULAR 1 HARI:\n"
+     "◈ BONUS AKUN REGULAR 1 HARI:\n"
      "Bonus diberikan otomatis setelah order selesai (jumlahnya tertera di struk setelah order selesai).\n"
-     "⏱️ Akun Regular aktif sesuai paket yang dipilih (1 / 3 / 7 hari, tergantung domain).\n"
+     "◈ Akun Regular aktif sesuai paket yang dipilih (1 / 3 / 7 hari, tergantung domain).\n"
      "━━━━━━━━━━━━━━━━━━━━━━\n"
-     "📺 Kuota YouTube B:\n"
+     "◈ Kuota YouTube B:\n"
      "• Semua member bisa order YouTube B\n"
      "• Limit: 20 akun/hari per user (reset 00:00 WIB)"),
     ("Garansi & Akun YouTube",
-     "🚫 Tidak Ada Garansi Untuk:\n"
+     "✕ Tidak Ada Garansi Untuk:\n"
      "• Akun kena verifikasi nomor HP\n"
      "• Akun suspend/banned\n"
      "• Akun kena \"Oops\" di YouTube\n"
      "• Masalah lain dari pihak Google\n"
      "━━━━━━━━━━━━━━━━━━━━━━\n"
-     "📺 Akun YouTube kena \"Oops\":\n"
-     "1️⃣ LOGIN SEMUA AKUN! (WAJIB)\n"
-     "2️⃣ Cek berkala sejam sekali di salah satu akun\n"
-     "3️⃣ Kalau sudah bisa, akun lain akan mengikuti\n"
-     "4️⃣ Biasanya 3-5 jam, maksimal 24 jam\n"
+     "◈ Akun YouTube kena \"Oops\":\n"
+     "1 LOGIN SEMUA AKUN! (WAJIB)\n"
+     "2 Cek berkala sejam sekali di salah satu akun\n"
+     "3 Kalau sudah bisa, akun lain akan mengikuti\n"
+     "4 Biasanya 3-5 jam, maksimal 24 jam\n"
      "━━━━━━━━━━━━━━━━━━━━━━\n"
-     "🌍 Info Akun YouTube:\n"
+     "◈ Info Akun YouTube:\n"
      "• Country/Region: Pakistan\n"
      "• Cocok untuk monetisasi & streaming\n"
      "• YouTube A: akses tidak tersedia\n"
      "• YouTube B: semua member"),
     ("Info Produk",
-     "📦 Info Akun GSuite Regular:\n"
+     "◈ Info Akun GSuite Regular:\n"
      "• Google Drive 15GB bisa dipakai\n"
      "• ❌ Gmail tidak bisa dipakai (dimatikan oleh organisasi)\n"
      "• Bisa untuk sign-up berbagai platform\n"
      "• ❌ Tidak bisa dipakai untuk mengaitkan pembayaran (misal GoPay, Google Pay) — batasan Google Workspace, bukan kerusakan akun\n"
      "━━━━━━━\n"
-     "📧 Info HOTMAIL/OUTLOOK:\n"
+     "◈ Info HOTMAIL/OUTLOOK:\n"
      "• Format: email:password:refresh_token:client_id\n"
      "• Minimal order 200 akun, makin banyak makin murah\n"
      "• Akun dikirim otomatis dalam file .txt\n"
      "• ❌ Refresh token / API / client_id rusak tidak bergaransi"),
     ("Tips & Disclaimer",
-     "💡 Tips:\n"
+     "◈ Tips:\n"
      "• Segera login setelah akun dibuat\n"
      "• Jangan spam/abuse akun\n"
      "• Gunakan sesuai kebutuhan\n"
      "• Simpan password dengan aman\n"
      "━━━━━━━━━━━━━━━━━━━━━━\n"
-     "⚖️ DISCLAIMER & BATASAN TANGGUNG JAWAB:\n"
+     "DISCLAIMER & BATASAN TANGGUNG JAWAB:\n"
      "• Admin tidak bertanggung jawab atas tindakan ilegal yang dilakukan menggunakan akun ini\n"
      "• Segala penyalahgunaan akun sepenuhnya tanggung jawab pengguna\n"
      "• Admin tidak bertanggung jawab atas kehilangan saldo, data, file, atau informasi di dalam akun\n"
      "• Admin tidak bertanggung jawab atas kerugian akibat akun suspend, banned, atau direset oleh Google\n"
      "• Layanan ini bersifat as-is tanpa jaminan apapun\n"
      "━━━━━━━━━━━━━━━━━━━━━━\n"
-     "✅ Dengan membeli = setuju dengan S&K ini."),
+     "✓ Dengan membeli = setuju dengan S&K ini."),
 ]
 
 
 def show_sk(chat_id, page=1, message_id=None):
     page = max(1, min(len(SK_PAGES), page))
     title, body = SK_PAGES[page - 1]
-    text = "📄 S&K — %s (%s/%s)\n\n%s" % (title, page, len(SK_PAGES), body)
-    rows = [[("◀️", "skpage:%s" % (page - 1)),
+    text = "◈ SYARAT & KETENTUAN\n%s\n\n%s" % (title, body)
+    rows = [[("«", "skpage:%s" % (page - 1)),
              ("%s/%s" % (page, len(SK_PAGES)), "noop"),
-             ("▶️", "skpage:%s" % (page + 1))],
-            [("🔙 Kembali", "menu")]]
+             ("»", "skpage:%s" % (page + 1))],
+            [("« Kembali", "menu")]]
     kb = inline_keyboard(rows)
     if message_id:
         edit_message(chat_id, message_id, text, kb)
@@ -1775,23 +1789,23 @@ def show_sk(chat_id, page=1, message_id=None):
 
 
 def show_info(chat_id, username):
-    # Exact supplier Info text, branded for this store. The supplier
-    # Channel/Grup/Profil/Store buttons have no equivalent links here,
-    # so only Back is shown.
-    text = ("✨ Tentang Layanan GSuite\n"
-            "Akun GSuite adalah akun Google sementara yang bisa kamu gunakan untuk berbagai kebutuhan harian.\n"
-            "\n"
-            "🔧 Kelebihan:\n"
-            "• Tidak memerlukan verifikasi OTP\n"
-            "• Cocok untuk daftar aplikasi dan login cepat\n"
-            "• Mendukung Google Drive dan layanan Google lainnya (Gmail tidak bisa kirim/terima email)\n"
-            "• Bisa digunakan untuk uji coba aplikasi (tidak bisa mengaitkan pembayaran seperti GoPay)\n"
-            "\n"
-            "Layanan bersifat sementara (harian), praktis, dan langsung siap pakai.\n"
+    # Exact supplier Info text (UI baru 29 Nov 2026), branded for this
+    # store, dengan koreksi Gmail / kait pembayaran yang terverifikasi.
+    # Channel/Grup/Store supplier tidak ada padanannya di sini; tombol
+    # Profil ditampilkan (layar profil bot ini).
+    text = ("✦ Tentang Layanan GSuite\n"
+            "Akun GSuite adalah akun Google sementara yang bisa kamu pakai buat berbagai kebutuhan harian.\n"
+            "✦ Kelebihan\n"
+            "◈ Tanpa verifikasi OTP\n"
+            "◈ Cocok buat daftar aplikasi & login cepat\n"
+            "◈ Google Drive 15GB dan layanan Google lainnya (Gmail tidak bisa kirim/terima email)\n"
+            "◈ Bisa buat uji coba aplikasi (tidak bisa mengaitkan pembayaran seperti GoPay)\n"
+            "✦ Layanan sementara (harian), praktis, langsung siap pakai.\n"
             "\n"
             "BELI GSUITE PREMIUM")
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("← Kembali", "menu")],
+        [("◈ Profil", "profil")],
+        [("« Kembali", "menu")],
     ]))
 
 
@@ -1809,7 +1823,7 @@ def show_profil(chat_id, username):
                 rp(total), akun,
                 wib_str("%d %b %Y, %H:%M")))
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("← Kembali", "info")],
+        [("« Kembali", "info")],
     ]))
 
 
@@ -1830,28 +1844,44 @@ STATUS_LABEL = {
 }
 
 
+HISTORY_STATUS = {
+    "done": "✓ Selesai",
+    "cancelled": "✕ Dibatalkan",
+    "rejected": "✕ Ditolak",
+    "awaiting_proof": "⏳ Menunggu bayar",
+    "awaiting_payment_choice": "⏳ Pilih pembayaran",
+    "awaiting_ipaymu": "⏳ Menunggu bayar (QRIS)",
+    "awaiting_2328": "⏳ Menunggu bayar (Crypto)",
+    "awaiting_admin": "⏳ Menunggu konfirmasi",
+    "placing_order": "⏳ Diproses",
+    "expired_ipaymu": "✕ QRIS kedaluwarsa",
+    "expired_2328": "✕ Crypto kedaluwarsa",
+    "failed_stock": "✕ Gagal (stok habis)",
+    "failed_api": "✕ Gagal",
+}
+
+
 def show_riwayat(chat_id):
     orders = load_orders()
     mine = [o for o in orders if o.get("buyer_chat_id") == chat_id]
     mine = sorted(mine, key=lambda o: o.get("created_at") or 0, reverse=True)[:10]
     if not mine:
-        text = ("📜 Riwayat Pesanan Kamu\n"
-                "User ID: %s\n"
+        text = ("✦ Riwayat Pesanan\n"
+                "◈ 10 pesanan terakhir\n"
                 "\n"
-                "Belum ada transaksi." % chat_id)
+                "Belum ada transaksi.")
     else:
-        lines = ["📜 Riwayat Pesanan Kamu (10 terakhir)",
-                 "User ID: %s" % chat_id, ""]
+        lines = ["✦ Riwayat Pesanan",
+                 "◈ 10 pesanan terakhir"]
         for i, o in enumerate(mine, 1):
-            tgl = wib_str("%d %b %Y %H:%M", o.get("created_at") or 0)
-            lines.append("%s. %s | %s" % (i, o.get("order_id"), tgl))
-            lines.append("   %s x%s akun | %s | %s" % (
-                o.get("product_name"), o.get("quantity"),
-                rp(o.get("sell_total") or 0),
-                STATUS_LABEL.get(o.get("status"), o.get("status"))))
+            lines.append("%s. %s · %s" % (i, o.get("order_id"),
+                                          rp(o.get("sell_total") or 0)))
+            lines.append("◈ %s · %s" % (
+                wib_date_time_str(o.get("created_at") or 0),
+                HISTORY_STATUS.get(o.get("status"), o.get("status"))))
         text = "\n".join(lines)
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("← Kembali ke Menu", "menu")],
+        [("« Kembali", "menu")],
     ]))
 
 
@@ -1868,53 +1898,51 @@ def show_stock(chat_id):
     reg_available = any(p and p.get("available")
                         for p in (reg1, reg3, reg7))
     if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
-        reg_section = "📦 Regular (1 Hari)\n⏸ Dijeda"
+        reg_section = "◈ Regular (1 Hari)\n⏸ Dijeda"
     elif reg_available and reg_total > 0:
-        reg_section = ("📦 Regular (1 Hari)\n"
-                       "🎉 Stok Melimpah\n"
+        reg_section = ("◈ Regular (1 Hari)\n"
+                       "✦ Stok Melimpah\n"
                        "Tersedia: %s akun" % fmt_n(reg_total))
     elif reg_available:
-        reg_section = ("📦 Regular (1 Hari)\n"
-                       "⚠️ Stok Habis\n"
+        reg_section = ("◈ Regular (1 Hari)\n"
+                       "✦ Stok Habis\n"
                        "Tersedia: 0 akun")
     else:
-        reg_section = "📦 Regular (1 Hari)\n⚠️ Maintenance"
+        reg_section = "◈ Regular (1 Hari)\n! Maintenance"
 
     if is_paused("youtube_b_35d"):
-        ytb_section = "📦 YouTube B\n⏸ Dijeda"
+        ytb_section = "◈ YouTube B\n! Maintenance"
         ytb_stock = 0
     elif ytb and ytb.get("available"):
         ytb_stock = ytb.get("stock") or 0
-        ytb_section = ("📦 YouTube B\n"
-                       "🎉 Stok Melimpah\n"
+        ytb_section = ("◈ YouTube B\n"
+                       "✦ Stok Melimpah\n"
                        "Tersedia: %s akun" % fmt_n(ytb_stock))
     else:
         ytb_stock = 0
-        ytb_section = "📦 YouTube B\n⚠️ Maintenance"
+        ytb_section = "◈ YouTube B\n! Maintenance"
 
     total = reg_total + ytb_stock
-    text = ("📦 Info Stok Google Workspace\n"
+    text = ("◈ Info Stok Google Workspace\n"
             "───────────────────────────────────\n"
             "%s\n"
             "───────────────────────────────────\n"
-            "📦 Paket YouTube (30 Hari)\n"
-            "⚠️ Monitoring belum dikonfigurasi\n"
+            "◈ Paket YouTube (30 Hari)\n"
+            "! Monitoring belum dikonfigurasi\n"
             "───────────────────────────────────\n"
             "%s\n"
             "═══════════════════════════════════\n"
-            "📊 Total Tersedia\n"
+            "◈ Total Tersedia\n"
             "Regular: %s • YT: 0 • YTB: %s\n"
             "Total: %s akun\n"
             "═══════════════════════════════════\n"
-            "♻️ Menyinkronkan stock dari supplier...\n"
-            "🕐 Update: %s WIB\n"
-            "📦 Data fresh (baru di-refresh)." % (
+            "◈ Update: %s WIB\n"
+            "◈ Data fresh (baru di-refresh)" % (
                 reg_section, ytb_section,
                 fmt_n(reg_total), fmt_n(ytb_stock), fmt_n(total),
                 wib_str("%d/%m/%Y %H:%M")))
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("🛒 Order", "order")],
-        [("← Kembali ke Menu", "menu")],
+        [("« Kembali", "menu")],
     ]))
 
 
@@ -2109,19 +2137,16 @@ def show_settings(chat_id, message_id=None):
     ws_label = "Regular (1/3/7 Hari)" if ws == "regular_1d" else "YouTube B (35 Hari)"
     domain = prefs.get("domain") or "otomatis"
     pw = "Sudah diset" if prefs.get("password") else "Acak"
-    text = ("⚙️ Pengaturan Akun\n"
-            "\n"
-            "Pilih Workspace untuk mengatur domain dan password sesuai paket\n"
-            "yang akan dipesan.\n"
-            "📍 Workspace aktif: %s\n"
-            "\n"
-            "💡 Tips: Pilih workspace dulu, lalu set domain dan password." % ws_label)
+    text = ("✦ Pengaturan Akun\n"
+            "Pilih Workspace untuk mengatur domain dan password sesuai paket yang akan dipesan.\n"
+            "◈ Workspace aktif: %s\n"
+            "✦ Pilih workspace dulu, lalu set domain & password" % ws_label)
     rows = [
-        [("✅ 📦 Regular" if ws == "regular_1d" else "📦 Regular", "ws:regular_1d"),
-         ("✅ 📺 YouTube B" if ws == "youtube_b_35d" else "📺 YouTube B", "ws:youtube_b_35d")],
-        [("🌐 Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain")],
-        [("🔐 Password: %s" % pw, "set_pass")],
-        [("← Kembali ke Menu", "menu")],
+        [("✓ ◈ Regular" if ws == "regular_1d" else "◈ Regular", "ws:regular_1d"),
+         ("✓ ◈ YT B" if ws == "youtube_b_35d" else "◈ YT B", "ws:youtube_b_35d")],
+        [("◈ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain")],
+        [("◈ Password: %s" % pw, "set_pass")],
+        [("« Kembali", "menu")],
     ]
     kb = inline_keyboard(rows)
     if message_id:
@@ -2142,13 +2167,13 @@ def show_set_domain(chat_id):
             "\n"
             "Domain saat ini: %s" % (
                 cur if cur != "otomatis" else "Otomatis"))
-    rows = [[("✅ Otomatis" if cur == "otomatis" else "Otomatis", "dom:otomatis")]]
+    rows = [[("✓ Otomatis" if cur == "otomatis" else "Otomatis", "dom:otomatis")]]
     for d in domains[:12]:
-        label = ("✅ " if d == cur else "") + "@" + d
+        label = ("✓ " if d == cur else "") + "@" + d
         rows.append([(label, "dom:" + d)])
     if not domains:
         text += "\n\nDaftar domain tidak bisa dimuat, hanya Otomatis yang bisa dipakai."
-    rows.append([("← Kembali", "settings")])
+    rows.append([("« Kembali", "settings")])
     send_message(chat_id, text, reply_markup=inline_keyboard(rows))
 
 
@@ -2164,7 +2189,7 @@ def show_set_pass(chat_id):
                 "Sudah diset" if prefs.get("password") else "Acak"))
     rows = [
         [("🎲 Acak", "pass:acak")],
-        [("← Kembali", "settings")],
+        [("« Kembali", "settings")],
     ]
     send_message(chat_id, text, reply_markup=inline_keyboard(rows))
     set_state(chat_id, input_state="password")
@@ -2173,28 +2198,18 @@ def show_set_pass(chat_id):
 # ---------------- Alur order ----------------
 
 def show_order_menu(chat_id):
-    """Layar Order ala supplier: pilih produk GSuite, YouTube B, Hotmail.
-    Ketiganya harus tampil di sini, sama seperti di /start, jadi YouTube
-    bukan cuma opsi durasi tersembunyi di dalam GSuite."""
+    """Layar Order ala supplier UI baru: pilih produk GSuite / Hotmail.
+    YouTube B tidak ada di menu ini (supplier juga tidak menampilkannya);
+    YTB dipesan lewat workspace di Settings (durasi 35 hari)."""
     products = get_products(force=True)
-    ytb = find_product(products, "youtube_b_35d")
     hot = find_product(products, "hotmail")
     hot_stock = hot.get("stock") if hot else 0
-    if is_paused("youtube_b_35d"):
-        ytb_label = "📺 YouTube B 35 Hari (⏸ Dijeda)"
-    elif ytb and ytb.get("available"):
-        ytb_label = "📺 YouTube B 35 Hari (stok %s)" % fmt_n(ytb.get("stock") or 0)
-    else:
-        ytb_label = "📺 YouTube B 35 Hari (⚠️ Maintenance)"
     send_message(chat_id,
-                 "🛒 Order\n"
-                 "\n"
-                 "Pilih produk:",
+                 "◈ Order",
                  reply_markup=inline_keyboard([
-                     [("🏢 GSuite (Regular 1/3/7 Hari)", "order_gsuite")],
-                     [(ytb_label, "order_youtube")],
-                     [("📧 HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail")],
-                     [("← Kembali ke Menu", "menu")],
+                     [("◈ GSuite", "order_gsuite")],
+                     [("◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail")],
+                     [("« Kembali", "menu")],
                  ]))
 
 
@@ -2217,19 +2232,19 @@ def gsuite_summary_text(chat_id, qty, dur, tipe):
     stock = product.get("stock") if product else 0
     avail = product.get("available") if product else False
     paket = "YouTube B" if dur == "35" else "Regular"
-    lines = ["🛒 Ringkasan Pesanan",
+    lines = ["◈ Ringkasan Pesanan",
              "┌ Paket: %s" % paket,
              "├ Jumlah: %s pcs" % qty,
-             "├ 🎁 Bonus: otomatis (tertera di struk)",
+             "├ ◈ Bonus: otomatis (tertera di struk)",
              "├ Durasi: %s hari" % dur,
-             "├ Tipe: %s" % ("Berurut" if tipe == "urut" else "Acak"),
+             "├ Tipe: %s" % ("Urut" if tipe == "urut" else "Random"),
              "├ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"),
-             "└ Password: %s" % ("Sudah diset" if password else "Acak (otomatis)"),
+             "└ Password: %s" % ("••••••••••" if password else "Acak (otomatis)"),
              "└─────────────────────",
-             "💰 Harga Satuan: %s" % rp(sell_each),
-             "💳 Total Produk: %s" % rp(sell_total),
-             "ℹ️ Akun %s aktif %s hari." % (paket, dur),
-             "Tekan Bayar untuk membuat QRIS."]
+             "✦ Harga Satuan: %s" % rp(sell_each),
+             "✦ Total Produk: %s" % rp(sell_total),
+             "◈ Akun %s aktif %s hari. Tekan Bayar untuk membuat QRIS." % (paket, dur),
+             "* Fee payment akan ditampilkan di langkah berikutnya."]
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if product_id == "youtube_b_35d" or not avail:
@@ -2262,18 +2277,21 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message_id=None):
     text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe)
     qrow = []
     for q in GSUITE_QUANTITIES:
-        label = ("✅ %spcs" % q) if q == qty else ("%spcs" % q)
+        label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
         qrow.append((label, "oq:%s" % q))
     rows = [qrow[:3], qrow[3:],
-            [("✏️ Jumlah Lain (min 10)", "oqty_custom")],
-            [("✅ 1 Hari" if dur == "1" else "1 Hari", "odur:1"),
-             ("✅ 3 Hari" if dur == "3" else "3 Hari", "odur:3"),
-             ("✅ 7 Hari" if dur == "7" else "7 Hari", "odur:7")],
-            [("✅ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35")],
-            [("✅ Berurut" if tipe == "urut" else "Berurut", "otipe:urut"),
-             ("✅ Acak" if tipe == "acak" else "Acak", "otipe:acak")],
-            [("💳 Bayar", "bayar")],
-            [("← Kembali", "order")]]
+            [("◈ Jumlah Lain (min 10)", "oqty_custom")],
+            [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1"),
+             ("✓ 3 Hari" if dur == "3" else "3 Hari", "odur:3"),
+             ("✓ 7 Hari" if dur == "7" else "7 Hari", "odur:7")],
+            [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut"),
+             ("✓ Random" if tipe == "acak" else "Random", "otipe:acak")],
+            [("✦ Bayar", "bayar")],
+            [("« Kembali", "order")]]
+    # Baris 35 Hari hanya untuk workspace YouTube B; supplier tidak
+    # menampilkannya di ringkasan Regular.
+    if dur == "35" or (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
+        rows.insert(4, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35")])
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": product_id, "quantity": qty,
                               "tipe": tipe, "dur": dur})
@@ -2289,14 +2307,14 @@ def hotmail_summary_text(chat_id, qty):
     sell_total = sell_each * qty
     stock = product.get("stock") if product else 0
     avail = product.get("available") if product else False
-    lines = ["🛒 Ringkasan Pesanan",
+    lines = ["◈ Ringkasan Pesanan",
              "┌ Paket: Hotmail/Outlook",
              "├ Jumlah: %s pcs" % qty,
              "├ Format: email:password:refresh_token:client_id",
              "└─────────────────────",
-             "💰 Harga Satuan: %s" % rp(sell_each),
-             "💳 Total Produk: %s" % rp(sell_total),
-             "ℹ️ Garansi hanya jika akun tidak bisa login.",
+             "✦ Harga Satuan: %s" % rp(sell_each),
+             "✦ Total Produk: %s" % rp(sell_total),
+             "◈ Garansi hanya jika akun tidak bisa login.",
              "Tekan Bayar untuk membuat QRIS."]
     if is_paused("hotmail"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
@@ -2304,6 +2322,30 @@ def hotmail_summary_text(chat_id, qty):
         lines.append("⚠️ Stok Hotmail saat ini %s, kurang dari %s." % (
             fmt_n(stock), qty))
     return "\n".join(lines)
+
+
+def show_hotmail_intro(chat_id, message_id=None):
+    """Layar HOTMAIL/OUTLOOK ala supplier UI baru: stok, minimal order,
+    harga, garansi, pilih jumlah."""
+    product = find_product(get_products(force=True), "hotmail")
+    stock = product.get("stock") if product else 0
+    sell_each = SELL_PRICE_PER_ACCOUNT["hotmail"]
+    text = ("◈ HOTMAIL/OUTLOOK\n"
+            "◈ Stok tersedia: %s akun\n"
+            "◈ Minimal order: 200 akun\n"
+            "✦ Harga:\n"
+            "• 200+ akun: %s/akun\n"
+            "◈ Garansi: hanya jika akun tidak bisa login. Refresh token / API / client_id rusak tidak bergaransi.\n"
+            "Pilih jumlah akun:" % (fmt_n(stock), rp(sell_each)))
+    kb = inline_keyboard([
+        [("200", "ohq:200")],
+        [("◈ Jumlah Lain", "ohqty_custom")],
+        [("« Kembali", "order")],
+    ])
+    if message_id:
+        edit_message(chat_id, message_id, text, kb)
+    else:
+        send_message(chat_id, text, reply_markup=kb)
 
 
 def show_hotmail_order(chat_id, qty=None, message_id=None):
@@ -2315,12 +2357,12 @@ def show_hotmail_order(chat_id, qty=None, message_id=None):
     text = hotmail_summary_text(chat_id, qty)
     qrow = []
     for q in HOTMAIL_QUANTITIES:
-        label = ("✅ %spcs" % q) if q == qty else ("%spcs" % q)
+        label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
         qrow.append((label, "ohq:%s" % q))
     rows = [qrow,
-            [("✏️ Jumlah Lain (min 200)", "ohqty_custom")],
-            [("💳 Bayar", "bayar")],
-            [("← Kembali", "order")]]
+            [("◈ Jumlah Lain (min 200)", "ohqty_custom")],
+            [("✦ Bayar", "bayar")],
+            [("« Kembali", "order")]]
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": "hotmail", "quantity": qty, "tipe": "urut"})
     if message_id:
@@ -2346,21 +2388,21 @@ def show_payment_choice(chat_id, order, orders):
                        "🪙 Crypto — USDT / USDC\n"
                        "Bayar dari dompet crypto (BNB, Polygon, Arbitrum, Base), "
                        "akun langsung dibuat otomatis setelah bayar.")
-    text = ("💳 Pilih Cara Bayar\n"
+    text = ("✦ Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
             "\n"
-            "⚡ QRIS Otomatis — %s\n"
+            "✦ QRIS Otomatis — %s\n"
             "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.\n"
             "\n"
-            "💳 QRIS Manual — %s\n"
+            "◈ QRIS Manual — %s\n"
             "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat.%s" % (
                 order_id, order.get("product_name"), order.get("quantity"),
                 rp(pay_total), rp(manual_total), crypto_line))
     rows = [
-        [("⚡ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id)],
-        [("💳 QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id)],
+        [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id)],
+        [("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id)],
     ]
     if PAY2328_ENABLED:
         rows.append([("🪙 Crypto USDT/USDC", "pay:crypto:%s" % order_id)])
@@ -3487,7 +3529,7 @@ def handle_callback(query):
                           tipe=get_prefs(chat_id).get("tipe") or "urut")
         return
     if data == "order_hotmail":
-        show_hotmail_order(chat_id)
+        show_hotmail_intro(chat_id)
         return
     if data.startswith("oq:"):
         try:
