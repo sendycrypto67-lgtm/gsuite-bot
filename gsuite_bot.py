@@ -1931,7 +1931,9 @@ def show_payment_choice(chat_id, order, orders):
     Kedua fitur tetap nyala dan ada."""
     order_id = order["order_id"]
     pay_total = order.get("pay_total") or order.get("sell_total") or 0
-    sell_total = order.get("sell_total") or 0
+    # Manual = target (harga + 7% modal); order lama tanpa field ini
+    # tetap tampilkan harga jual lama.
+    manual_total = order.get("manual_total") or order.get("sell_total") or 0
     text = ("💳 Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
@@ -1943,10 +1945,10 @@ def show_payment_choice(chat_id, order, orders):
             "💳 QRIS Manual — %s\n"
             "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % (
                 order_id, order.get("product_name"), order.get("quantity"),
-                rp(pay_total), rp(sell_total)))
+                rp(pay_total), rp(manual_total)))
     kb = inline_keyboard([
         [("⚡ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id)],
-        [("💳 QRIS Manual — %s" % rp(sell_total), "pay:manual:%s" % order_id)],
+        [("💳 QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id)],
         [("❌ Batalkan", "batalkan")],
     ])
     res = send_message(chat_id, text, reply_markup=kb)
@@ -2054,7 +2056,7 @@ def show_static_qris(chat_id, order, orders):
     order_id = order["order_id"]
     product_name = order.get("product_name") or "GSuite"
     quantity = order.get("quantity") or 0
-    sell_total = order.get("sell_total") or 0
+    manual_total = order.get("manual_total") or order.get("sell_total") or 0
     # Hapus pesan pilihan cara bayar supaya tombolnya tidak bisa ditekan lagi.
     choice_id = order.get("qris_buttons_message_id")
     if choice_id:
@@ -2074,7 +2076,7 @@ def show_static_qris(chat_id, order, orders):
             "QRIS dicek manual oleh admin.\n"
             "\n"
             "Ketik /batal untuk membatalkan pesanan ini." % (
-                order_id, product_name, quantity, rp(sell_total)))
+                order_id, product_name, quantity, rp(manual_total)))
     if not QRIS_STATIC_TEXT:
         text += "\n\nTeks QRIS:\n%s" % qris
     kb = inline_keyboard([
@@ -2168,10 +2170,16 @@ def create_order_and_show_qris(chat_id, username):
     prefs = get_prefs(chat_id)
     sell_each = SELL_PRICE_PER_ACCOUNT.get(product_id, product.get("price_per_account") or 0)
     sell_total = sell_each * quantity
-    # Pembeli bayar harga + fee iPaymu (seperti bot MM); yang diterima
-    # merchant tetap harga jual. QRIS statis tidak kena fee ini.
-    pay_total, pay_fee = (ipaymu_gross_up(sell_total) if IPAYMU_ENABLED
-                          else (sell_total, 0))
+    modal_total = (product.get("price_per_account") or 0) * quantity
+    # Rumus 7% (keputusan Sendy 29 Nov 2026, aktif sejak topup Rp100.000
+    # 13:58 WIB): biaya topup MM 6% + Rp1.000 per Rp100.000 = 7% dari
+    # modal, ditanggung pembeli. Target terima = harga jual + 7% modal.
+    # Otomatis = gross-up target (fee iPaymu di atasnya); Manual = target
+    # saja (tanpa fee iPaymu, tapi tetap mengandung biaya topup).
+    topup_cost = modal_total * 7 // 100
+    net_target = sell_total + topup_cost
+    pay_total, pay_fee = (ipaymu_gross_up(net_target) if IPAYMU_ENABLED
+                          else (net_target, 0))
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
@@ -2180,6 +2188,7 @@ def create_order_and_show_qris(chat_id, username):
         "modal_each": product.get("price_per_account") or 0,
         "modal_total": (product.get("price_per_account") or 0) * quantity,
         "sell_each": sell_each, "sell_total": sell_total,
+        "topup_cost": topup_cost, "manual_total": net_target,
         "pay_total": pay_total, "pay_fee": pay_fee,
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
@@ -2246,7 +2255,8 @@ def handle_proof(chat_id, message):
                       "Konfirmasi kalau uang sudah masuk, baru bot order ke supplier." % (
                           order["order_id"], order.get("buyer_username") or "-",
                           chat_id, order["product_name"], order["quantity"],
-                          rp(order["sell_total"]), rp(order["modal_total"]),
+                          rp(order.get("manual_total") or order["sell_total"]),
+                          rp(order["modal_total"]),
                           order.get("domain"), order.get("tipe"),
                           ("foto, lihat forward di bawah" if file_id else text or "-")))
         kb = inline_keyboard([
