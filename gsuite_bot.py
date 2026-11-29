@@ -33,8 +33,9 @@ TAMPILAN (meniru @mmproject_gsuite_bot, "MM PROJECT - GSUITE"):
     pendaftaran reseller. Tombol menu, /reseller, carousel, dan
     pendaftarannya dihapus semua.
   - Broadcast: /broadcast kirim pesan ke semua pengguna; otomatis kirim
-    "STOK GSUITE READY" saat Regular/Hotmail restock, dan "BOT ON!!!"
-    ke admin saat bot nyala.
+    "STOK GSUITE READY" saat Regular/Hotmail restock. Notifikasi
+    "BOT ON!!!" saat bot nyala DIHAPUS 29 Nov 2026 atas kata Sendy
+    (spam tiap restart/perbaikan); bot diam saat nyala.
   - Settings: pilih Workspace (Regular / YouTube B), Domain, Password.
   - S&K: carousel 5 halaman (Ringkasan, Bonus & Kuota, Garansi & Akun
     YouTube, Info Produk, Tips & Disclaimer). Bronze label for all users,
@@ -2773,8 +2774,10 @@ def main():
         threading.Thread(target=ipaymu_poll_loop, daemon=True).start()
         log("ipaymu poll jalan tiap 30 detik (%s)" % (
             "production" if IPAYMU_PRODUCTION else "sandbox"))
-    if ADMIN_CHAT_ID:
-        send_message(ADMIN_CHAT_ID, "🟢 BOT ON!!!\n\nBot GSuite reseller sudah nyala dan siap menerima order.")
+    # DIHAPUS 29 Nov 2026 atas kata Sendy (12:12 WIB): jangan kirim
+    # "BOT ON!!!" ke admin setiap bot nyala, karena tiap perbaikan /
+    # restart bot spam pesan itu. Bot diam saat nyala; status nyala
+    # cukup tercatat di log ("gsuite-bot mulai...").
     offset = load_offset()
     while True:
         try:
