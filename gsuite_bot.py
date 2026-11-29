@@ -1596,7 +1596,7 @@ def show_admin_panel(chat_id):
                 fmt_n((hot or {}).get("stock") or 0),
                 len(pending), n_users))
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("👥 Pengguna", "users")],
+        [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
         [("⏸ Jeda Regular 7H" if not paused.get("regular_7d") else "▶️ Jual Regular 7H", "pause:regular_7d"),
@@ -1693,6 +1693,43 @@ def admin_log(chat_id):
     if len(tail) > 3500:
         tail = "...\n" + tail[-3500:]
     send_message(chat_id, "📋 Log Terakhir (bot.log)\n\n" + tail)
+
+
+def admin_pending(chat_id):
+    """Daftar pesanan pending untuk admin: ID, pembeli, produk, status,
+    total bayar, dan waktu dibuat. Maksimal 10 terbaru. Dipakai admin
+    untuk mengecek order yang belum selesai (misal pembeli berhenti di
+    tengah jalan sebelum bayar)."""
+    orders = load_orders()
+    pending = [o for o in orders if o.get("status") in (
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+        "awaiting_payment_choice")]
+    if not pending:
+        send_message(chat_id, "📋 Pesanan Pending\n\nTidak ada pesanan pending.")
+        return
+    pending.sort(key=lambda o: o.get("created_at") or 0, reverse=True)
+    lines = ["📋 Pesanan Pending (%s)" % len(pending)]
+    for o in pending[:10]:
+        status = STATUS_LABEL.get(o.get("status"), o.get("status"))
+        buyer = (("@" + o["buyer_username"]) if o.get("buyer_username")
+                 else ("chat %s" % o.get("buyer_chat_id")))
+        when = time.strftime("%d %b %H:%M",
+                             time.localtime(o.get("created_at") or 0))
+        pay_total = o.get("pay_total") or o.get("sell_total") or 0
+        manual_total = o.get("manual_total") or o.get("sell_total") or 0
+        st = o.get("status")
+        if st == "awaiting_payment_choice":
+            total = "Otomatis %s / Manual %s" % (rp(pay_total), rp(manual_total))
+        elif st in ("awaiting_proof", "awaiting_admin"):
+            total = "Manual %s" % rp(manual_total)
+        elif st == "awaiting_ipaymu":
+            total = "Otomatis %s" % rp(pay_total)
+        else:
+            total = "Diproses"
+        lines.append("\n%s\n%s - %s akun\n%s\n%s | %s\n%s" % (
+            o.get("order_id"), o.get("product_name"), o.get("quantity"),
+            status, buyer, when, total))
+    send_message(chat_id, "\n".join(lines))
 
 
 # ---------------- Settings (pengaturan pembeli) ----------------
@@ -2843,6 +2880,12 @@ def handle_callback(query):
             send_message(chat_id, "Hanya admin yang bisa lihat log.")
             return
         admin_log(chat_id)
+        return
+    if data == "admin_pending":
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa lihat pesanan pending.")
+            return
+        admin_pending(chat_id)
         return
     if data.startswith("pause:"):
         if chat_id != ADMIN_CHAT_ID:
