@@ -1850,7 +1850,7 @@ def show_payment_choice(chat_id, order, orders):
             "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.\n"
             "\n"
             "💳 QRIS Manual — %s\n"
-            "Lebih murah (tanpa fee), kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % (
+            "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % (
                 order_id, order.get("product_name"), order.get("quantity"),
                 rp(pay_total), rp(sell_total)))
     kb = inline_keyboard([
