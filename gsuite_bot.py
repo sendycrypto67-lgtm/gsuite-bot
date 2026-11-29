@@ -1369,8 +1369,8 @@ SK_PAGES = [
      "• YouTube B: semua member"),
     ("Info Produk",
      "📦 Info Akun GSuite Regular:\n"
-     "• 15GB Google Drive storage\n"
-     "• Full akses Google Apps\n"
+     "• Google Drive 15GB bisa dipakai\n"
+     "• ❌ Gmail tidak bisa dipakai (dimatikan oleh organisasi)\n"
      "• Bisa untuk sign-up berbagai platform\n"
      "• ❌ Tidak bisa dipakai untuk mengaitkan pembayaran (misal GoPay, Google Pay) — batasan Google Workspace, bukan kerusakan akun\n"
      "━━━━━━━\n"
