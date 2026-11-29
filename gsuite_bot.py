@@ -1229,18 +1229,6 @@ def buyer_stats(chat_id):
     return total, akun
 
 
-def stock_bar(stock):
-    """Bar stok 10 karakter ala supplier (Regular ░░░░░░░░░░ 2,754)."""
-    try:
-        stock = int(stock or 0)
-    except Exception:
-        stock = 0
-    if stock <= 0:
-        return "░" * 10
-    filled = min(10, max(1, stock // 300))
-    return "█" * filled + "░" * (10 - filled)
-
-
 def bot_stats():
     """Statistik bot: total order, jumlah user, total akun dibuat,
     dan total Hotmail terjual. Pesanan batal/ditolak/gagal tidak dihitung."""
@@ -1259,7 +1247,9 @@ def bot_stats():
 def welcome_text(chat_id, username, products):
     """Sambutan gaya supplier MM: judul, info user, STOCK, HARGA, STATISTIK.
     Harga yang tampil adalah harga JUAL, modal tidak pernah tampil.
-    "(0%)" di baris Regular meniru persis tampilan supplier."""
+    Baris stok Regular jelas: ✅ Tersedia + jumlah stok live MM
+    (bar + '(0%)' ala supplier DIHAPUS 29 Nov 2026 atas kata Sendy,
+    membingungkan pembeli)."""
     total, akun = buyer_stats(chat_id)
     n_order, n_user, n_created, n_hotmail = bot_stats()
     reg1 = find_product(products, "regular_1d")
@@ -1278,8 +1268,10 @@ def welcome_text(chat_id, username, products):
         if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
             lines.append("Regular ⏸ Dijeda")
         else:
-            lines.append("Regular %s %s (0%%)" % (
-                stock_bar(reg_total), fmt_n(reg_total)))
+            if reg_total > 0:
+                lines.append("Regular ✅ Tersedia: %s akun" % fmt_n(reg_total))
+            else:
+                lines.append("Regular ❌ Habis")
             # MM hides the 1H/3H/7H breakdown when 3H and 7H stock are 0.
             if ((reg3 or {}).get("stock") or 0) > 0 or \
                     ((reg7 or {}).get("stock") or 0) > 0:
@@ -1292,8 +1284,11 @@ def welcome_text(chat_id, username, products):
         if is_paused("youtube_b_35d"):
             lines.append("YouTube B ⏸ Dijeda")
         elif ytb.get("available"):
-            lines.append("YouTube B %s %s" % (
-                stock_bar(ytb.get("stock")), fmt_n(ytb.get("stock") or 0)))
+            ytb_stock = ytb.get("stock") or 0
+            if ytb_stock > 0:
+                lines.append("YouTube B ✅ Tersedia: %s akun" % fmt_n(ytb_stock))
+            else:
+                lines.append("YouTube B ❌ Habis")
         else:
             lines.append("YouTube B ⚠️ Maintenance")
     if hot:
