@@ -84,3 +84,16 @@ Restart: matikan dulu dengan pkill, lalu jalankan lagi perintah nohup di atas.
   ~/workspace/gsuite-bot-rebuild/.
 - Server lama sudah dihapus. Deploy ke server baru: salin folder ini,
   isi .env, jalankan nohup. Perlu cek SSH ke server baru dulu.
+
+## Watchdog (auto-restart)
+`watchdog.sh` menjaga bot tetap jalan: tiap 60 detik cek proses bot,
+kalau mati, `git pull` lalu nyalakan lagi (log bot di-append supaya jejak
+crash tidak hilang). Kalau bot crash 3x berturut-turut dalam waktu
+singkat, watchdog berhenti restart 10 menit supaya tidak spam "BOT ON!!!"
+ke admin. Pasang di konsol Altare:
+```
+chmod +x watchdog.sh
+(nohup ./watchdog.sh > watchdog.log 2>&1 &)
+```
+Supaya watchdog ikut nyala kalau server restart, tambahkan perintah yang
+sama di menu Startup konsol Altare.
