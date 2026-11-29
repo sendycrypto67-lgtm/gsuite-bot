@@ -492,7 +492,6 @@ def format_catalog(products):
     lines = ["📦 Katalog & Harga",
              "",
              "BELI GSUITE PREMIUM - @Bahangarapan_bot",
-             "SENDY STORE",
              ""]
     for p in products:
         pid = p.get("id")
@@ -1421,12 +1420,12 @@ def show_info(chat_id, username):
             "🔧 Kelebihan:\n"
             "• Tidak memerlukan verifikasi OTP\n"
             "• Cocok untuk daftar aplikasi dan login cepat\n"
-            "• Mendukung semua layanan Google (Gmail, Drive, PlayStore)\n"
-            "• Bisa digunakan untuk pembayaran dan uji coba aplikasi\n"
+            "• Mendukung Google Drive dan layanan Google lainnya (Gmail tidak bisa kirim/terima email)\n"
+            "• Bisa digunakan untuk uji coba aplikasi (tidak bisa mengaitkan pembayaran seperti GoPay)\n"
             "\n"
             "Layanan bersifat sementara (harian), praktis, dan langsung siap pakai.\n"
             "\n"
-            "SENDY STORE")
+            "BELI GSUITE PREMIUM")
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("← Kembali", "menu")],
     ]))
