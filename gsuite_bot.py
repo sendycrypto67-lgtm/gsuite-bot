@@ -1372,6 +1372,7 @@ SK_PAGES = [
      "• 15GB Google Drive storage\n"
      "• Full akses Google Apps\n"
      "• Bisa untuk sign-up berbagai platform\n"
+     "• ❌ Tidak bisa dipakai untuk mengaitkan pembayaran (misal GoPay, Google Pay) — batasan Google Workspace, bukan kerusakan akun\n"
      "━━━━━━━\n"
      "📧 Info HOTMAIL/OUTLOOK:\n"
      "• Format: email:password:refresh_token:client_id\n"
