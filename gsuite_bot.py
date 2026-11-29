@@ -89,6 +89,7 @@ import hmac
 import json
 import os
 import secrets
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1584,6 +1585,7 @@ def show_admin_panel(chat_id):
             "Total pengguna: %s\n"
             "\n"
             "Jeda jualan: tap tombol produk untuk jeda / lanjutkan.\n"
+            "Tombol admin: Restart Bot, Diagnosa QRIS, Status, Log Terakhir.\n"
             "Perintah admin: /saldo, /stok, /users, /broadcast <pesan>, /resetorder <ID>" % (
                 bal, status,
                 fmt_n((reg1 or {}).get("stock") or 0),
@@ -1599,8 +1601,97 @@ def show_admin_panel(chat_id):
         [("⏸ Jeda Regular 7H" if not paused.get("regular_7d") else "▶️ Jual Regular 7H", "pause:regular_7d"),
          ("⏸ Jeda YT B" if not paused.get("youtube_b_35d") else "▶️ Jual YT B", "pause:youtube_b_35d")],
         [("⏸ Jeda Hotmail" if not paused.get("hotmail") else "▶️ Jual Hotmail", "pause:hotmail")],
+        [("🔄 Restart Bot", "admin_restart"), ("🩺 Diagnosa QRIS", "admin_diag")],
+        [("📊 Status", "admin_status"), ("📋 Log Terakhir", "admin_log")],
         [("← Kembali ke Menu", "menu")],
     ]))
+
+
+def admin_git_version():
+    """Versi kode yang sedang jalan (commit git pendek), best effort."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                           cwd=BASE_DIR, capture_output=True, text=True,
+                           timeout=10)
+        v = (r.stdout or "").strip()
+        return v or "-"
+    except Exception:
+        return "-"
+
+
+def admin_restart(chat_id):
+    """Restart bot dari menu admin: bot keluar, watchdog di Altare
+    menarik git pull lalu menyalakan bot lagi (kembali ~1 menit).
+    Bukan restart VPS/server. Jangan dipakai saat ada order sedang
+    diproses ke supplier."""
+    send_message(chat_id, "🔄 Bot restart, kembali dalam ~1 menit.\n"
+                 "Jangan tap Restart lagi sampai bot kembali.\n"
+                 "Cek dengan tombol 📊 Status setelah 1 menit.")
+    sys.stdout.flush()
+    os._exit(0)
+
+
+def admin_diag(chat_id):
+    """Jalankan diag_qris.py sebagai subprocess, kirim hasilnya ke admin.
+    Sama seperti jalan dari konsol: bikin 1 pembayaran tes Rp2.048
+    yang tidak dibayar dan kedaluwarsa sendiri dalam 1 jam."""
+    send_message(chat_id, "🩺 Diagnosa QRIS jalan, tunggu sebentar...")
+    try:
+        r = subprocess.run([sys.executable, "diag_qris.py"],
+                           cwd=BASE_DIR, capture_output=True, text=True,
+                           timeout=90)
+        out = (r.stdout or "").strip() or "(tidak ada output)"
+        err = (r.stderr or "").strip()
+        if err:
+            out += "\n\nSTDERR:\n" + err
+    except subprocess.TimeoutExpired:
+        send_message(chat_id, "🩺 Diagnosa QRIS: timeout (lebih dari 90 detik). Coba lagi nanti.")
+        return
+    except Exception as e:
+        send_message(chat_id, "🩺 Diagnosa QRIS gagal dijalankan: %s" % e)
+        return
+    if len(out) > 3500:
+        out = "...\n" + out[-3500:]
+    send_message(chat_id, "🩺 Hasil Diagnosa QRIS\n\n" + out)
+
+
+def admin_status(chat_id):
+    """Pesan ringkas kesehatan bot: uptime, versi, QRIS dinamis, saldo
+    reseller, pesanan pending."""
+    res = mm_get_account()
+    if res.get("ok"):
+        bal = rp(((res.get("json") or {}).get("data") or {}).get("balance", 0))
+    else:
+        bal = "gagal cek"
+    orders = load_orders()
+    pending = [o for o in orders if o.get("status") in (
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+        "awaiting_payment_choice")]
+    send_message(chat_id, "📊 Status Bot\n"
+                 "\n"
+                 "Uptime: %s\n"
+                 "Versi kode: %s\n"
+                 "QRIS dinamis: %s\n"
+                 "Saldo reseller: %s\n"
+                 "Pesanan pending: %s" % (
+                     format_uptime(), admin_git_version(),
+                     "aktif" if IPAYMU_ENABLED else "mati",
+                     bal, len(pending)))
+
+
+def admin_log(chat_id):
+    """Kirim 15 baris terakhir bot.log ke admin."""
+    path = os.path.join(BASE_DIR, "bot.log")
+    try:
+        with open(path, "r", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        send_message(chat_id, "📋 Log bot.log tidak ditemukan di server.")
+        return
+    tail = "".join(lines[-15:]).strip() or "(log kosong)"
+    if len(tail) > 3500:
+        tail = "...\n" + tail[-3500:]
+    send_message(chat_id, "📋 Log Terakhir (bot.log)\n\n" + tail)
 
 
 # ---------------- Settings (pengaturan pembeli) ----------------
@@ -2717,6 +2808,30 @@ def handle_callback(query):
             send_message(chat_id, "Hanya admin yang bisa membuka panel admin.")
             return
         show_admin_panel(chat_id)
+        return
+    if data == "admin_restart":
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa restart bot.")
+            return
+        admin_restart(chat_id)
+        return
+    if data == "admin_diag":
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa diagnosa QRIS.")
+            return
+        admin_diag(chat_id)
+        return
+    if data == "admin_status":
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa lihat status.")
+            return
+        admin_status(chat_id)
+        return
+    if data == "admin_log":
+        if chat_id != ADMIN_CHAT_ID:
+            send_message(chat_id, "Hanya admin yang bisa lihat log.")
+            return
+        admin_log(chat_id)
         return
     if data.startswith("pause:"):
         if chat_id != ADMIN_CHAT_ID:
