@@ -84,6 +84,7 @@ Tes tanpa token:
   python3 gsuite_bot.py --test-config     # cek env ada/tidak, tanpa cetak nilai
   python3 gsuite_bot.py --set-commands    # atur menu hamburger /start /info /admin
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -198,7 +199,8 @@ def load_env():
         pass
     # Env OS menimpa file .env.
     for k in ("BOT_TOKEN", "MM_API_KEY", "ADMIN_CHAT_ID", "QRIS_STATIC_TEXT",
-              "IPAYMU_VA", "IPAYMU_API_KEY", "IPAYMU_PRODUCTION"):
+              "IPAYMU_VA", "IPAYMU_API_KEY", "IPAYMU_PRODUCTION",
+              "2328_PROJECT_ID", "2328_API_KEY", "2328_IDR_PER_USD"):
         if os.environ.get(k):
             cfg[k] = os.environ[k]
     return cfg
@@ -222,6 +224,25 @@ IPAYMU_ENABLED = bool(IPAYMU_VA and IPAYMU_API_KEY)
 IPAYMU_BASE = ("https://my.ipaymu.com/api/v2" if IPAYMU_PRODUCTION
                else "https://sandbox.ipaymu.com/api/v2")
 IPAYMU_STORE_URL = "https://sendycrypto67-lgtm.github.io/sendy-store/"
+
+# 2328.io pembayaran crypto (USDT/USDC): Project UUID + Payment API
+# Key dari dashboard 2328 (Project Details). Tanpa keduanya, pilihan
+# Crypto tidak tampil di bot. Kunci TIDAK PERNAH masuk repo, hanya
+# .env (mode 600), sama seperti kunci iPaymu. Webhook 2328 tidak bisa
+# sampai ke bot (bot polling seperti iPaymu), jadi callback diisi URL
+# toko saja; status dicek lewat polling /payment/info.
+PAY2328_PROJECT_ID = CFG.get("2328_PROJECT_ID", "")
+PAY2328_API_KEY = CFG.get("2328_API_KEY", "")
+PAY2328_ENABLED = bool(PAY2328_PROJECT_ID and PAY2328_API_KEY)
+PAY2328_BASE = "https://api.2328.io/api/v1"
+PAY2328_CALLBACK_URL = IPAYMU_STORE_URL
+# Kurs fallback kalau matriks rates 2328 tidak memuat IDR (dipakai
+# saat mengubah total Rp jadi USD untuk invoice). Bisa diubah lewat
+# .env (2328_IDR_PER_USD).
+try:
+    PAY2328_IDR_PER_USD = float(CFG.get("2328_IDR_PER_USD", "16500") or 16500)
+except ValueError:
+    PAY2328_IDR_PER_USD = 16500.0
 
 _products_cache = {"at": 0, "data": None}
 _domains_cache = {"at": 0, "data": None}
@@ -886,6 +907,322 @@ def ipaymu_poll_loop():
             log("ipaymu poll error %s" % e)
 
 
+# ---------------- 2328.io (pembayaran crypto USDT/USDC) ----------------
+# API: https://api.2328.io/api/v1. Signing: compact JSON (tanpa spasi,
+# ensure_ascii=False) -> base64 -> HMAC-SHA256 hex dengan API key.
+# Header: project (UUID), sign, Content-Type, User-Agent. GET tanpa
+# body menandatangani string kosong. Balasan dibungkus
+# {"success": ..., "result": ...}. Sumber: panduan integrasi 2328
+# (pctechmag) + library AsyncPayments pay2328io (api.py/models.py,
+# dibaca 29 Nov 2026). Polling seperti iPaymu: bot tidak punya
+# endpoint webhook publik.
+
+_CRYPTO_DIRECTIONS_CACHE = {"at": 0, "data": None}
+_CRYPTO_RATES_CACHE = {"at": 0, "data": None}
+
+# Pilihan coin/jaringan yang Sendy minta (29 Nov 2026): hanya USDT dan
+# USDC. (key, currency, network_hint, label). Kode jaringan pasti
+# dicocokkan live dengan GET /v1/directions, jadi kalau 2328 memakai
+# kode lain (misal Arbitrum bukan "ARB"), pilihan tetap ketemu selama
+# hint-nya cocok; USDT0 diterima sebagai USDT.
+CRYPTO_CHOICES = [
+    ("usdt_bsc", "USDT", "BSC-BEP20", "USDT · BNB"),
+    ("usdt_pol", "USDT", "POL-MATIC", "USDT · Polygon"),
+    ("usdt_arb", "USDT", "ARB", "USDT · Arbitrum"),
+    ("usdc_base", "USDC", "BASE", "USDC · Base"),
+]
+
+
+def _2328_sign(body):
+    """Tanda tangani body (dict) atau string kosong (GET)."""
+    if body:
+        raw = json.dumps(body, separators=(",", ":"),
+                         ensure_ascii=False).encode("utf-8")
+    else:
+        raw = b""
+    b64 = base64.b64encode(raw).decode()
+    return hmac.new(PAY2328_API_KEY.encode(), b64.encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _2328_request(method, path, body=None, timeout=30):
+    """Panggil API 2328. Balik {"ok": bool, "json": dict} atau
+    {"ok": False, "error": str}. Tidak pernah melempar."""
+    if not PAY2328_ENABLED:
+        return {"ok": False, "error": "2328 belum dikonfigurasi di .env"}
+    url = PAY2328_BASE + path
+    data = None
+    if body is not None:
+        data = json.dumps(body, separators=(",", ":"),
+                          ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("project", PAY2328_PROJECT_ID)
+    req.add_header("sign", _2328_sign(body))
+    req.add_header(
+        "User-Agent",
+        "gsuite-bot/1.0 (+https://sendycrypto67-lgtm.github.io/sendy-store/)")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            payload = json.loads(r.read().decode() or "{}")
+        return {"ok": True, "json": payload}
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read().decode() or "{}")
+        except Exception:
+            payload = {}
+        return {"ok": False, "error": "2328 HTTP %s: %s" % (e.code, payload)}
+    except Exception as e:
+        return {"ok": False, "error": "2328 request gagal: %s" % e}
+
+
+def _2328_result(res):
+    """Ambil isi 'result' dari balasan 2328 (atau dict itu sendiri
+    kalau tidak dibungkus)."""
+    if not res.get("ok"):
+        return None
+    payload = res.get("json") or {}
+    if isinstance(payload, dict) and "result" in payload:
+        return payload.get("result")
+    return payload
+
+
+def pay2328_directions(force=False):
+    """GET /v1/directions (cache 10 menit): semua pasangan coin +
+    jaringan beserta status deposit, min/max, dan fee deposit %."""
+    now = time.time()
+    if (not force and _CRYPTO_DIRECTIONS_CACHE["data"] is not None
+            and now - _CRYPTO_DIRECTIONS_CACHE["at"] < 600):
+        return _CRYPTO_DIRECTIONS_CACHE["data"]
+    result = _2328_result(_2328_request("GET", "/v1/directions"))
+    data = result if isinstance(result, list) else []
+    _CRYPTO_DIRECTIONS_CACHE.update({"at": now, "data": data})
+    return data
+
+
+def pay2328_rates(force=False):
+    """GET /v1/exchange-rates (cache 10 menit): matriks kurs semua
+    mata uang yang didukung (fiat + crypto)."""
+    now = time.time()
+    if (not force and _CRYPTO_RATES_CACHE["data"] is not None
+            and now - _CRYPTO_RATES_CACHE["at"] < 600):
+        return _CRYPTO_RATES_CACHE["data"]
+    result = _2328_result(_2328_request("GET", "/v1/exchange-rates"))
+    data = result if isinstance(result, dict) else {}
+    _CRYPTO_RATES_CACHE.update({"at": now, "data": data})
+    return data
+
+
+def _rate_to_idr_per_usd(value):
+    """Tafsir satu angka kurs jadi Rp per 1 USD: kalau angkanya kecil
+    (< 1) berarti itu nilai 1 Rp dalam USD, jadi dibalik; kalau
+    besar berarti sudah Rp/USD."""
+    v = float(value)
+    if v <= 0:
+        return None
+    return (1.0 / v) if v < 1 else v
+
+
+def pay2328_idr_per_usd():
+    """Kurs Rp per 1 USD dari matriks rates 2328; fallback .env
+    (2328_IDR_PER_USD, default 16500) kalau IDR tidak ada di matriks."""
+    rates = pay2328_rates()
+    try:
+        if isinstance(rates, dict):
+            idr = rates.get("IDR") or rates.get("idr")
+            if isinstance(idr, dict):
+                for k in ("USD", "usd"):
+                    if k in idr:
+                        r = _rate_to_idr_per_usd(idr[k])
+                        if r:
+                            return r
+            elif isinstance(idr, (int, float, str)):
+                r = _rate_to_idr_per_usd(idr)
+                if r:
+                    return r
+            usd = rates.get("USD") or rates.get("usd")
+            if isinstance(usd, dict):
+                for k in ("IDR", "idr"):
+                    if k in usd:
+                        r = _rate_to_idr_per_usd(usd[k])
+                        if r:
+                            return r
+        elif isinstance(rates, list):
+            for item in rates:
+                if not isinstance(item, dict):
+                    continue
+                frm = str(item.get("from") or item.get("from_currency") or "").upper()
+                to = str(item.get("to") or item.get("to_currency") or "").upper()
+                price = item.get("price") or item.get("rate")
+                if not price:
+                    continue
+                if frm == "IDR" and to == "USD":
+                    r = _rate_to_idr_per_usd(price)
+                    if r:
+                        return r
+                if frm == "USD" and to == "IDR":
+                    r = _rate_to_idr_per_usd(price)
+                    if r:
+                        return r
+    except Exception:
+        pass
+    return PAY2328_IDR_PER_USD
+
+
+def _fmt_crypto(amount, currency):
+    """Format jumlah crypto tanpa nol berlebih: 0.13 USDT."""
+    try:
+        s = ("%.8f" % float(amount)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        s = str(amount)
+    return "%s %s" % (s, currency)
+
+
+def _pay2328_resolve_choice(key, directions=None):
+    """Cocokkan pilihan (key) dengan direction live: currency sama
+    (USDT0 diterima untuk USDT), deposit_status aktif, network_code
+    mengandung hint. Balik (direction, label) atau (None, label)."""
+    for k, cur, hint, label in CRYPTO_CHOICES:
+        if k != key:
+            continue
+        wanted = (cur, "USDT0") if cur == "USDT" else (cur,)
+        for d in (directions if directions is not None
+                  else pay2328_directions()):
+            if not isinstance(d, dict):
+                continue
+            if str(d.get("currency") or "").upper() not in wanted:
+                continue
+            code = str(d.get("network_code") or d.get("network") or "")
+            if hint.upper() not in code.upper():
+                continue
+            status = str(d.get("deposit_status") or "").lower()
+            if status not in ("active", ""):
+                continue
+            return d, label
+        return None, label
+    return None, ""
+
+
+def pay2328_usd_amount(order):
+    """Total crypto (USD) untuk order: manual_total (target = harga +
+    7% modal, tanpa fee iPaymu) dibagi kurs Rp/USD, dibulatkan 2
+    desimal. Crypto menggantikan fee iPaymu dengan fee 2328 yang
+    dibebankan ke pembeli lewat fee_split=100."""
+    manual_total = order.get("manual_total") or order.get("sell_total") or 0
+    rate = pay2328_idr_per_usd()
+    if not rate or rate <= 0:
+        rate = PAY2328_IDR_PER_USD
+    return round(float(manual_total) / float(rate), 2)
+
+
+def pay2328_create_payment(order, choice_key):
+    """Buat invoice H2H 2328 untuk order. Balik
+    {"ok": True, "payment": {...}, "label": str, "amount_usd": float}
+    atau {"ok": False, "error": str}. order_id GSB dipakai sebagai
+    idempotency key 2328 (kirim ulang order_id yang sama mengembalikan
+    invoice yang sudah ada)."""
+    if not PAY2328_ENABLED:
+        return {"ok": False, "error": "2328 belum dikonfigurasi di .env"}
+    direction, label = _pay2328_resolve_choice(choice_key)
+    if not direction:
+        return {"ok": False,
+                "error": "jaringan %s sedang tidak tersedia di 2328" % choice_key}
+    amount_usd = pay2328_usd_amount(order)
+    try:
+        min_dep = float(direction.get("min_deposit") or 0)
+    except (TypeError, ValueError):
+        min_dep = 0
+    if min_dep and amount_usd < min_dep:
+        return {"ok": False, "error": "minimal crypto %s (sekitar %s)" % (
+            _fmt_crypto(min_dep, direction.get("currency") or "USDT"),
+            rp(int(min_dep * pay2328_idr_per_usd())))}
+    body = {
+        "amount": "%.2f" % amount_usd,
+        "currency": "USD",
+        "order_id": order["order_id"],
+        "url_callback": PAY2328_CALLBACK_URL,
+        "to_currency": str(direction.get("currency") or "USDT"),
+        "network": str(direction.get("network_code") or direction.get("network")),
+        "fee_split": 100,
+        "description": "GSuite %s - %s" % (order.get("product_name") or "GSuite",
+                                            order["order_id"]),
+        "ttl_seconds": 3600,
+    }
+    res = _2328_request("POST", "/payment", body)
+    payment = _2328_result(res)
+    if not res.get("ok") or not isinstance(payment, dict) or not payment.get("uuid"):
+        return {"ok": False,
+                "error": (res.get("error") or "2328 gagal membuat invoice")}
+    return {"ok": True, "payment": payment, "label": label,
+            "amount_usd": amount_usd}
+
+
+def pay2328_get_payment(order_id):
+    """POST /v1/payment/info by order_id. Balik dict payment info
+    (atau None kalau gagal)."""
+    res = _2328_request("POST", "/payment/info", {"order_id": order_id})
+    info = _2328_result(res)
+    return info if isinstance(info, dict) else None
+
+
+def pay2328_poll_once():
+    """Satu putaran polling order awaiting_2328: bayar -> penuhi,
+    kedaluwarsa/batal -> tandai + kabari pembeli, AML lock -> kabari
+    admin (jangan penuhi). Dipisah dari loop supaya bisa dites."""
+    orders = load_orders()
+    now = int(time.time())
+    for o in list(orders):
+        if o.get("status") != "awaiting_2328":
+            continue
+        exp = o.get("pay2328_expired_at") or (o.get("created_at") or 0) + 3600
+        if now >= exp:
+            o["status"] = "expired_2328"
+            save_orders(orders)
+            fade_qris(o["buyer_chat_id"], o)
+            send_message(o["buyer_chat_id"],
+                         "Pembayaran crypto pesanan %s sudah kedaluwarsa (1 jam). "
+                         "Buat pesanan baru lewat /start." % o["order_id"],
+                         reply_markup=main_menu_keyboard())
+            continue
+        info = pay2328_get_payment(o["order_id"])
+        if not info:
+            log("2328 poll %s gagal" % o["order_id"])
+            continue
+        st = info.get("payment_status")
+        if st in ("paid", "overpaid"):
+            log("2328 poll %s terbayar (%s), penuhi order" % (o["order_id"], st))
+            fulfill_paid_order(o["order_id"], "2328")
+        elif st == "cancel":
+            o["status"] = "expired_2328"
+            save_orders(orders)
+            fade_qris(o["buyer_chat_id"], o)
+            send_message(o["buyer_chat_id"],
+                         "Pembayaran crypto pesanan %s dibatalkan/kedaluwarsa. "
+                         "Buat pesanan baru lewat /start." % o["order_id"],
+                         reply_markup=main_menu_keyboard())
+        elif st == "aml_lock":
+            if not o.get("pay2328_aml_notified"):
+                o["pay2328_aml_notified"] = True
+                save_orders(orders)
+                if ADMIN_CHAT_ID:
+                    send_message(ADMIN_CHAT_ID,
+                                 "⚠️ Order %s kena AML lock di 2328, "
+                                 "jangan dipenuhi otomatis." % o["order_id"])
+
+
+def pay2328_poll_loop():
+    """Thread polling: cek tiap 30 detik order awaiting_2328. Jalan
+    hanya kalau 2328 dikonfigurasi."""
+    if not PAY2328_ENABLED:
+        return
+    while True:
+        try:
+            time.sleep(30)
+            pay2328_poll_once()
+        except Exception as e:
+            log("2328 poll error %s" % e)
+
+
 # ---------------- Penyimpanan lokal ----------------
 
 def _load_json(path, default):
@@ -1207,7 +1544,7 @@ def find_pending_order(orders, chat_id):
         save_orders(orders)
     for o in orders:
         if o.get("buyer_chat_id") == chat_id and o.get("status") in (
-                "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+                "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
                 "awaiting_payment_choice"):
             return o
     return None
@@ -1481,9 +1818,11 @@ STATUS_LABEL = {
     "awaiting_proof": "⏳ MENUNGGU BAYAR",
     "awaiting_payment_choice": "⏳ PILIH PEMBAYARAN",
     "awaiting_ipaymu": "⏳ MENUNGGU BAYAR (QRIS)",
+    "awaiting_2328": "⏳ MENUNGGU BAYAR (CRYPTO)",
     "awaiting_admin": "⏳ MENUNGGU KONFIRMASI",
     "placing_order": "⏳ DIPROSES",
     "expired_ipaymu": "❌ QRIS KEDALUWARSA",
+    "expired_2328": "❌ CRYPTO KEDALUWARSA",
     "cancelled": "❌ DIBATALKAN",
     "rejected": "❌ DITOLAK",
     "failed_stock": "❌ GAGAL (STOK HABIS)",
@@ -1597,7 +1936,7 @@ def show_admin_panel(chat_id):
     hot = find_product(products, "hotmail")
     orders = load_orders()
     pending = [o for o in orders if o.get("status") in (
-        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
         "awaiting_payment_choice")]
     n_users = len(load_users())
     paused = load_paused()
@@ -1689,17 +2028,19 @@ def admin_status(chat_id):
         bal = "gagal cek"
     orders = load_orders()
     pending = [o for o in orders if o.get("status") in (
-        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
         "awaiting_payment_choice")]
     send_message(chat_id, "📊 Status Bot\n"
                  "\n"
                  "Uptime: %s\n"
                  "Versi kode: %s\n"
                  "QRIS dinamis: %s\n"
+                 "Crypto 2328: %s\n"
                  "Saldo reseller: %s\n"
                  "Pesanan pending: %s" % (
                      format_uptime(), admin_git_version(),
                      "aktif" if IPAYMU_ENABLED else "mati",
+                     "aktif" if PAY2328_ENABLED else "mati",
                      bal, len(pending)))
 
 
@@ -1725,7 +2066,7 @@ def admin_pending(chat_id):
     tengah jalan sebelum bayar)."""
     orders = load_orders()
     pending = [o for o in orders if o.get("status") in (
-        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
         "awaiting_payment_choice")]
     if not pending:
         send_message(chat_id, "📋 Pesanan Pending\n\nTidak ada pesanan pending.")
@@ -1747,6 +2088,10 @@ def admin_pending(chat_id):
             total = "Manual %s" % rp(manual_total)
         elif st == "awaiting_ipaymu":
             total = "Otomatis %s" % rp(pay_total)
+        elif st == "awaiting_2328":
+            total = "Crypto %s" % _fmt_crypto(
+                o.get("pay2328_payer_amount") or "?",
+                o.get("pay2328_currency") or "")
         else:
             total = "Diproses"
         lines.append("\n%s\n%s - %s akun\n%s\n%s | %s\n%s" % (
@@ -1995,6 +2340,12 @@ def show_payment_choice(chat_id, order, orders):
     # Manual = target (harga + 7% modal); order lama tanpa field ini
     # tetap tampilkan harga jual lama.
     manual_total = order.get("manual_total") or order.get("sell_total") or 0
+    crypto_line = ""
+    if PAY2328_ENABLED:
+        crypto_line = ("\n"
+                       "🪙 Crypto — USDT / USDC\n"
+                       "Bayar dari dompet crypto (BNB, Polygon, Arbitrum, Base), "
+                       "akun langsung dibuat otomatis setelah bayar.")
     text = ("💳 Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
@@ -2004,14 +2355,17 @@ def show_payment_choice(chat_id, order, orders):
             "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.\n"
             "\n"
             "💳 QRIS Manual — %s\n"
-            "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % (
+            "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat.%s" % (
                 order_id, order.get("product_name"), order.get("quantity"),
-                rp(pay_total), rp(manual_total)))
-    kb = inline_keyboard([
+                rp(pay_total), rp(manual_total), crypto_line))
+    rows = [
         [("⚡ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id)],
         [("💳 QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id)],
-        [("❌ Batalkan", "batalkan")],
-    ])
+    ]
+    if PAY2328_ENABLED:
+        rows.append([("🪙 Crypto USDT/USDC", "pay:crypto:%s" % order_id)])
+    rows.append([("❌ Batalkan", "batalkan")])
+    kb = inline_keyboard(rows)
     res = send_message(chat_id, text, reply_markup=kb)
     if res.get("ok"):
         order["qris_buttons_message_id"] = (res.get("result") or {}).get("message_id")
@@ -2162,6 +2516,172 @@ def show_static_qris(chat_id, order, orders):
     save_orders(orders)
 
 
+def crypto_qr_image_local(address, order_id):
+    """Buat gambar QR dari alamat deposit crypto (segno), sama
+    polanya dengan ipaymu_qr_image_local."""
+    if not address:
+        return None
+    try:
+        import segno
+    except ImportError:
+        log("segno belum terpasang, QR crypto tidak bisa dibuat lokal")
+        return None
+    try:
+        path = os.path.join(tempfile.gettempdir(),
+                            "crypto_qr_%s.png" % order_id)
+        segno.make(address, error="m").save(path, scale=8, border=2)
+        return path
+    except Exception as e:
+        log("crypto buat QR lokal %s gagal: %s" % (order_id, e))
+        return None
+
+
+def show_crypto_choices(chat_id, order, orders):
+    """Pilih jaringan crypto: 4 pilihan Sendy (USDT BNB, USDT
+    Polygon, USDT Arbitrum, USDC Base). Hanya yang aktif di 2328
+    dan minimal depositnya terpenuhi yang tampil. Balik True kalau
+    ada pilihan, False kalau tidak ada (pemanggil kembali ke pilihan
+    cara bayar)."""
+    order_id = order["order_id"]
+    choice_id = order.get("qris_buttons_message_id")
+    if choice_id:
+        delete_message(chat_id, choice_id)
+        order["qris_buttons_message_id"] = None
+    amount_usd = pay2328_usd_amount(order)
+    directions = pay2328_directions()
+    rows = []
+    for key, cur, hint, label in CRYPTO_CHOICES:
+        d, _ = _pay2328_resolve_choice(key, directions)
+        if not d:
+            continue
+        try:
+            min_dep = float(d.get("min_deposit") or 0)
+        except (TypeError, ValueError):
+            min_dep = 0
+        if min_dep and amount_usd < min_dep:
+            continue
+        rows.append([("🪙 %s" % label, "pay:2328:%s:%s" % (order_id, key))])
+    if not rows:
+        send_message(chat_id,
+                     "🪙 Pembayaran crypto belum bisa untuk pesanan ini.\n\n"
+                     "Total pesanan sekitar $%.2f, di bawah minimal deposit "
+                     "jaringan crypto. Naikkan jumlah akun atau pakai QRIS." % amount_usd,
+                     reply_markup=inline_keyboard([
+                         [("⚡ QRIS Otomatis", "pay:auto:%s" % order_id)],
+                         [("💳 QRIS Manual", "pay:manual:%s" % order_id)],
+                         [("❌ Batalkan", "batalkan")],
+                     ]))
+        return False
+    text = ("🪙 Pilih Jaringan Crypto\n\n"
+            "Pesanan: %s\n"
+            "Produk: %s - %s akun\n"
+            "Perkiraan total: $%.2f (jumlah pasti tampil setelah invoice dibuat)\n\n"
+            "Kirim coin di jaringan yang dipilih. Salah jaringan, dana hilang." % (
+                order_id, order.get("product_name"), order.get("quantity"), amount_usd))
+    rows.append([("⬅️ Kembali", "pay:back:%s" % order_id)])
+    res = send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+    if res.get("ok"):
+        order["qris_buttons_message_id"] = (res.get("result") or {}).get("message_id")
+        save_orders(orders)
+    return True
+
+
+def show_crypto_payment(chat_id, order, orders, choice_key):
+    """Buat invoice H2H 2328 untuk jaringan yang dipilih, kirim QR
+    alamat + instruksi. Balik True kalau invoice terkirim (status
+    jadi awaiting_2328), False kalau gagal (status kembali ke
+    awaiting_payment_choice, pemanggil tawarkan pilihan lain)."""
+    order_id = order["order_id"]
+    product_name = order.get("product_name") or "GSuite"
+    quantity = order.get("quantity") or 0
+    choice_id = order.get("qris_buttons_message_id")
+    if choice_id:
+        delete_message(chat_id, choice_id)
+        order["qris_buttons_message_id"] = None
+    created = pay2328_create_payment(order, choice_key)
+    if not created.get("ok"):
+        log("2328 create %s gagal: %s" % (order_id, created.get("error")))
+        order["status"] = "awaiting_payment_choice"
+        save_orders(orders)
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ Crypto 2328 gagal untuk order %s (%s). "
+                         "Pembeli ditawari pilihan lain." % (
+                             order_id, created.get("error")))
+        return False
+    payment = created["payment"]
+    label = created.get("label") or choice_key
+    network = payment.get("network") or ""
+    currency = payment.get("payer_currency") or ""
+    payer_amount = payment.get("payer_amount") or ""
+    address = payment.get("address") or ""
+    order["status"] = "awaiting_2328"
+    order["pay2328_uuid"] = payment.get("uuid")
+    order["pay2328_address"] = address
+    order["pay2328_payer_amount"] = payer_amount
+    order["pay2328_currency"] = currency
+    order["pay2328_network"] = network
+    order["pay2328_label"] = label
+    order["pay2328_expired_at"] = int(time.time()) + 3600
+    save_orders(orders)
+    exp_wib = wib_str("%d %b %Y, %H:%M WIB", order["pay2328_expired_at"])
+    amount_txt = _fmt_crypto(payer_amount, currency)
+    text = ("🪙 Pembayaran Crypto\n"
+            "\n"
+            "Pesanan: %s\n"
+            "Produk: %s - %s akun\n"
+            "Jaringan: %s (%s)\n"
+            "Jumlah: %s\n"
+            "Alamat:\n"
+            "%s\n"
+            "\n"
+            "Kirim %s sesuai jumlah di atas, di jaringan %s.\n"
+            "⚠️ Salah jaringan, dana hilang dan tidak bisa kembali.\n"
+            "Batas bayar: %s\n"
+            "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar." % (
+                order_id, product_name, quantity, label, network,
+                amount_txt, address, amount_txt, network, exp_wib))
+    kb = inline_keyboard([
+        [("🔍 Cek Status", "2328check:%s" % order_id)],
+        [("❌ Batalkan", "batalkan")],
+    ])
+    # Kirim QR alamat (segno lokal) dulu; kalau gagal, kirim teks saja.
+    # Pola sama dengan QRIS dinamis: tombol hidup di pesan terpisah.
+    qr_path = crypto_qr_image_local(address, order_id)
+    sent = False
+    if qr_path:
+        res = send_photo(chat_id, qr_path, caption=text)
+        try:
+            os.remove(qr_path)
+        except OSError:
+            pass
+        if res.get("ok"):
+            sent = True
+            order["qris_message_id"] = (res.get("result") or {}).get("message_id")
+            btn_res = send_message(
+                chat_id,
+                "Tekan Cek Status kalau sudah bayar, atau Batalkan kalau tidak jadi.",
+                reply_markup=kb)
+            order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+    if not sent:
+        res = send_message(chat_id, text, reply_markup=kb)
+        if res.get("ok"):
+            sent = True
+            order["qris_message_id"] = (res.get("result") or {}).get("message_id")
+            order["qris_buttons_message_id"] = order["qris_message_id"]
+    if sent:
+        save_orders(orders)
+        return True
+    order["status"] = "awaiting_payment_choice"
+    save_orders(orders)
+    log("2328 QR %s tidak bisa dikirim" % order_id)
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "⚠️ Invoice crypto order %s dibuat tapi instruksinya "
+                     "tidak bisa dikirim. Pembeli ditawari pilihan lain." % order_id)
+    return False
+
+
 def create_order_and_show_qris(chat_id, username):
     draft = get_state(chat_id).get("draft") or {}
     product_id = draft.get("product")
@@ -2281,6 +2801,9 @@ def handle_proof(chat_id, message):
         return False
     if order["status"] == "awaiting_ipaymu":
         send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % order["order_id"])
+        return True
+    if order["status"] == "awaiting_2328":
+        send_message(chat_id, "Pembayaran crypto pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % order["order_id"])
         return True
     if order["status"] != "awaiting_proof":
         return False
@@ -2464,7 +2987,8 @@ def fulfill_paid_order(order_id, source):
         if ADMIN_CHAT_ID:
             send_message(ADMIN_CHAT_ID, "Order %s tidak ditemukan." % order_id)
         return False
-    if order["status"] not in ("awaiting_admin", "placing_order", "awaiting_ipaymu"):
+    if order["status"] not in ("awaiting_admin", "placing_order", "awaiting_ipaymu",
+                               "awaiting_2328"):
         if ADMIN_CHAT_ID:
             send_message(ADMIN_CHAT_ID, "Order %s sudah %s, tidak bisa diproses lagi." % (
                 order_id, order["status"]))
@@ -3043,6 +3567,83 @@ def handle_callback(query):
             return
         show_static_qris(chat_id, order, orders)
         return
+    if data.startswith("pay:crypto:"):
+        order_id = data.split(":", 2)[2]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        if not PAY2328_ENABLED:
+            send_message(chat_id, "Pembayaran crypto belum aktif.")
+            return
+        show_crypto_choices(chat_id, order, orders)
+        return
+    if data.startswith("pay:2328:"):
+        parts = data.split(":")
+        if len(parts) != 4:
+            return
+        order_id, choice_key = parts[2], parts[3]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        if show_crypto_payment(chat_id, order, orders, choice_key):
+            return
+        kb = inline_keyboard([
+            [("🪙 Pilih jaringan lain", "pay:crypto:%s" % order_id)],
+            [("⚡ Pakai QRIS Otomatis", "pay:auto:%s" % order_id)],
+            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id)],
+            [("❌ Batalkan", "batalkan")],
+        ])
+        send_message(chat_id, "⚠️ Crypto untuk jaringan itu sedang tidak bisa dipakai. Silakan pilih jaringan lain atau QRIS.", reply_markup=kb)
+        return
+    if data.startswith("pay:back:"):
+        order_id = data.split(":", 2)[2]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        picker_id = order.get("qris_buttons_message_id")
+        if picker_id:
+            delete_message(chat_id, picker_id)
+            order["qris_buttons_message_id"] = None
+            save_orders(orders)
+        show_payment_choice(chat_id, order, orders)
+        return
+    if data.startswith("2328check:"):
+        order_id = data.split(":", 1)[1]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_2328":
+            send_message(chat_id, "Pesanan ini sudah tidak menunggu pembayaran crypto.")
+            return
+        info = pay2328_get_payment(order_id)
+        if not info:
+            send_message(chat_id, "Belum bisa mengecek status, coba lagi sebentar lagi.")
+            return
+        st = info.get("payment_status")
+        if st in ("paid", "overpaid"):
+            send_message(chat_id, "Pembayaran diterima, akun sedang dibuat...")
+            fulfill_paid_order(order_id, "2328")
+        elif st == "cancel":
+            send_message(chat_id, "Invoice crypto ini sudah kedaluwarsa/dibatalkan.")
+        else:
+            send_message(chat_id, "Belum ada pembayaran masuk untuk pesanan %s (status: %s). Kirim %s ke alamat di atas." % (
+                order_id, st,
+                _fmt_crypto(order.get("pay2328_payer_amount") or "?",
+                            order.get("pay2328_currency") or "")))
+        return
     if data == "sudah_bayar":
         _o = find_pending_order(load_orders(), chat_id)
         if _o and _o.get("status") == "awaiting_payment_choice":
@@ -3050,6 +3651,9 @@ def handle_callback(query):
             return
         if _o and _o.get("status") == "awaiting_ipaymu":
             send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % _o["order_id"])
+            return
+        if _o and _o.get("status") == "awaiting_2328":
+            send_message(chat_id, "Pembayaran crypto pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % _o["order_id"])
             return
         send_message(chat_id, "Silakan kirim screenshot bukti bayar di chat ini. "
                      "Admin akan konfirmasi, baru bot buatkan akun otomatis.")
@@ -3101,6 +3705,9 @@ def main():
         print("IPAYMU_API_KEY: %s" % ("ADA" if IPAYMU_API_KEY else "KOSONG"))
         print("IPAYMU: %s (%s)" % ("AKTIF" if IPAYMU_ENABLED else "NONAKTIF",
                                     "production" if IPAYMU_PRODUCTION else "sandbox"))
+        print("2328_PROJECT_ID: %s" % ("ADA" if PAY2328_PROJECT_ID else "KOSONG"))
+        print("2328_API_KEY: %s" % ("ADA" if PAY2328_API_KEY else "KOSONG"))
+        print("2328: %s" % ("AKTIF" if PAY2328_ENABLED else "NONAKTIF"))
         return 0
     if len(sys.argv) > 1 and sys.argv[1] == "--set-commands":
         if not BOT_TOKEN:
@@ -3132,6 +3739,9 @@ def main():
         threading.Thread(target=ipaymu_poll_loop, daemon=True).start()
         log("ipaymu poll jalan tiap 30 detik (%s)" % (
             "production" if IPAYMU_PRODUCTION else "sandbox"))
+    if PAY2328_ENABLED:
+        threading.Thread(target=pay2328_poll_loop, daemon=True).start()
+        log("2328 poll jalan tiap 30 detik")
     # DIHAPUS 29 Nov 2026 atas kata Sendy (12:12 WIB): jangan kirim
     # "BOT ON!!!" ke admin setiap bot nyala, karena tiap perbaikan /
     # restart bot spam pesan itu. Bot diam saat nyala; status nyala
