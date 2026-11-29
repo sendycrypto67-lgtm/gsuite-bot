@@ -88,6 +88,7 @@ Tes tanpa token:
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import secrets
@@ -324,14 +325,16 @@ def tg_call(method, params=None, timeout=30):
         return {"ok": False, "description": str(e)}
 
 
-def send_message(chat_id, text, reply_markup=None):
+def send_message(chat_id, text, reply_markup=None, parse_mode=None):
     params = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if reply_markup:
         params["reply_markup"] = reply_markup
+    if parse_mode:
+        params["parse_mode"] = parse_mode
     return tg_call("sendMessage", params)
 
 
-def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption=None, reply_markup=None):
+def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption=None, reply_markup=None, parse_mode=None):
     """Kirim file lewat multipart/form-data (stdlib saja, tanpa requests)."""
     import mimetypes
     import uuid
@@ -351,6 +354,11 @@ def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption
         parts.append(("Content-Disposition: form-data; name=\"caption\"").encode())
         parts.append(b"")
         parts.append(caption.encode())
+    if parse_mode:
+        parts.append(("--" + boundary).encode())
+        parts.append(("Content-Disposition: form-data; name=\"parse_mode\"").encode())
+        parts.append(b"")
+        parts.append(parse_mode.encode())
     if reply_markup:
         parts.append(("--" + boundary).encode())
         parts.append(("Content-Disposition: form-data; name=\"reply_markup\"").encode())
@@ -369,12 +377,12 @@ def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption
         return {"ok": False, "description": str(e)}
 
 
-def send_photo(chat_id, path, caption=None, reply_markup=None):
+def send_photo(chat_id, path, caption=None, reply_markup=None, parse_mode=None):
     with open(path, "rb") as f:
         data = f.read()
     return _send_multipart("sendPhoto", chat_id, "photo",
                            os.path.basename(path), data, "image/jpeg", caption,
-                           reply_markup=reply_markup)
+                           reply_markup=reply_markup, parse_mode=parse_mode)
 
 
 def send_document(chat_id, path, caption=None):
@@ -433,12 +441,14 @@ def main_menu_keyboard():
     return inline_keyboard(rows)
 
 
-def edit_message(chat_id, message_id, text, reply_markup=None):
+def edit_message(chat_id, message_id, text, reply_markup=None, parse_mode=None):
     """Edit pesan yang sudah dikirim (untuk layar toggle ringkasan dan S&K).
     Mengembalikan hasil tg_call; kalau gagal (misal teks sama), abaikan."""
     body = {"chat_id": chat_id, "message_id": message_id, "text": text}
     if reply_markup:
         body["reply_markup"] = reply_markup
+    if parse_mode:
+        body["parse_mode"] = parse_mode
     return tg_call("editMessageText", body)
 
 
@@ -450,12 +460,44 @@ def delete_message(chat_id, message_id):
                    {"chat_id": chat_id, "message_id": message_id})
 
 
-def edit_message_caption(chat_id, message_id, caption, reply_markup=None):
+def edit_message_caption(chat_id, message_id, caption, reply_markup=None, parse_mode=None):
     """Edit caption foto (dipakai untuk memudarkan QRIS kalau hapus gagal)."""
     body = {"chat_id": chat_id, "message_id": message_id, "caption": caption}
     if reply_markup:
         body["reply_markup"] = reply_markup
+    if parse_mode:
+        body["parse_mode"] = parse_mode
     return tg_call("editMessageCaption", body)
+
+
+def edit_nav(chat_id, message, text, reply_markup=None, parse_mode=None,
+             fallback_send=True):
+    """Edit pesan yang tombolnya ditekan, ala MM: satu pesan, tidak
+    menumpuk. Pesan foto -> edit caption; pesan teks -> edit teks.
+    'message is not modified' dianggap sukses (tidak ada yang berubah).
+    Kalau edit gagal (pesan terhapus / caption >1024), kirim pesan baru
+    supaya layar tetap tampil, kecuali fallback_send=False."""
+    if not message or not message.get("message_id"):
+        if not fallback_send:
+            return {"ok": False, "description": "tanpa message"}
+        return send_message(chat_id, text, reply_markup=reply_markup,
+                            parse_mode=parse_mode)
+    mid = message["message_id"]
+    if message.get("photo"):
+        res = edit_message_caption(chat_id, mid, text, reply_markup,
+                                   parse_mode=parse_mode)
+    else:
+        res = edit_message(chat_id, mid, text, reply_markup,
+                           parse_mode=parse_mode)
+    if res.get("ok"):
+        return res
+    if "message is not modified" in (res.get("description") or ""):
+        return {"ok": True, "description": "not modified"}
+    log("edit_nav gagal (%s), kirim pesan baru" % res.get("description"))
+    if not fallback_send:
+        return res
+    return send_message(chat_id, text, reply_markup=reply_markup,
+                        parse_mode=parse_mode)
 
 
 def fade_qris(chat_id, order, button_message_id=None):
@@ -1625,8 +1667,8 @@ def welcome_text(chat_id, username, products):
     reg7 = find_product(products, "regular_7d")
     ytb = find_product(products, "youtube_b_35d")
     hot = find_product(products, "hotmail")
-    first = (load_users().get(str(chat_id)) or {}).get("first_name") \
-        or username or "Kamu"
+    first = html.escape((load_users().get(str(chat_id)) or {}).get("first_name") \
+        or username or "Kamu")
     lines = ["Halo %s ✦" % first,
              wib_long_str(),
              "✦ BELI GSUITE PREMIUM",
@@ -1641,21 +1683,21 @@ def welcome_text(chat_id, username, products):
             lines.append("◈ Regular: ⏸ Dijeda")
         else:
             lines.append("◈ Regular: %s" % fmt_n(reg_total))
-    lines.append("◈ YouTube: Maintenance")
+    lines.append("◈ YouTube: <i>Maintenance</i>")
     if ytb:
         if is_paused("youtube_b_35d"):
-            lines.append("◈ YouTube B: Maintenance")
+            lines.append("◈ YouTube B: <i>Maintenance</i>")
         elif ytb.get("available"):
             lines.append("◈ YouTube B: %s akun" % fmt_n(ytb.get("stock") or 0))
         else:
-            lines.append("◈ YouTube B: Maintenance")
+            lines.append("◈ YouTube B: <i>Maintenance</i>")
     else:
-        lines.append("◈ YouTube B: Maintenance")
+        lines.append("◈ YouTube B: <i>Maintenance</i>")
     if hot:
         if is_paused("hotmail"):
             lines.append("◈ Hotmail: ⏸ Dijeda")
         elif not hot.get("available"):
-            lines.append("◈ Hotmail: Maintenance")
+            lines.append("◈ Hotmail: <i>Maintenance</i>")
         else:
             lines.append("◈ Hotmail: %s akun" % fmt_n(hot.get("stock") or 0))
     else:
@@ -1682,30 +1724,32 @@ def send_menu_photo(chat_id, username, products=None):
     text = welcome_text(chat_id, username, products or get_products())
     kb = main_menu_keyboard()
     if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
-        res = send_photo(chat_id, BANNER_FILE, caption=text, reply_markup=kb)
+        res = send_photo(chat_id, BANNER_FILE, caption=text, reply_markup=kb,
+                         parse_mode="HTML")
         if res.get("ok"):
             return res
         log("send banner gagal, fallback teks: %s" % res.get("description"))
     return send_message(chat_id, text, reply_markup=kb)
 
 
-def show_menu(chat_id, username, message_id=None):
-    """Tampilkan menu utama. Kalau dipanggil dari tombol di pesan foto
-    /start, edit caption-nya; kalau tidak bisa, kirim foto baru."""
-    products = get_products()
-    if message_id:
-        text = welcome_text(chat_id, username, products)
-        if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
-            res = edit_message_caption(chat_id, message_id, text,
-                                       reply_markup=main_menu_keyboard())
-            if res.get("ok"):
-                return res
+def show_menu(chat_id, username, message=None, force=False):
+    """Tampilkan menu utama. Kalau dipanggil dari tombol, edit pesan
+    yang ditekan (foto -> caption, teks -> teks) ala MM, satu pesan
+    tidak menumpuk; kalau tidak bisa, kirim foto baru."""
+    products = get_products(force=force)
+    text = welcome_text(chat_id, username, products)
+    if message and len(text) <= 1024:
+        res = edit_nav(chat_id, message, text,
+                       reply_markup=main_menu_keyboard(), parse_mode="HTML",
+                       fallback_send=False)
+        if res.get("ok"):
+            return res
     return send_menu_photo(chat_id, username, products)
 
 
-def show_saldo(chat_id):
-    send_message(chat_id,
-                 "✦ Saldo: Rp0\n"
+def show_saldo(chat_id, message=None):
+    edit_nav(chat_id, message,
+             "✦ Saldo: Rp0\n"
                  "\n"
                  "Bot ini tidak pakai saldo internal. Pembayaran langsung\n"
                  "per order lewat QRIS, tidak perlu top-up.\n"
@@ -1781,7 +1825,7 @@ SK_PAGES = [
 ]
 
 
-def show_sk(chat_id, page=1, message_id=None):
+def show_sk(chat_id, page=1, message=None):
     page = max(1, min(len(SK_PAGES), page))
     title, body = SK_PAGES[page - 1]
     text = "◈ SYARAT & KETENTUAN\n%s\n\n%s" % (title, body)
@@ -1790,13 +1834,10 @@ def show_sk(chat_id, page=1, message_id=None):
              ("»", "skpage:%s" % (page + 1), "primary")],
             [("« Kembali", "menu", "primary")]]
     kb = inline_keyboard(rows)
-    if message_id:
-        edit_message(chat_id, message_id, text, kb)
-    else:
-        send_message(chat_id, text, reply_markup=kb)
+    edit_nav(chat_id, message, text, kb)
 
 
-def show_info(chat_id, username):
+def show_info(chat_id, username, message=None):
     # Exact supplier Info text (UI baru 29 Nov 2026), branded for this
     # store, dengan koreksi Gmail / kait pembayaran yang terverifikasi.
     # Channel/Grup/Store supplier tidak ada padanannya di sini; tombol
@@ -1811,13 +1852,13 @@ def show_info(chat_id, username):
             "✦ Layanan sementara (harian), praktis, langsung siap pakai.\n"
             "\n"
             "BELI GSUITE PREMIUM")
-    send_message(chat_id, text, reply_markup=inline_keyboard([
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
         [("◈ Profil", "profil", "primary")],
         [("« Kembali", "menu", "primary")],
     ]))
 
 
-def show_profil(chat_id, username):
+def show_profil(chat_id, username, message=None):
     total, akun = buyer_stats(chat_id)
     text = ("👤 User Profile\n"
             "┌ ID: %s\n"
@@ -1830,7 +1871,7 @@ def show_profil(chat_id, username):
                 chat_id, ("@" + username) if username else "-",
                 rp(total), akun,
                 wib_str("%d %b %Y, %H:%M")))
-    send_message(chat_id, text, reply_markup=inline_keyboard([
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
         [("« Kembali", "info", "primary")],
     ]))
 
@@ -1869,7 +1910,7 @@ HISTORY_STATUS = {
 }
 
 
-def show_riwayat(chat_id):
+def show_riwayat(chat_id, message=None):
     orders = load_orders()
     mine = [o for o in orders if o.get("buyer_chat_id") == chat_id]
     mine = sorted(mine, key=lambda o: o.get("created_at") or 0, reverse=True)[:10]
@@ -1888,12 +1929,12 @@ def show_riwayat(chat_id):
                 wib_date_time_str(o.get("created_at") or 0),
                 HISTORY_STATUS.get(o.get("status"), o.get("status"))))
         text = "\n".join(lines)
-    send_message(chat_id, text, reply_markup=inline_keyboard([
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
         [("« Kembali", "menu", "primary")],
     ]))
 
 
-def show_stock(chat_id):
+def show_stock(chat_id, message=None):
     """Refresh Stock screen in the supplier format: Regular / YouTube /
     YouTube B sections, totals line, update timestamp, 'Data fresh'."""
     products = get_products(force=True)
@@ -1949,7 +1990,7 @@ def show_stock(chat_id):
                 reg_section, ytb_section,
                 fmt_n(reg_total), fmt_n(ytb_stock), fmt_n(total),
                 wib_str("%d/%m/%Y %H:%M")))
-    send_message(chat_id, text, reply_markup=inline_keyboard([
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
         [("« Kembali", "menu", "primary")],
     ]))
 
@@ -2138,7 +2179,7 @@ def admin_pending(chat_id):
 
 # ---------------- Settings (pengaturan pembeli) ----------------
 
-def show_settings(chat_id, message_id=None):
+def show_settings(chat_id, message=None):
     """Layar Settings ala supplier: Workspace, Domain, Password."""
     prefs = get_prefs(chat_id)
     ws = prefs.get("workspace") or "regular_1d"
@@ -2150,20 +2191,19 @@ def show_settings(chat_id, message_id=None):
             "◈ Workspace aktif: %s\n"
             "✦ Pilih workspace dulu, lalu set domain & password" % ws_label)
     rows = [
-        [("✓ ◈ Regular" if ws == "regular_1d" else "◈ Regular", "ws:regular_1d"),
-         ("✓ ◈ YT B" if ws == "youtube_b_35d" else "◈ YT B", "ws:youtube_b_35d")],
+        [("✓ ◈ Regular" if ws == "regular_1d" else "◈ Regular", "ws:regular_1d",
+          "success" if ws == "regular_1d" else "primary"),
+         ("✓ ◈ YT B" if ws == "youtube_b_35d" else "◈ YT B", "ws:youtube_b_35d",
+          "success" if ws == "youtube_b_35d" else "primary")],
         [("◈ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain", "primary")],
         [("◈ Password: %s" % pw, "set_pass", "primary")],
         [("« Kembali", "menu", "primary")],
     ]
     kb = inline_keyboard(rows)
-    if message_id:
-        edit_message(chat_id, message_id, text, kb)
-    else:
-        send_message(chat_id, text, reply_markup=kb)
+    edit_nav(chat_id, message, text, kb)
 
 
-def show_set_domain(chat_id):
+def show_set_domain(chat_id, message=None):
     prefs = get_prefs(chat_id)
     cur = prefs.get("domain") or "otomatis"
     data = get_domains()
@@ -2175,17 +2215,19 @@ def show_set_domain(chat_id):
             "\n"
             "Domain saat ini: %s" % (
                 cur if cur != "otomatis" else "Otomatis"))
-    rows = [[("✓ Otomatis" if cur == "otomatis" else "Otomatis", "dom:otomatis")]]
+    rows = [[("✓ Otomatis" if cur == "otomatis" else "Otomatis", "dom:otomatis",
+             "success" if cur == "otomatis" else "primary")]]
     for d in domains[:12]:
         label = ("✓ " if d == cur else "") + "@" + d
-        rows.append([(label, "dom:" + d)])
+        rows.append([(label, "dom:" + d,
+                      "success" if d == cur else "primary")])
     if not domains:
         text += "\n\nDaftar domain tidak bisa dimuat, hanya Otomatis yang bisa dipakai."
     rows.append([("« Kembali", "settings", "primary")])
-    send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
-def show_set_pass(chat_id):
+def show_set_pass(chat_id, message=None):
     prefs = get_prefs(chat_id)
     text = ("🔐 Set Password\n"
             "\n"
@@ -2199,26 +2241,25 @@ def show_set_pass(chat_id):
         [("🎲 Acak", "pass:acak", "primary")],
         [("« Kembali", "settings", "primary")],
     ]
-    send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
     set_state(chat_id, input_state="password")
 
 
 # ---------------- Alur order ----------------
 
-def show_order_menu(chat_id):
+def show_order_menu(chat_id, message=None):
     """Layar Order ala supplier UI baru: pilih produk GSuite / Hotmail.
     YouTube B tidak ada di menu ini (supplier juga tidak menampilkannya);
     YTB dipesan lewat workspace di Settings (durasi 35 hari)."""
     products = get_products(force=True)
     hot = find_product(products, "hotmail")
     hot_stock = hot.get("stock") if hot else 0
-    send_message(chat_id,
-                 "◈ Order",
-                 reply_markup=inline_keyboard([
-                     [("◈ GSuite", "order_gsuite", "primary")],
-                     [("◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail", "success")],
-                     [("« Kembali", "menu", "primary")],
-                 ]))
+    edit_nav(chat_id, message, "◈ Order",
+             reply_markup=inline_keyboard([
+                 [("◈ GSuite", "order_gsuite", "primary")],
+                 [("◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail", "success")],
+                 [("« Kembali", "menu", "primary")],
+             ]))
 
 
 DUR_TO_PRODUCT = {"1": "regular_1d", "3": "regular_3d",
@@ -2246,27 +2287,27 @@ def gsuite_summary_text(chat_id, qty, dur, tipe):
              "├ ◈ Bonus: otomatis (tertera di struk)",
              "├ Durasi: %s hari" % dur,
              "├ Tipe: %s" % ("Urut" if tipe == "urut" else "Random"),
-             "├ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"),
+             "├ Domain: %s" % (html.escape(domain) if domain != "otomatis" else "Otomatis"),
              "└ Password: %s" % ("••••••••••" if password else "Acak (otomatis)"),
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
              "✦ Total Produk: %s" % rp(sell_total),
-             "◈ Akun %s aktif %s hari. Tekan Bayar untuk membuat QRIS." % (paket, dur),
-             "* Fee payment akan ditampilkan di langkah berikutnya."]
+             "<i>◈ Akun %s aktif %s hari. Tekan Bayar untuk membuat QRIS.</i>" % (paket, dur),
+             "<i>* Fee payment akan ditampilkan di langkah berikutnya.</i>"]
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if product_id == "youtube_b_35d" or not avail:
         lines.append("⚠️ %s sedang maintenance, tidak bisa dibeli." % (
-            product.get("name") if product else paket))
+            html.escape(product.get("name")) if product else paket))
     elif (stock or 0) < qty:
         lines.append("⚠️ Stok %s saat ini %s, kurang dari %s." % (
-            product.get("name") if product else "-", fmt_n(stock), qty))
+            html.escape(product.get("name")) if product else "-", fmt_n(stock), qty))
     return "\n".join(lines), product_id
 
 
-def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message_id=None):
+def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     """Ringkasan GSuite dengan tombol jumlah / durasi / tipe (edit pesan).
-    Jumlah bisa juga diketik manual lewat tombol Jumlah Lain."""
+    Jumlah hanya pilihan tetap, ala supplier (tanpa Jumlah Lain)."""
     prefs = get_prefs(chat_id)
     draft = get_state(chat_id).get("draft") or {}
     if qty is None:
@@ -2286,27 +2327,29 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message_id=None):
     qrow = []
     for q in GSUITE_QUANTITIES:
         label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
-        qrow.append((label, "oq:%s" % q))
+        qrow.append((label, "oq:%s" % q,
+                     "success" if q == qty else "primary"))
     rows = [qrow[:3], qrow[3:],
-            [("◈ Jumlah Lain (min 10)", "oqty_custom", "primary")],
-            [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1"),
-             ("✓ 3 Hari" if dur == "3" else "3 Hari", "odur:3"),
-             ("✓ 7 Hari" if dur == "7" else "7 Hari", "odur:7")],
-            [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut"),
-             ("✓ Random" if tipe == "acak" else "Random", "otipe:acak")],
-            [("✦ Bayar", "bayar", "success")],
-            [("« Kembali", "order", "primary")]]
+            [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1",
+              "success" if dur == "1" else "primary"),
+             ("✓ 3 Hari" if dur == "3" else "3 Hari", "odur:3",
+              "success" if dur == "3" else "primary"),
+             ("✓ 7 Hari" if dur == "7" else "7 Hari", "odur:7",
+              "success" if dur == "7" else "primary")],
+            [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut",
+              "success" if tipe == "urut" else "primary"),
+             ("✓ Random" if tipe == "acak" else "Random", "otipe:acak",
+              "success" if tipe == "acak" else "primary")],
+            [("✦ Bayar", "bayar", "success"), ("« Kembali", "order", "primary")]]
     # Baris 35 Hari hanya untuk workspace YouTube B; supplier tidak
     # menampilkannya di ringkasan Regular.
     if dur == "35" or (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
-        rows.insert(4, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35")])
+        rows.insert(3, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35",
+                        "success" if dur == "35" else "primary")])
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": product_id, "quantity": qty,
                               "tipe": tipe, "dur": dur})
-    if message_id:
-        edit_message(chat_id, message_id, text, kb)
-    else:
-        send_message(chat_id, text, reply_markup=kb)
+    edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
 
 def hotmail_summary_text(chat_id, qty):
@@ -2322,8 +2365,8 @@ def hotmail_summary_text(chat_id, qty):
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
              "✦ Total Produk: %s" % rp(sell_total),
-             "◈ Garansi hanya jika akun tidak bisa login.",
-             "Tekan Bayar untuk membuat QRIS."]
+             "<i>◈ Garansi hanya jika akun tidak bisa login.</i>",
+             "<i>Tekan Bayar untuk membuat QRIS.</i>"]
     if is_paused("hotmail"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if not avail or (stock or 0) < qty:
@@ -2332,7 +2375,7 @@ def hotmail_summary_text(chat_id, qty):
     return "\n".join(lines)
 
 
-def show_hotmail_intro(chat_id, message_id=None):
+def show_hotmail_intro(chat_id, message=None):
     """Layar HOTMAIL/OUTLOOK ala supplier UI baru: stok, minimal order,
     harga, garansi, pilih jumlah."""
     product = find_product(get_products(force=True), "hotmail")
@@ -2350,13 +2393,10 @@ def show_hotmail_intro(chat_id, message_id=None):
         [("◈ Jumlah Lain", "ohqty_custom", "primary")],
         [("« Kembali", "order", "primary")],
     ])
-    if message_id:
-        edit_message(chat_id, message_id, text, kb)
-    else:
-        send_message(chat_id, text, reply_markup=kb)
+    edit_nav(chat_id, message, text, kb)
 
 
-def show_hotmail_order(chat_id, qty=None, message_id=None):
+def show_hotmail_order(chat_id, qty=None, message=None):
     """Ringkasan Hotmail dengan tombol jumlah (edit pesan)."""
     draft = get_state(chat_id).get("draft") or {}
     if qty is None:
@@ -2366,17 +2406,14 @@ def show_hotmail_order(chat_id, qty=None, message_id=None):
     qrow = []
     for q in HOTMAIL_QUANTITIES:
         label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
-        qrow.append((label, "ohq:%s" % q))
+        qrow.append((label, "ohq:%s" % q,
+                     "success" if q == qty else "primary"))
     rows = [qrow,
             [("◈ Jumlah Lain (min 200)", "ohqty_custom", "primary")],
-            [("✦ Bayar", "bayar", "success")],
-            [("« Kembali", "order", "primary")]]
+            [("✦ Bayar", "bayar", "success"), ("« Kembali", "order", "primary")]]
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": "hotmail", "quantity": qty, "tipe": "urut"})
-    if message_id:
-        edit_message(chat_id, message_id, text, kb)
-    else:
-        send_message(chat_id, text, reply_markup=kb)
+    edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
 
 
@@ -3405,42 +3442,34 @@ def handle_callback(query):
         return
     if data == "menu":
         clear_state(chat_id)
-        show_menu(chat_id, username, message_id=message_id)
+        show_menu(chat_id, username, message=msg)
         return
     if data == "saldo":
-        show_saldo(chat_id)
+        show_saldo(chat_id, message=msg)
         return
     if data == "sk":
-        show_sk(chat_id, 1)
+        show_sk(chat_id, 1, message=msg)
         return
     if data.startswith("skpage:"):
         try:
             page = int(data.split(":", 1)[1])
         except ValueError:
             return
-        show_sk(chat_id, page, message_id=message_id)
+        show_sk(chat_id, page, message=msg)
         return
     if data == "info":
-        show_info(chat_id, username)
+        show_info(chat_id, username, message=msg)
         return
     if data == "profil":
-        show_profil(chat_id, username)
+        show_profil(chat_id, username, message=msg)
         return
     if data == "riwayat":
-        show_riwayat(chat_id)
+        show_riwayat(chat_id, message=msg)
         return
     if data == "stock":
-        # Refresh Stock ala supplier: ambil stok live dan edit caption
-        # pesan /start (foto banner). Kalau pesan ini bukan foto, kirim
-        # menu baru.
-        products = get_products(force=True)
-        text = welcome_text(chat_id, username, products)
-        if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
-            res = edit_message_caption(chat_id, message_id, text,
-                                       reply_markup=main_menu_keyboard())
-            if res.get("ok"):
-                return
-        show_menu(chat_id, username)
+        # Refresh Stock ala supplier: ambil stok live dan edit pesan
+        # yang ditekan (foto -> caption, teks -> teks).
+        show_menu(chat_id, username, message=msg, force=True)
         return
     if data == "users":
         if chat_id != ADMIN_CHAT_ID:
@@ -3501,43 +3530,44 @@ def handle_callback(query):
         show_admin_panel(chat_id)
         return
     if data == "settings":
-        show_settings(chat_id)
+        show_settings(chat_id, message=msg)
         return
     if data.startswith("ws:"):
         ws = data.split(":", 1)[1]
         if ws in ("regular_1d", "youtube_b_35d"):
             save_pref(chat_id, "workspace", ws)
-            show_settings(chat_id, message_id=message_id)
+            show_settings(chat_id, message=msg)
         return
     if data == "set_domain":
-        show_set_domain(chat_id)
+        show_set_domain(chat_id, message=msg)
         return
     if data == "set_pass":
-        show_set_pass(chat_id)
+        show_set_pass(chat_id, message=msg)
         return
     if data.startswith("dom:"):
         domain = data.split(":", 1)[1]
         save_pref(chat_id, "domain", domain)
         clear_state(chat_id)
-        show_settings(chat_id)
+        show_settings(chat_id, message=msg)
         return
     if data == "pass:acak":
         save_pref(chat_id, "password", "")
         clear_state(chat_id)
-        show_settings(chat_id)
+        show_settings(chat_id, message=msg)
         return
     if data == "order":
-        show_order_menu(chat_id)
+        show_order_menu(chat_id, message=msg)
         return
     if data == "order_gsuite":
-        show_gsuite_order(chat_id)
+        show_gsuite_order(chat_id, message=msg)
         return
     if data == "order_youtube":
         show_gsuite_order(chat_id, qty=DEFAULT_GSUITE_QTY, dur="35",
-                          tipe=get_prefs(chat_id).get("tipe") or "urut")
+                          tipe=get_prefs(chat_id).get("tipe") or "urut",
+                          message=msg)
         return
     if data == "order_hotmail":
-        show_hotmail_intro(chat_id)
+        show_hotmail_intro(chat_id, message=msg)
         return
     if data.startswith("oq:"):
         try:
@@ -3548,7 +3578,7 @@ def handle_callback(query):
         if qty == draft.get("quantity"):
             return
         show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "1",
-                          tipe=draft.get("tipe") or "urut", message_id=message_id)
+                          tipe=draft.get("tipe") or "urut", message=msg)
         return
     if data.startswith("odur:"):
         dur = data.split(":", 1)[1]
@@ -3557,7 +3587,7 @@ def handle_callback(query):
             return
         show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
                           dur=dur, tipe=draft.get("tipe") or "urut",
-                          message_id=message_id)
+                          message=msg)
         return
     if data.startswith("otipe:"):
         tipe = data.split(":", 1)[1]
@@ -3566,7 +3596,7 @@ def handle_callback(query):
             return
         show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
                           dur=draft.get("dur") or "1", tipe=tipe,
-                          message_id=message_id)
+                          message=msg)
         return
     if data.startswith("ohq:"):
         try:
@@ -3576,7 +3606,7 @@ def handle_callback(query):
         draft = get_state(chat_id).get("draft") or {}
         if qty == draft.get("quantity"):
             return
-        show_hotmail_order(chat_id, qty=qty, message_id=message_id)
+        show_hotmail_order(chat_id, qty=qty, message=msg)
         return
     if data == "oqty_custom":
         set_state(chat_id, input_state="qty_gsuite")
