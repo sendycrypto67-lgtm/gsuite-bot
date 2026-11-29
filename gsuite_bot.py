@@ -142,8 +142,40 @@ def fmt_n(n):
         return str(n)
 
 
+# SEMUA jam yang tampil ke pembeli/admin/log HARUS WIB (UTC+7).
+# Server Altare jalan di CET (UTC+1) dan server Muse di UTC, jadi
+# time.localtime() / time.strftime() tanpa zona menampilkan jam server
+# yang salah 6-7 jam (keputusan Sendy 29 Nov 2026: semua jam di bot WIB).
+WIB_OFFSET = 7 * 3600  # WIB = UTC+7, tetap (tanpa DST)
+
+
+def wib_str(fmt, epoch=None):
+    """Format epoch (atau sekarang) sebagai jam WIB."""
+    if epoch is None:
+        epoch = time.time()
+    return time.strftime(fmt, time.gmtime(epoch + WIB_OFFSET))
+
+
+def wib_from_iso(iso_str):
+    """Ubah tanggal ISO supplier (UTC) jadi 'DD Mon YYYY, HH:MM WIB'."""
+    if not iso_str:
+        return "-"
+    try:
+        from datetime import datetime, timezone
+        s = str(iso_str).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return time.strftime("%d %b %Y, %H:%M WIB",
+                             time.gmtime(dt.timestamp() + WIB_OFFSET))
+    except Exception:
+        return str(iso_str)
+
+
 def log(msg):
-    line = time.strftime("%Y-%m-%d %H:%M:%S") + " " + str(msg)
+    line = wib_str("%Y-%m-%d %H:%M:%S") + " " + str(msg)
     print(line, flush=True)
     try:
         with open(LOG_FILE, "a") as f:
@@ -929,8 +961,8 @@ def show_users(admin_chat_id):
     for i, (cid, u) in enumerate(items, 1):
         total, akun = buyer_stats(int(cid))
         label = ("@" + u.get("username")) if u.get("username") else (u.get("first_name") or "-")
-        first = time.strftime("%d %b %Y %H:%M", time.localtime(u.get("first_seen") or 0))
-        last = time.strftime("%d %b %Y %H:%M", time.localtime(u.get("last_seen") or 0))
+        first = wib_str("%d %b %Y %H:%M", u.get("first_seen") or 0)
+        last = wib_str("%d %b %Y %H:%M", u.get("last_seen") or 0)
         lines.append("%s. %s — ID: %s" % (i, label, cid))
         lines.append("   Order: %s | Belanja: %s" % (akun, rp(total)))
         lines.append("   Pertama: %s | Terakhir: %s" % (first, last))
@@ -1150,7 +1182,7 @@ def save_offset(offset):
 
 
 def new_order_id():
-    return "GSB-%s-%s" % (time.strftime("%Y%m%d"), secrets.token_hex(3).upper())
+    return "GSB-%s-%s" % (wib_str("%Y%m%d"), secrets.token_hex(3).upper())
 
 
 PLACING_ORDER_TIMEOUT = 600  # detik; order placing lebih lama dari ini dianggap macet
@@ -1443,7 +1475,7 @@ def show_profil(chat_id, username):
             "📅 %s" % (
                 chat_id, ("@" + username) if username else "-",
                 rp(total), akun,
-                time.strftime("%d %b %Y, %H:%M", time.localtime())))
+                wib_str("%d %b %Y, %H:%M")))
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("← Kembali", "info")],
     ]))
@@ -1477,7 +1509,7 @@ def show_riwayat(chat_id):
         lines = ["📜 Riwayat Pesanan Kamu (10 terakhir)",
                  "User ID: %s" % chat_id, ""]
         for i, o in enumerate(mine, 1):
-            tgl = time.strftime("%d %b %Y %H:%M", time.localtime(o.get("created_at") or 0))
+            tgl = wib_str("%d %b %Y %H:%M", o.get("created_at") or 0)
             lines.append("%s. %s | %s" % (i, o.get("order_id"), tgl))
             lines.append("   %s x%s akun | %s | %s" % (
                 o.get("product_name"), o.get("quantity"),
@@ -1545,7 +1577,7 @@ def show_stock(chat_id):
             "📦 Data fresh (baru di-refresh)." % (
                 reg_section, ytb_section,
                 fmt_n(reg_total), fmt_n(ytb_stock), fmt_n(total),
-                time.strftime("%d/%m/%Y %H:%M", time.localtime())))
+                wib_str("%d/%m/%Y %H:%M")))
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("🛒 Order", "order")],
         [("← Kembali ke Menu", "menu")],
@@ -1709,8 +1741,8 @@ def admin_pending(chat_id):
         status = STATUS_LABEL.get(o.get("status"), o.get("status"))
         buyer = (("@" + o["buyer_username"]) if o.get("buyer_username")
                  else ("chat %s" % o.get("buyer_chat_id")))
-        when = time.strftime("%d %b %H:%M",
-                             time.localtime(o.get("created_at") or 0))
+        when = wib_str("%d %b %H:%M",
+                       o.get("created_at") or 0)
         pay_total = o.get("pay_total") or o.get("sell_total") or 0
         manual_total = o.get("manual_total") or o.get("sell_total") or 0
         st = o.get("status")
@@ -2338,7 +2370,7 @@ def deliver_accounts(order):
               "Pass: %s\n"
               "Tipe: %s\n"
               "Dibuat: %s\n"
-              "Aktif sampai (UTC): %s\n"
+              "Aktif sampai (WIB): %s\n"
               "Hasil: %s/%s" % (
                   order["order_id"],
                   order.get("domain_final") or order.get("domain") or "-",
@@ -2347,8 +2379,8 @@ def deliver_accounts(order):
                   order.get("nama") or "-",
                   order.get("password") or order.get("req_password") or "-",
                   "Urut" if order.get("tipe") == "urut" else "Acak",
-                  time.strftime("%d %b %Y, %H:%M", time.localtime(order.get("created_at") or 0)),
-                  order.get("expires_at") or "-",
+                  wib_str("%d %b %Y, %H:%M WIB", order.get("created_at") or 0),
+                  wib_from_iso(order.get("expires_at")),
                   order.get("accounts_created") or len(accounts),
                   order["quantity"]))
     if order.get("bonus_accounts"):
@@ -2771,7 +2803,7 @@ def handle_message(msg):
             send_message(chat_id, "Order %s tidak ditemukan." % parts[1].strip())
             return
         order["status"] = "cancelled"
-        order["api_error"] = "direset admin (%s)" % time.strftime("%H:%M")
+        order["api_error"] = "direset admin (%s)" % wib_str("%H:%M")
         save_orders(orders)
         send_message(chat_id, "Order %s direset jadi dibatalkan. Pembeli bisa order lagi." % order["order_id"])
         send_message(order["buyer_chat_id"], "Pesanan %s dibatalkan admin (order macet direset). Kamu bisa order lagi lewat /start." % order["order_id"])
