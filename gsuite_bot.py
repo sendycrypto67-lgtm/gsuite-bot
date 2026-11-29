@@ -1176,7 +1176,8 @@ def find_pending_order(orders, chat_id):
         save_orders(orders)
     for o in orders:
         if o.get("buyer_chat_id") == chat_id and o.get("status") in (
-                "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order"):
+                "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+                "awaiting_payment_choice"):
             return o
     return None
 
@@ -1453,6 +1454,7 @@ def show_profil(chat_id, username):
 STATUS_LABEL = {
     "done": "✅ SELESAI",
     "awaiting_proof": "⏳ MENUNGGU BAYAR",
+    "awaiting_payment_choice": "⏳ PILIH PEMBAYARAN",
     "awaiting_ipaymu": "⏳ MENUNGGU BAYAR (QRIS)",
     "awaiting_admin": "⏳ MENUNGGU KONFIRMASI",
     "placing_order": "⏳ DIPROSES",
@@ -1570,7 +1572,8 @@ def show_admin_panel(chat_id):
     hot = find_product(products, "hotmail")
     orders = load_orders()
     pending = [o for o in orders if o.get("status") in (
-        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order")]
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_admin", "placing_order",
+        "awaiting_payment_choice")]
     n_users = len(load_users())
     paused = load_paused()
     text = ("🔧 Panel Admin\n"
@@ -1831,6 +1834,180 @@ def show_hotmail_order(chat_id, qty=None, message_id=None):
 
 
 
+def show_payment_choice(chat_id, order, orders):
+    """Tampilkan pilihan cara bayar (keputusan Sendy 29 Nov 2026):
+    QRIS Otomatis (dinamis, cepat) atau QRIS Manual (statis, murah).
+    Kedua fitur tetap nyala dan ada."""
+    order_id = order["order_id"]
+    pay_total = order.get("pay_total") or order.get("sell_total") or 0
+    sell_total = order.get("sell_total") or 0
+    text = ("💳 Pilih Cara Bayar\n"
+            "\n"
+            "Pesanan: %s\n"
+            "Produk: %s - %s akun\n"
+            "\n"
+            "⚡ QRIS Otomatis — %s\n"
+            "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.\n"
+            "\n"
+            "💳 QRIS Manual — %s\n"
+            "Lebih murah (tanpa fee), kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % (
+                order_id, order.get("product_name"), order.get("quantity"),
+                rp(pay_total), rp(sell_total)))
+    kb = inline_keyboard([
+        [("⚡ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id)],
+        [("💳 QRIS Manual — %s" % rp(sell_total), "pay:manual:%s" % order_id)],
+        [("❌ Batalkan", "batalkan")],
+    ])
+    res = send_message(chat_id, text, reply_markup=kb)
+    if res.get("ok"):
+        order["qris_buttons_message_id"] = (res.get("result") or {}).get("message_id")
+        save_orders(orders)
+
+
+def show_dynamic_qris(chat_id, order, orders):
+    """QRIS Otomatis (dinamis): buat pembayaran iPaymu, kirim QR-nya,
+    bot cek otomatis lewat polling. Balik True kalau QR terkirim
+    (status jadi awaiting_ipaymu), False kalau gagal (status kembali
+    ke awaiting_payment_choice, pemanggil tawarkan manual)."""
+    order_id = order["order_id"]
+    product_name = order.get("product_name") or "GSuite"
+    quantity = order.get("quantity") or 0
+    pay_total = order.get("pay_total") or order.get("sell_total") or 0
+    # Hapus pesan pilihan cara bayar supaya tombolnya tidak bisa ditekan lagi.
+    choice_id = order.get("qris_buttons_message_id")
+    if choice_id:
+        delete_message(chat_id, choice_id)
+        order["qris_buttons_message_id"] = None
+    created = ipaymu_create_qris(order)
+    if not created.get("ok"):
+        log("ipaymu create %s gagal: %s" % (order_id, created.get("error")))
+        order["status"] = "awaiting_payment_choice"
+        order["ipaymu_trx_id"] = None
+        save_orders(orders)
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ QRIS dinamis gagal untuk order %s (%s). "
+                         "Pembeli ditawari QRIS Manual." % (
+                             order_id, created.get("error")))
+        return False
+    trx, qr_url, qr_str, pay_url, _exp = ipaymu_payment_fields(created.get("json"))
+    order["status"] = "awaiting_ipaymu"
+    order["ipaymu_trx_id"] = trx
+    order["ipaymu_expired_at"] = int(time.time()) + 3600
+    save_orders(orders)
+    text = ("💳 Pembayaran QRIS (otomatis)\n"
+            "\n"
+            "Pesanan: %s\n"
+            "Produk: %s - %s akun\n"
+            "Total Bayar: %s\n"
+            "\n"
+            "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
+            "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
+            "\n"
+            "Ketik /batal untuk membatalkan pesanan ini." % (
+                order_id, product_name, quantity, rp(pay_total)))
+    kb = inline_keyboard([
+        [("❌ Batalkan", "batalkan")],
+    ])
+    # Kirim QR lewat beberapa jalan, berurutan: gambar QR yang dibuat
+    # lokal dari QrString dulu (paling bisa diandalkan), kalau itu
+    # tidak ada coba unduh gambar dari iPaymu, kalau itu gagal coba
+    # link bayar. Pembeli HARUS scan gambar, bukan salin kode:
+    # QrString tidak pernah dikirim sebagai teks (keputusan Sendy
+    # 29 Nov 01:50).
+    qr_path = ipaymu_qr_image_local(qr_str, order_id)
+    if not qr_path and qr_url:
+        qr_path = ipaymu_download_qr(qr_url, order_id)
+    sent_qr = False
+    via_photo = False
+    if qr_path:
+        qris_res = send_photo(chat_id, qr_path, caption=text)
+        try:
+            os.remove(qr_path)
+        except OSError:
+            pass
+        if qris_res.get("ok"):
+            sent_qr = True
+            via_photo = True
+    if not sent_qr and pay_url:
+        qris_res = send_message(
+            chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
+            reply_markup=kb)
+        if qris_res.get("ok"):
+            sent_qr = True
+    if sent_qr:
+        order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+        if via_photo:
+            btn_res = send_message(chat_id, "Tekan Batalkan kalau tidak jadi bayar.",
+                                   reply_markup=kb)
+            order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+        else:
+            order["qris_buttons_message_id"] = order["qris_message_id"]
+        save_orders(orders)
+        return True
+    # QR tidak bisa dikirim sama sekali: kembali ke pilihan cara bayar.
+    order["status"] = "awaiting_payment_choice"
+    order["ipaymu_trx_id"] = None
+    save_orders(orders)
+    log("ipaymu QR %s tidak bisa dikirim" % order_id)
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "⚠️ QRIS dinamis order %s dibuat tapi gambarnya tidak bisa dikirim. "
+                     "Pembeli ditawari QRIS Manual." % order_id)
+    return False
+
+
+def show_static_qris(chat_id, order, orders):
+    """QRIS Manual (statis): kirim foto QRIS statis, pembeli kirim
+    screenshot bukti bayar, admin konfirmasi, baru akun dibuat."""
+    order_id = order["order_id"]
+    product_name = order.get("product_name") or "GSuite"
+    quantity = order.get("quantity") or 0
+    sell_total = order.get("sell_total") or 0
+    # Hapus pesan pilihan cara bayar supaya tombolnya tidak bisa ditekan lagi.
+    choice_id = order.get("qris_buttons_message_id")
+    if choice_id:
+        delete_message(chat_id, choice_id)
+        order["qris_buttons_message_id"] = None
+    order["status"] = "awaiting_proof"
+    save_orders(orders)
+    qris = QRIS_STATIC_TEXT or "[QRIS statis belum diisi di .env - hubungi admin]"
+    text = ("💳 Pembayaran QRIS\n"
+            "\n"
+            "Pesanan: %s\n"
+            "Produk: %s - %s akun\n"
+            "Total Bayar: %s\n"
+            "\n"
+            "Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.\n"
+            "Admin akan konfirmasi, baru bot buatkan akun otomatis.\n"
+            "QRIS dicek manual oleh admin.\n"
+            "\n"
+            "Ketik /batal untuk membatalkan pesanan ini." % (
+                order_id, product_name, quantity, rp(sell_total)))
+    if not QRIS_STATIC_TEXT:
+        text += "\n\nTeks QRIS:\n%s" % qris
+    kb = inline_keyboard([
+        [("✅ Saya Sudah Bayar", "sudah_bayar")],
+        [("❌ Batalkan", "batalkan")],
+    ])
+    # Kirim gambar QRIS sebagai foto kalau file qris.jpg/png ada di folder
+    # bot, supaya pembeli bisa scan. Kalau tidak ada, kirim teks saja.
+    # Simpan message_id foto QRIS + pesan tombolnya di order, supaya
+    # saat pembeli batal, foto QRIS bisa dihapus/dipudarkan (fade_qris),
+    # bukan dibiarkan tetap bisa di-scan.
+    qris_res = send_qris_photo(chat_id, text)
+    if qris_res.get("ok"):
+        order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+        btn_res = send_message(chat_id, "Tekan tombol di bawah kalau sudah transfer.",
+                               reply_markup=kb)
+        order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+    else:
+        txt_res = send_message(chat_id, text, reply_markup=kb)
+        order["qris_message_id"] = (txt_res.get("result") or {}).get("message_id")
+        order["qris_buttons_message_id"] = order["qris_message_id"]
+    save_orders(orders)
+
+
 def create_order_and_show_qris(chat_id, username):
     draft = get_state(chat_id).get("draft") or {}
     product_id = draft.get("product")
@@ -1842,9 +2019,13 @@ def create_order_and_show_qris(chat_id, username):
     orders = load_orders()
     existing = find_pending_order(orders, chat_id)
     if existing:
-        send_message(chat_id, "Kamu masih punya pesanan %s (%s) yang belum selesai.\n"
-                     "Kirim bukti bayar, atau /batal untuk membatalkan." % (
-                         existing["order_id"], existing["status"]))
+        label = STATUS_LABEL.get(existing["status"], existing["status"])
+        if existing["status"] == "awaiting_payment_choice":
+            hint = "Pilih dulu cara bayarnya, atau /batal untuk membatalkan."
+        else:
+            hint = "Kirim bukti bayar, atau /batal untuk membatalkan."
+        send_message(chat_id, "Kamu masih punya pesanan %s (%s) yang belum selesai.\n%s" % (
+            existing["order_id"], label, hint))
         return
     products = get_products(force=True)
     product = find_product(products, product_id) if products else None
@@ -1913,130 +2094,21 @@ def create_order_and_show_qris(chat_id, username):
         "req_password": prefs.get("password") or "",
         "tipe": draft.get("tipe") or prefs.get("tipe") or "urut",
         "nama": "Gsuite (Default)",
-        "status": "awaiting_proof", "created_at": int(time.time()),
+        "status": "awaiting_payment_choice", "created_at": int(time.time()),
         "proof_file_id": None, "trx_id": None, "accounts": [],
     }
     orders.append(order)
     save_orders(orders)
     clear_state(chat_id)
-    # QRIS DINAMIS dulu kalau iPaymu dikonfigurasi: buat pembayaran,
-    # kirim QR-nya, bot cek otomatis lewat polling. Kalau pembuatan
-    # gagal (API down / kredensial / IP belum whitelist), jatuh ke
-    # QRIS statis di bawah + kabari admin, pembeli tetap bisa bayar.
+    # Pembeli pilih cara bayar (keputusan Sendy 29 Nov 2026, kedua
+    # fitur tetap nyala): QRIS Otomatis (dinamis, cepat, total sudah
+    # termasuk fee iPaymu) atau QRIS Manual (statis, lebih murah,
+    # kirim bukti + tunggu konfirmasi admin). Kalau iPaymu tidak
+    # dikonfigurasi, langsung ke manual.
     if IPAYMU_ENABLED:
-        created = ipaymu_create_qris(order)
-        if created.get("ok"):
-            trx, qr_url, qr_str, pay_url, _exp = ipaymu_payment_fields(created.get("json"))
-            order["status"] = "awaiting_ipaymu"
-            order["ipaymu_trx_id"] = trx
-            order["ipaymu_expired_at"] = int(time.time()) + 3600
-            save_orders(orders)
-            text = ("💳 Pembayaran QRIS (otomatis)\n"
-                    "\n"
-                    "Pesanan: %s\n"
-                    "Produk: %s - %s akun\n"
-                    "Total Bayar: %s\n"
-                    "\n"
-                    "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
-                    "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
-                    "\n"
-                    "Ketik /batal untuk membatalkan pesanan ini." % (
-                        order_id, product.get("name"), quantity,
-                        rp(pay_total)))
-            kb = inline_keyboard([
-                [("❌ Batalkan", "batalkan")],
-            ])
-            # Kirim QR lewat beberapa jalan, berurutan: gambar QR yang
-            # dibuat lokal dari QrString dulu (paling bisa diandalkan),
-            # kalau itu tidak ada coba unduh gambar dari iPaymu, kalau
-            # itu gagal coba link bayar. Pembeli HARUS scan gambar,
-            # bukan salin kode: QrString tidak pernah dikirim sebagai
-            # teks (keputusan Sendy 29 Nov 01:50). Baru kalau semuanya
-            # gagal, jatuh ke QRIS statis + kabari admin (sebelumnya
-            # jalur ini diam, jadi penyebab gagalnya tidak ketahuan).
-            qr_path = ipaymu_qr_image_local(qr_str, order_id)
-            if not qr_path and qr_url:
-                qr_path = ipaymu_download_qr(qr_url, order_id)
-            sent_qr = False
-            via_photo = False
-            if qr_path:
-                qris_res = send_photo(chat_id, qr_path, caption=text)
-                try:
-                    os.remove(qr_path)
-                except OSError:
-                    pass
-                if qris_res.get("ok"):
-                    sent_qr = True
-                    via_photo = True
-            if not sent_qr and pay_url:
-                qris_res = send_message(
-                    chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
-                    reply_markup=kb)
-                if qris_res.get("ok"):
-                    sent_qr = True
-            if sent_qr:
-                order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
-                if via_photo:
-                    btn_res = send_message(chat_id, "Tekan Batalkan kalau tidak jadi bayar.",
-                                           reply_markup=kb)
-                    order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
-                else:
-                    order["qris_buttons_message_id"] = order["qris_message_id"]
-                save_orders(orders)
-                return
-            # QR tidak bisa dikirim sama sekali: kembalikan ke statis.
-            order["status"] = "awaiting_proof"
-            order["ipaymu_trx_id"] = None
-            save_orders(orders)
-            log("ipaymu QR %s tidak bisa dikirim, jatuh ke statis" % order_id)
-            if ADMIN_CHAT_ID:
-                send_message(ADMIN_CHAT_ID,
-                             "⚠️ QRIS dinamis order %s dibuat tapi gambarnya tidak bisa dikirim. "
-                             "Pembeli diarahkan ke QRIS statis." % order_id)
-        else:
-            log("ipaymu create %s gagal: %s, jatuh ke statis" % (
-                order_id, created.get("error")))
-            if ADMIN_CHAT_ID:
-                send_message(ADMIN_CHAT_ID,
-                             "⚠️ QRIS dinamis gagal untuk order %s (%s). "
-                             "Pembeli diarahkan ke QRIS statis." % (
-                                 order_id, created.get("error")))
-    qris = QRIS_STATIC_TEXT or "[QRIS statis belum diisi di .env - hubungi admin]"
-    text = ("💳 Pembayaran QRIS\n"
-            "\n"
-            "Pesanan: %s\n"
-            "Produk: %s - %s akun\n"
-            "Total Bayar: %s\n"
-            "\n"
-            "Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.\n"
-            "Admin akan konfirmasi, baru bot buatkan akun otomatis.\n"
-            "QRIS dicek manual oleh admin.\n"
-            "\n"
-            "Ketik /batal untuk membatalkan pesanan ini." % (
-                order_id, product.get("name"), quantity,
-                rp(sell_total)))
-    if not QRIS_STATIC_TEXT:
-        text += "\n\nTeks QRIS:\n%s" % qris
-    kb = inline_keyboard([
-        [("✅ Saya Sudah Bayar", "sudah_bayar")],
-        [("❌ Batalkan", "batalkan")],
-    ])
-    # Kirim gambar QRIS sebagai foto kalau file qris.jpg/png ada di folder
-    # bot, supaya pembeli bisa scan. Kalau tidak ada, kirim teks saja.
-    # Simpan message_id foto QRIS + pesan tombolnya di order, supaya
-    # saat pembeli batal, foto QRIS bisa dihapus/dipudarkan (fade_qris),
-    # bukan dibiarkan tetap bisa di-scan.
-    qris_res = send_qris_photo(chat_id, text)
-    if qris_res.get("ok"):
-        order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
-        btn_res = send_message(chat_id, "Tekan tombol di bawah kalau sudah transfer.",
-                               reply_markup=kb)
-        order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+        show_payment_choice(chat_id, order, orders)
     else:
-        txt_res = send_message(chat_id, text, reply_markup=kb)
-        order["qris_message_id"] = (txt_res.get("result") or {}).get("message_id")
-        order["qris_buttons_message_id"] = order["qris_message_id"]
-    save_orders(orders)
+        show_static_qris(chat_id, order, orders)
 
 
 # ---------------- Bukti bayar dan konfirmasi admin ----------------
@@ -2716,8 +2788,39 @@ def handle_callback(query):
     if data == "bayar":
         create_order_and_show_qris(chat_id, username)
         return
+    if data.startswith("pay:auto:"):
+        order_id = data.split(":", 2)[2]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        if show_dynamic_qris(chat_id, order, orders):
+            return
+        kb = inline_keyboard([
+            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id)],
+            [("❌ Batalkan", "batalkan")],
+        ])
+        send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan pakai QRIS Manual, atau batalkan.", reply_markup=kb)
+        return
+    if data.startswith("pay:manual:"):
+        order_id = data.split(":", 2)[2]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        show_static_qris(chat_id, order, orders)
+        return
     if data == "sudah_bayar":
         _o = find_pending_order(load_orders(), chat_id)
+        if _o and _o.get("status") == "awaiting_payment_choice":
+            send_message(chat_id, "Pilih dulu cara bayarnya di atas: QRIS Otomatis atau QRIS Manual.")
+            return
         if _o and _o.get("status") == "awaiting_ipaymu":
             send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % _o["order_id"])
             return
