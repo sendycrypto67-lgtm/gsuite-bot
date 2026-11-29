@@ -12,12 +12,17 @@ dibayar dan kedaluwarsa sendiri dalam 1 jam. Tidak ada uang bergerak.
 Cara pakai (di /root/gsuite-bot):
     python3 diag_qris.py
 """
+import secrets
 import sys
+import time
 
 import gsuite_bot as b
 
 ORDER = {
-    "order_id": "GSB-DIAG-TEST",
+    # ID baru tiap jalan, supaya identitas pembeli yang diturunkan dari
+    # order_id juga baru (identitas yang sama dipakai berulang ditolak
+    # iPaymu 406 "Suspicious buyer").
+    "order_id": "GSB-DIAG-%s" % secrets.token_hex(3).upper(),
     "pay_total": 2048,
     "sell_total": 2000,
     "product_name": "GSuite",
@@ -46,9 +51,9 @@ def main():
     print("   QrImage url:", url)
     print("   QrString len:", len(qs or ""))
 
-    local = b.ipaymu_qr_image_local(qs, "GSB-DIAG-TEST")
+    local = b.ipaymu_qr_image_local(qs, ORDER["order_id"])
     print("2. QR lokal (segno):", local)
-    dl = b.ipaymu_download_qr(url, "GSB-DIAG-TEST") if url else None
+    dl = b.ipaymu_download_qr(url, ORDER["order_id"]) if url else None
     print("3. QR download:", dl)
     if local or dl:
         print("KESIMPULAN: create dan gambar QR jalan. Kalau pembeli tetap")
