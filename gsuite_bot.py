@@ -2162,11 +2162,16 @@ def handle_proof(chat_id, message):
             [("Konfirmasi bayar, proses order", "confirm:%s" % order["order_id"])],
             [("Tolak / refund manual", "reject:%s" % order["order_id"])],
         ])
-        send_message(ADMIN_CHAT_ID, admin_text, reply_markup=kb)
+        res = send_message(ADMIN_CHAT_ID, admin_text, reply_markup=kb)
+        if res.get("ok"):
+            order["admin_notify_message_id"] = (res.get("result") or {}).get("message_id")
         if file_id:
-            tg_call("forwardMessage", {"chat_id": ADMIN_CHAT_ID,
-                                       "from_chat_id": chat_id,
-                                       "message_id": message.get("message_id")})
+            fwd = tg_call("forwardMessage", {"chat_id": ADMIN_CHAT_ID,
+                                             "from_chat_id": chat_id,
+                                             "message_id": message.get("message_id")})
+            if fwd.get("ok"):
+                order["admin_proof_message_id"] = (fwd.get("result") or {}).get("message_id")
+        save_orders(orders)
     else:
         log("ADMIN_CHAT_ID belum diisi, bukti %s tidak diteruskan" % order["order_id"])
     return True
@@ -2454,7 +2459,31 @@ def fulfill_paid_order(order_id, source):
     return True
 
 
-def admin_confirm(order_id, admin_chat_id):
+def fade_admin_notify(order, done_text, button_message_id=None):
+    """Pudarkan notifikasi bukti bayar di chat admin setelah dikonfirmasi
+    atau ditolak: hapus pesan notifikasi + forward bukti bayarnya.
+    Kalau hapus gagal (misal pesan sudah terlalu lama), edit teks
+    notifikasi jadi penanda selesai dan hapus tombolnya, supaya tidak
+    bisa ditekan lagi. Dipakai admin_confirm dan admin_reject."""
+    if not order or not ADMIN_CHAT_ID:
+        return
+    proof_id = order.get("admin_proof_message_id")
+    if proof_id:
+        delete_message(ADMIN_CHAT_ID, proof_id)
+    notify_id = order.get("admin_notify_message_id")
+    if notify_id:
+        res = delete_message(ADMIN_CHAT_ID, notify_id)
+        if not res.get("ok"):
+            edit_message(ADMIN_CHAT_ID, notify_id, done_text,
+                         reply_markup={"inline_keyboard": []})
+    if button_message_id and button_message_id != notify_id:
+        res = delete_message(ADMIN_CHAT_ID, button_message_id)
+        if not res.get("ok"):
+            edit_message(ADMIN_CHAT_ID, button_message_id, done_text,
+                         reply_markup={"inline_keyboard": []})
+
+
+def admin_confirm(order_id, admin_chat_id, button_message_id=None):
     """Konfirmasi manual admin (tombol di pesan bukti bayar). Guard status
     di sini, eksekusi di fulfill_paid_order."""
     orders = load_orders()
@@ -2466,10 +2495,14 @@ def admin_confirm(order_id, admin_chat_id):
         send_message(admin_chat_id, "Order %s sudah %s, tidak bisa dikonfirmasi lagi." % (
             order_id, order["status"]))
         return
+    # Pudarkan dulu notifikasi adminnya sebelum proses order (bisa
+    # sampai 300 detik), supaya tombol tidak bisa ditekan dua kali.
+    fade_admin_notify(order, "✅ Sudah dikonfirmasi, order %s sedang diproses." % order_id,
+                      button_message_id=button_message_id)
     fulfill_paid_order(order_id, "admin")
 
 
-def admin_reject(order_id, admin_chat_id):
+def admin_reject(order_id, admin_chat_id, button_message_id=None):
     orders = load_orders()
     order = find_order(orders, order_id)
     if not order:
@@ -2477,6 +2510,8 @@ def admin_reject(order_id, admin_chat_id):
         return
     order["status"] = "rejected"
     save_orders(orders)
+    fade_admin_notify(order, "❌ Order %s ditolak." % order_id,
+                      button_message_id=button_message_id)
     send_message(admin_chat_id, "Order %s ditolak. Refund pembeli secara manual kalau sudah transfer." % order_id)
     send_message(order["buyer_chat_id"], "Maaf, bukti bayar pesanan %s ditolak admin. Hubungi admin untuk refund / kirim bukti yang benar." % order_id)
 
@@ -2843,13 +2878,13 @@ def handle_callback(query):
         if chat_id != ADMIN_CHAT_ID:
             send_message(chat_id, "Hanya admin yang bisa konfirmasi.")
             return
-        admin_confirm(data.split(":", 1)[1], chat_id)
+        admin_confirm(data.split(":", 1)[1], chat_id, button_message_id=message_id)
         return
     if data.startswith("reject:"):
         if chat_id != ADMIN_CHAT_ID:
             send_message(chat_id, "Hanya admin yang bisa menolak.")
             return
-        admin_reject(data.split(":", 1)[1], chat_id)
+        admin_reject(data.split(":", 1)[1], chat_id, button_message_id=message_id)
         return
 
 
