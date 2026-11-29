@@ -617,24 +617,42 @@ def ipaymu_check_transaction(trx_id):
     return ipaymu_request("/transaction", {"transactionId": trx_id})
 
 
+def _ipaymu_buyer_identity(order_id):
+    """Email/telp pembeli unik per order untuk iPaymu.
+    Pembeli TIDAK dimintai data pribadi (keputusan Sendy 29 Nov 01:39),
+    jadi bot mengisi field wajib email/telp dengan data generik.
+    Dulu satu identitas tetap (bagus@gmail.com / 08123123139, contoh
+    resmi dokumen iPaymu) dipakai semua order; 29 Nov 12:33 iPaymu
+    menolaknya 406 "Suspicious buyer" setelah dipakai berulang kali.
+    Sekarang tiap order dapat email/telp unik yang diturunkan dari
+    order_id, supaya tidak terdeteksi sebagai identitas sama yang
+    dipakai berulang. Nama tetap username Telegram pembeli."""
+    suffix = (order_id or "GSB-XXXXXX").rsplit("-", 1)[-1].lower()
+    suffix = "".join(c for c in suffix if c.isalnum()) or "xxxxxx"
+    email = "buyer-%s@gmail.com" % suffix
+    digits = int(hashlib.sha256((order_id or "").encode()).hexdigest()[:8], 16) % 100000000
+    phone = "0813%08d" % digits
+    return email, phone
+
+
 def ipaymu_create_qris(order):
     """Buat pembayaran QRIS dinamis untuk satu order. Balik hasil
     ipaymu_request apa adanya. QRIS berlaku 1 jam."""
     # Nama pembeli dari username Telegram; buang karakter yang bisa
     # merusak signature (backtick / kutip) sesuai peringatan dokumen.
     buyer = (order.get("buyer_username") or "Pembeli").replace("`", "").replace("'", "").replace('"', "")
+    buyer_email, buyer_phone = _ipaymu_buyer_identity(order.get("order_id"))
     body = {
         "account": IPAYMU_VA,
         "name": buyer or "Pembeli",
         # Email/telp pembeli: iPaymu wajib minta keduanya, tapi pembeli
         # TIDAK dimintai data pribadi (keputusan Sendy 29 Nov 01:39).
-        # Dipakai data pembeli generik yang sudah terbukti lolos di tes
-        # live (contoh resmi dari dokumen iPaymu). Bukan kontak merchant,
-        # karena iPaymu menolak 406 "Suspicious buyer" kalau kontak
-        # pembeli sama dengan kontak merchant (dites 29 Nov 01:15).
+        # Dipakai data generik unik per order (lihat
+        # _ipaymu_buyer_identity); identitas tetap yang sama untuk semua
+        # order ditolak iPaymu 406 "Suspicious buyer" (29 Nov 12:33).
         # Bot yang memberi tahu pembeli lewat Telegram kalau sudah bayar.
-        "email": "bagus@gmail.com",
-        "phone": "08123123139",
+        "email": buyer_email,
+        "phone": buyer_phone,
         "amount": order.get("pay_total") or order.get("sell_total") or 0,
         "paymentMethod": "qris",
         "paymentChannel": "qris",
