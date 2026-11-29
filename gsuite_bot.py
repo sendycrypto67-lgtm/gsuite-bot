@@ -1377,7 +1377,6 @@ SK_PAGES = [
      "• Format: email:password:refresh_token:client_id\n"
      "• Minimal order 200 akun, makin banyak makin murah\n"
      "• Akun dikirim otomatis dalam file .txt\n"
-     "• ✅ Garansi hanya jika akun tidak bisa login\n"
      "• ❌ Refresh token / API / client_id rusak tidak bergaransi"),
     ("Tips & Disclaimer",
      "💡 Tips:\n"
