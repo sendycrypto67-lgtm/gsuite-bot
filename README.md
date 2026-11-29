@@ -7,7 +7,7 @@ Ngopibang (@Ngopibang_bot) yang sudah distop 27 Nov.
 ## File di folder ini
 - `gsuite_bot.py` - bot (rebuild, 2.271 baris)
 - `gsuite_bot.py.bak-20261128-pre-rebuild` - backup kode sebelum rebuild, JANGAN dihapus
-- `banner.jpg` - foto /start ("BELI GSUITE PREMIUM", powered by @Sennn_67)
+- `banner.jpg` - foto /start ("BELI GSUITE PREMIUM")
 - `qris.jpg` - gambar QRIS statis
 - `.env.example` - template kosong
 - `orders.json`, `users.json`, `stock_snapshot.json`, `prefs.json`,
