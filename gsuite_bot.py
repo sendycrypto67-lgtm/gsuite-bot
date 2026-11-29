@@ -43,11 +43,11 @@ TAMPILAN (meniru @mmproject_gsuite_bot, "MM PROJECT - GSUITE"):
   - History: 10 transaksi terakhir (ID, tanggal, total, status).
   - Refresh Stock: edit caption /start dengan stok live terbaru.
 
-HARGA JUAL DIPUTUSKAN SENDY 28 NOV 2026 (final, jangan diubah tanpa dia):
-  - Untung Rp50/akun Regular semua durasi:
-    Regular 1 Hari Rp200, 3 Hari Rp400, 7 Hari Rp600 per akun
-    (modal 150 / 350 / 550).
-  - Untung Rp200/akun Hotmail: jual Rp1.000/akun (modal 800, min 200).
+HARGA JUAL DIPUTUSKAN SENDY 29 NOV 2026 (markup ~33% dari modal):
+  - Regular 1 Hari Rp200/akun (modal 150, untung 50, 33,3%).
+  - Regular 3 Hari Rp450/akun (modal 350, untung 100, 28,6%).
+  - Regular 7 Hari Rp750/akun (modal 550, untung 200, 36,4%).
+  - Hotmail Rp1.050/akun (modal 800, untung 250, 31,2%, min 200).
   - YouTube B 35 Hari: jual Rp2.100/akun (modal 2.000) tapi sedang
     maintenance di supplier, jadi TIDAK dijual sampai tersedia lagi.
   Harga MODAL supplier TIDAK PERNAH tampil ke pembeli, hanya admin yang
@@ -113,15 +113,15 @@ LOG_FILE = os.path.join(BASE_DIR, "gsuite_bot.log")
 MM_BASE = "https://apimmprojectgsuite.my.id/api/v1"
 PRODUCTS_URL = MM_BASE + "/products"
 
-# ---------- HARGA JUAL (DIPUTUSKAN SENDY 28 NOV 2026, FINAL) ----------
+# ---------- HARGA JUAL (DIPUTUSKAN SENDY 29 NOV 2026, markup ~33% modal) ----------
 # Harga per akun (Rp). Harga modal live dibaca dari GET /products tapi
 # TIDAK PERNAH ditampilkan ke pembeli.
 SELL_PRICE_PER_ACCOUNT = {
-    "regular_1d": 200,      # jual 200/akun (modal 150, untung 50)
-    "regular_3d": 400,      # jual 400/akun (modal 350, untung 50)
-    "regular_7d": 600,      # jual 600/akun (modal 550, untung 50)
+    "regular_1d": 200,      # jual 200/akun (modal 150, untung 50, 33,3%)
+    "regular_3d": 450,      # jual 450/akun (modal 350, untung 100, 28,6%)
+    "regular_7d": 750,      # jual 750/akun (modal 550, untung 200, 36,4%)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
-    "hotmail": 1000,        # jual 1000/akun (modal 800, untung 200)
+    "hotmail": 1050,        # jual 1050/akun (modal 800, untung 250, 31,2%)
 }
 # Jumlah akun yang ditawarkan saat Order (ikut portal reseller MM):
 # GSuite: 10/20/50/100/200/500 (default 10, min 10). Hotmail: 200/500 (min 200).
