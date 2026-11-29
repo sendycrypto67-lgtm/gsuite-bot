@@ -492,7 +492,7 @@ def format_catalog(products):
     lines = ["📦 Katalog & Harga",
              "",
              "BELI GSUITE PREMIUM - @Bahangarapan_bot",
-             "Powered by @Sennn_67 SENDY STORE",
+             "SENDY STORE",
              ""]
     for p in products:
         pid = p.get("id")
@@ -1036,7 +1036,6 @@ def format_stock_ready_broadcast(products):
               "",
               "✅ Akun jadi otomatis dalam hitungan menit",
               "✅ Bayar QRIS",
-              "✅ Order gagal? Hubungi admin, refund manual",
               "",
               "👉 Ketik /start dan order sekarang 🚀"]
     return "\n".join(lines)
@@ -1379,8 +1378,7 @@ SK_PAGES = [
      "• Minimal order 200 akun, makin banyak makin murah\n"
      "• Akun dikirim otomatis dalam file .txt\n"
      "• ✅ Garansi hanya jika akun tidak bisa login\n"
-     "• ❌ Refresh token / API / client_id rusak tidak bergaransi\n"
-     "• Klaim garansi ke admin @Sennn_67, sertakan invoice"),
+     "• ❌ Refresh token / API / client_id rusak tidak bergaransi"),
     ("Tips & Disclaimer",
      "💡 Tips:\n"
      "• Segera login setelah akun dibuat\n"
@@ -1429,7 +1427,7 @@ def show_info(chat_id, username):
             "\n"
             "Layanan bersifat sementara (harian), praktis, dan langsung siap pakai.\n"
             "\n"
-            "Powered by @Sennn_67")
+            "SENDY STORE")
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("← Kembali", "menu")],
     ]))
@@ -2102,7 +2100,7 @@ def show_static_qris(chat_id, order, orders):
         order["qris_buttons_message_id"] = None
     order["status"] = "awaiting_proof"
     save_orders(orders)
-    qris = QRIS_STATIC_TEXT or "[QRIS statis belum diisi di .env - hubungi admin]"
+    qris = QRIS_STATIC_TEXT or ""
     text = ("💳 Pembayaran QRIS\n"
             "\n"
             "Pesanan: %s\n"
@@ -2190,7 +2188,7 @@ def create_order_and_show_qris(chat_id, username):
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
         if balance < modal_total:
             send_message(chat_id, "Maaf, %s sedang tidak tersedia saat ini.\n"
-                         "Coba lagi nanti atau hubungi admin @Sennn_67." % product.get("name"),
+                         "Coba lagi nanti." % product.get("name"),
                          reply_markup=main_menu_keyboard())
             if ADMIN_CHAT_ID:
                 send_message(ADMIN_CHAT_ID, "⛔ Pembeli (chat %s) mau order %s - %s akun, tapi saldo reseller kurang: %s, butuh %s.\n"
@@ -2389,7 +2387,7 @@ def deliver_accounts(order):
         for i in range(0, len(lines), chunk_size):
             send_message(chat_id, "\n".join(lines[i:i + chunk_size]))
     if not accounts:
-        send_message(chat_id, "Daftar akun kosong dari supplier. Hubungi admin dengan trx %s." % trx)
+        send_message(chat_id, "Daftar akun kosong dari supplier. Pesanan %s dibatalkan." % order.get("order_id"))
     send_message(chat_id,
                  "Akun di atas aktif %s. Simpan baik-baik, jangan disebar." % (dur if dur else "-"),
                  reply_markup=inline_keyboard([
@@ -2491,7 +2489,7 @@ def fulfill_paid_order(order_id, source):
         save_orders(orders)
         send_message(ADMIN_CHAT_ID, "Stok %s habis saat konfirmasi. Order %s dibatalkan, saldo TIDAK terpotong. Refund pembeli secara manual." % (
             order["product_name"], order_id))
-        send_message(order["buyer_chat_id"], "Maaf, stok %s baru saja habis. Pesanan %s dibatalkan, admin akan refund manual." % (
+        send_message(order["buyer_chat_id"], "Maaf, stok %s baru saja habis. Pesanan %s dibatalkan." % (
             order["product_name"], order_id))
         return
     order["status"] = "placing_order"
@@ -2521,7 +2519,7 @@ def fulfill_paid_order(order_id, source):
         if code == "insufficient_balance":
             admin_note = "Saldo reseller kurang (402). Topup dulu di portal (min Rp10.000, biaya 6% + Rp1.000), lalu buat order baru setelah topup. 402 saldo TIDAK terpotong."
             if source == "ipaymu":
-                buyer_note = "Saldo supplier habis, pesanan %s gagal. Admin akan refund pembayaranmu secara manual." % order_id
+                buyer_note = "Saldo supplier habis, pesanan %s gagal." % order_id
             else:
                 buyer_note = "Saldo supplier sedang habis, pesanan %s ditahan. Admin akan topup dulu, kamu akan dikabari." % order_id
         elif code == "invalid_api_key":
@@ -2529,13 +2527,13 @@ def fulfill_paid_order(order_id, source):
             buyer_note = "Pesanan %s gagal karena kunci supplier bermasalah. Admin sedang perbaiki." % order_id
         elif code == "out_of_stock":
             admin_note = "Stok habis (409). Saldo tidak terpotong. Refund pembeli manual."
-            buyer_note = "Maaf, stok %s habis. Pesanan %s dibatalkan, admin akan refund." % (order["product_name"], order_id)
+            buyer_note = "Maaf, stok %s habis. Pesanan %s dibatalkan." % (order["product_name"], order_id)
         elif "maintenance" in str(msg).lower() or "maintenance" in str(code).lower():
             admin_note = "Supplier sedang maintenance, order %s ditolak. Saldo biasanya tidak terpotong. Refund pembeli manual." % order_id
-            buyer_note = "Maaf, supplier sedang maintenance. Pesanan %s dibatalkan, admin akan refund." % order_id
+            buyer_note = "Maaf, supplier sedang maintenance. Pesanan %s dibatalkan." % order_id
         else:
             admin_note = "Order gagal: %s %s. Saldo biasanya kembali otomatis kalau 502. Cek GET /orders kalau ragu." % (code, msg)
-            buyer_note = "Pesanan %s gagal diproses supplier (%s). Hubungi admin." % (order_id, code)
+            buyer_note = "Pesanan %s gagal diproses supplier (%s)." % (order_id, code)
         send_message(ADMIN_CHAT_ID, admin_note)
         send_message(order["buyer_chat_id"], buyer_note)
         return
@@ -2652,7 +2650,7 @@ def admin_reject(order_id, admin_chat_id, button_message_id=None):
     fade_admin_notify(order, "❌ Order %s ditolak." % order_id,
                       button_message_id=button_message_id)
     send_message(admin_chat_id, "Order %s ditolak. Refund pembeli secara manual kalau sudah transfer." % order_id)
-    send_message(order["buyer_chat_id"], "Maaf, bukti bayar pesanan %s ditolak admin. Hubungi admin untuk refund / kirim bukti yang benar." % order_id)
+    send_message(order["buyer_chat_id"], "Maaf, bukti bayar pesanan %s ditolak." % order_id)
 
 
 # ---------------- Handler update Telegram ----------------
