@@ -13,8 +13,9 @@ MM_EXPLORATION_20261129.md):
     (Username, ID, Total Transaksi, Tier) + seksi Stok (angka polos) +
     Harga + Statistik (order, user, akun dibuat + hotmail terjual,
     Uptime).
-  - Menu utama (inline, urutan persis supplier): Saldo: Rp0, Order /
-    History, Info / S&K, Settings, Refresh Stok.
+  - Menu utama (inline, urutan persis supplier): Order / History,
+    Info / S&K, Settings, Refresh Stok. Tombol Saldo DIHAPUS 29 Nov
+    2026 atas kata Sendy (bot ini tidak pakai saldo internal).
     No renewal feature: the MM reseller portal has no renewal at all
     (decided by Sendy 28 Nov 2026), so that button is not built.
   - Hamburger (menu garis tiga): /start, /info, /admin.
@@ -397,12 +398,18 @@ def send_qris_photo(chat_id, caption):
 
 def inline_keyboard(rows):
     # rows: list of list of (text, callback_data) atau (text, url, "url").
+    # Elemen ke-3 opsional: "primary" (biru), "success" (hijau),
+    # "danger" (merah) — warna tombol Bot API 9.4+, ala supplier MM.
+    # Tanpa style, tombol tampil transparan (default aplikasi).
     kb = []
     for row in rows:
         line = []
         for item in row:
             if len(item) == 3 and item[2] == "url":
                 line.append({"text": item[0], "url": item[1]})
+            elif len(item) == 3 and item[2] in ("primary", "success", "danger"):
+                line.append({"text": item[0], "callback_data": item[1],
+                             "style": item[2]})
             else:
                 line.append({"text": item[0], "callback_data": item[1]})
         kb.append(line)
@@ -413,14 +420,15 @@ def main_menu_keyboard():
     # Button layout exactly like the supplier bot @mmproject_gsuite_bot
     # (UI baru 29 Nov 2026). No renewal button: the MM reseller portal
     # has no renewal feature. No Gabung Reseller: this bot IS a reseller
-    # of MM, it does not recruit resellers. Warna tombol tidak bisa
-    # diatur lewat Bot API, jadi tampil standar.
+    # of MM, it does not recruit resellers. No Saldo button: bot ini
+    # tidak pakai saldo internal (Sendy, 29 Nov 2026). Warna tombol
+    # (Bot API 9.4+): aksi utama hijau (success), sisanya biru
+    # (primary), persis pola supplier.
     rows = [
-        [("✦ Saldo: Rp0", "saldo")],
-        [("◈ Order", "order"), ("◈ History", "riwayat")],
-        [("◈ Info", "info"), ("◈ S&K", "sk")],
-        [("◈ Settings", "settings")],
-        [("↻ Refresh Stok", "stock")],
+        [("◈ Order", "order", "success"), ("◈ History", "riwayat", "primary")],
+        [("◈ Info", "info", "primary"), ("◈ S&K", "sk", "primary")],
+        [("◈ Settings", "settings", "primary")],
+        [("↻ Refresh Stok", "stock", "primary")],
     ]
     return inline_keyboard(rows)
 
@@ -1705,8 +1713,8 @@ def show_saldo(chat_id):
                  "Pilih paket di Beli Gsuite, transfer sesuai total bayar,\n"
                  "kirim bukti bayar, admin konfirmasi, akun langsung dikirim.",
                  reply_markup=inline_keyboard([
-                     [("◈ Order", "order")],
-                     [("« Kembali", "menu")],
+                     [("◈ Order", "order", "success")],
+                     [("« Kembali", "menu", "primary")],
                  ]))
 
 
@@ -1777,10 +1785,10 @@ def show_sk(chat_id, page=1, message_id=None):
     page = max(1, min(len(SK_PAGES), page))
     title, body = SK_PAGES[page - 1]
     text = "◈ SYARAT & KETENTUAN\n%s\n\n%s" % (title, body)
-    rows = [[("«", "skpage:%s" % (page - 1)),
-             ("%s/%s" % (page, len(SK_PAGES)), "noop"),
-             ("»", "skpage:%s" % (page + 1))],
-            [("« Kembali", "menu")]]
+    rows = [[("«", "skpage:%s" % (page - 1), "primary"),
+             ("%s/%s" % (page, len(SK_PAGES)), "noop", "primary"),
+             ("»", "skpage:%s" % (page + 1), "primary")],
+            [("« Kembali", "menu", "primary")]]
     kb = inline_keyboard(rows)
     if message_id:
         edit_message(chat_id, message_id, text, kb)
@@ -1804,8 +1812,8 @@ def show_info(chat_id, username):
             "\n"
             "BELI GSUITE PREMIUM")
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("◈ Profil", "profil")],
-        [("« Kembali", "menu")],
+        [("◈ Profil", "profil", "primary")],
+        [("« Kembali", "menu", "primary")],
     ]))
 
 
@@ -1823,7 +1831,7 @@ def show_profil(chat_id, username):
                 rp(total), akun,
                 wib_str("%d %b %Y, %H:%M")))
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("« Kembali", "info")],
+        [("« Kembali", "info", "primary")],
     ]))
 
 
@@ -1881,7 +1889,7 @@ def show_riwayat(chat_id):
                 HISTORY_STATUS.get(o.get("status"), o.get("status"))))
         text = "\n".join(lines)
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("« Kembali", "menu")],
+        [("« Kembali", "menu", "primary")],
     ]))
 
 
@@ -1942,7 +1950,7 @@ def show_stock(chat_id):
                 fmt_n(reg_total), fmt_n(ytb_stock), fmt_n(total),
                 wib_str("%d/%m/%Y %H:%M")))
     send_message(chat_id, text, reply_markup=inline_keyboard([
-        [("« Kembali", "menu")],
+        [("« Kembali", "menu", "primary")],
     ]))
 
 
@@ -2144,9 +2152,9 @@ def show_settings(chat_id, message_id=None):
     rows = [
         [("✓ ◈ Regular" if ws == "regular_1d" else "◈ Regular", "ws:regular_1d"),
          ("✓ ◈ YT B" if ws == "youtube_b_35d" else "◈ YT B", "ws:youtube_b_35d")],
-        [("◈ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain")],
-        [("◈ Password: %s" % pw, "set_pass")],
-        [("« Kembali", "menu")],
+        [("◈ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain", "primary")],
+        [("◈ Password: %s" % pw, "set_pass", "primary")],
+        [("« Kembali", "menu", "primary")],
     ]
     kb = inline_keyboard(rows)
     if message_id:
@@ -2173,7 +2181,7 @@ def show_set_domain(chat_id):
         rows.append([(label, "dom:" + d)])
     if not domains:
         text += "\n\nDaftar domain tidak bisa dimuat, hanya Otomatis yang bisa dipakai."
-    rows.append([("« Kembali", "settings")])
+    rows.append([("« Kembali", "settings", "primary")])
     send_message(chat_id, text, reply_markup=inline_keyboard(rows))
 
 
@@ -2188,8 +2196,8 @@ def show_set_pass(chat_id):
             "Atau tekan Acak supaya password dibuat acak oleh supplier." % (
                 "Sudah diset" if prefs.get("password") else "Acak"))
     rows = [
-        [("🎲 Acak", "pass:acak")],
-        [("« Kembali", "settings")],
+        [("🎲 Acak", "pass:acak", "primary")],
+        [("« Kembali", "settings", "primary")],
     ]
     send_message(chat_id, text, reply_markup=inline_keyboard(rows))
     set_state(chat_id, input_state="password")
@@ -2207,9 +2215,9 @@ def show_order_menu(chat_id):
     send_message(chat_id,
                  "◈ Order",
                  reply_markup=inline_keyboard([
-                     [("◈ GSuite", "order_gsuite")],
-                     [("◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail")],
-                     [("« Kembali", "menu")],
+                     [("◈ GSuite", "order_gsuite", "primary")],
+                     [("◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail", "success")],
+                     [("« Kembali", "menu", "primary")],
                  ]))
 
 
@@ -2280,14 +2288,14 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message_id=None):
         label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
         qrow.append((label, "oq:%s" % q))
     rows = [qrow[:3], qrow[3:],
-            [("◈ Jumlah Lain (min 10)", "oqty_custom")],
+            [("◈ Jumlah Lain (min 10)", "oqty_custom", "primary")],
             [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1"),
              ("✓ 3 Hari" if dur == "3" else "3 Hari", "odur:3"),
              ("✓ 7 Hari" if dur == "7" else "7 Hari", "odur:7")],
             [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut"),
              ("✓ Random" if tipe == "acak" else "Random", "otipe:acak")],
-            [("✦ Bayar", "bayar")],
-            [("« Kembali", "order")]]
+            [("✦ Bayar", "bayar", "success")],
+            [("« Kembali", "order", "primary")]]
     # Baris 35 Hari hanya untuk workspace YouTube B; supplier tidak
     # menampilkannya di ringkasan Regular.
     if dur == "35" or (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
@@ -2338,9 +2346,9 @@ def show_hotmail_intro(chat_id, message_id=None):
             "◈ Garansi: hanya jika akun tidak bisa login. Refresh token / API / client_id rusak tidak bergaransi.\n"
             "Pilih jumlah akun:" % (fmt_n(stock), rp(sell_each)))
     kb = inline_keyboard([
-        [("200", "ohq:200")],
-        [("◈ Jumlah Lain", "ohqty_custom")],
-        [("« Kembali", "order")],
+        [("200", "ohq:200", "success")],
+        [("◈ Jumlah Lain", "ohqty_custom", "primary")],
+        [("« Kembali", "order", "primary")],
     ])
     if message_id:
         edit_message(chat_id, message_id, text, kb)
@@ -2360,9 +2368,9 @@ def show_hotmail_order(chat_id, qty=None, message_id=None):
         label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
         qrow.append((label, "ohq:%s" % q))
     rows = [qrow,
-            [("◈ Jumlah Lain (min 200)", "ohqty_custom")],
-            [("✦ Bayar", "bayar")],
-            [("« Kembali", "order")]]
+            [("◈ Jumlah Lain (min 200)", "ohqty_custom", "primary")],
+            [("✦ Bayar", "bayar", "success")],
+            [("« Kembali", "order", "primary")]]
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": "hotmail", "quantity": qty, "tipe": "urut"})
     if message_id:
@@ -2401,12 +2409,12 @@ def show_payment_choice(chat_id, order, orders):
                 order_id, order.get("product_name"), order.get("quantity"),
                 rp(pay_total), rp(manual_total), crypto_line))
     rows = [
-        [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id)],
-        [("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id)],
+        [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")],
+        [("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")],
     ]
     if PAY2328_ENABLED:
-        rows.append([("🪙 Crypto USDT/USDC", "pay:crypto:%s" % order_id)])
-    rows.append([("❌ Batalkan", "batalkan")])
+        rows.append([("🪙 Crypto USDT/USDC", "pay:crypto:%s" % order_id, "primary")])
+    rows.append([("❌ Batalkan", "batalkan", "danger")])
     kb = inline_keyboard(rows)
     res = send_message(chat_id, text, reply_markup=kb)
     if res.get("ok"):
@@ -2537,8 +2545,8 @@ def show_static_qris(chat_id, order, orders):
     if not QRIS_STATIC_TEXT:
         text += "\n\nTeks QRIS:\n%s" % qris
     kb = inline_keyboard([
-        [("✅ Saya Sudah Bayar", "sudah_bayar")],
-        [("❌ Batalkan", "batalkan")],
+        [("✅ Saya Sudah Bayar", "sudah_bayar", "success")],
+        [("❌ Batalkan", "batalkan", "danger")],
     ])
     # Kirim gambar QRIS sebagai foto kalau file qris.jpg/png ada di folder
     # bot, supaya pembeli bisa scan. Kalau tidak ada, kirim teks saja.
@@ -2609,9 +2617,9 @@ def show_crypto_choices(chat_id, order, orders):
                      "Total pesanan sekitar $%.2f, di bawah minimal deposit "
                      "jaringan crypto. Naikkan jumlah akun atau pakai QRIS." % amount_usd,
                      reply_markup=inline_keyboard([
-                         [("⚡ QRIS Otomatis", "pay:auto:%s" % order_id)],
-                         [("💳 QRIS Manual", "pay:manual:%s" % order_id)],
-                         [("❌ Batalkan", "batalkan")],
+                         [("⚡ QRIS Otomatis", "pay:auto:%s" % order_id, "success")],
+                         [("💳 QRIS Manual", "pay:manual:%s" % order_id, "primary")],
+                         [("❌ Batalkan", "batalkan", "danger")],
                      ]))
         return False
     text = ("🪙 Pilih Jaringan Crypto\n\n"
@@ -2684,8 +2692,8 @@ def show_crypto_payment(chat_id, order, orders, choice_key):
                 order_id, product_name, quantity, label, network,
                 amount_txt, address, amount_txt, network, exp_wib))
     kb = inline_keyboard([
-        [("🔍 Cek Status", "2328check:%s" % order_id)],
-        [("❌ Batalkan", "batalkan")],
+        [("🔍 Cek Status", "2328check:%s" % order_id, "primary")],
+        [("❌ Batalkan", "batalkan", "danger")],
     ])
     # Kirim QR alamat (segno lokal) dulu; kalau gagal, kirim teks saja.
     # Pola sama dengan QRIS dinamis: tombol hidup di pesan terpisah.
@@ -2981,8 +2989,8 @@ def deliver_accounts(order):
     send_message(chat_id,
                  "Akun di atas aktif %s. Simpan baik-baik, jangan disebar." % (dur if dur else "-"),
                  reply_markup=inline_keyboard([
-                     [("👁 Lihat Email Saja", "emails:%s" % order["order_id"])],
-                     [("📄 Syarat & Ketentuan", "sk")],
+                     [("👁 Lihat Email Saja", "emails:%s" % order["order_id"], "primary")],
+                     [("📄 Syarat & Ketentuan", "sk", "primary")],
                  ]))
 
 
@@ -3593,8 +3601,8 @@ def handle_callback(query):
         if show_dynamic_qris(chat_id, order, orders):
             return
         kb = inline_keyboard([
-            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id)],
-            [("❌ Batalkan", "batalkan")],
+            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id, "success")],
+            [("❌ Batalkan", "batalkan", "danger")],
         ])
         send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan pakai QRIS Manual, atau batalkan.", reply_markup=kb)
         return
@@ -3638,10 +3646,10 @@ def handle_callback(query):
         if show_crypto_payment(chat_id, order, orders, choice_key):
             return
         kb = inline_keyboard([
-            [("🪙 Pilih jaringan lain", "pay:crypto:%s" % order_id)],
-            [("⚡ Pakai QRIS Otomatis", "pay:auto:%s" % order_id)],
-            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id)],
-            [("❌ Batalkan", "batalkan")],
+            [("🪙 Pilih jaringan lain", "pay:crypto:%s" % order_id, "primary")],
+            [("⚡ Pakai QRIS Otomatis", "pay:auto:%s" % order_id, "success")],
+            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id, "primary")],
+            [("❌ Batalkan", "batalkan", "danger")],
         ])
         send_message(chat_id, "⚠️ Crypto untuk jaringan itu sedang tidak bisa dipakai. Silakan pilih jaringan lain atau QRIS.", reply_markup=kb)
         return
