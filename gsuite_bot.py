@@ -2734,7 +2734,11 @@ MANUAL_QRIS_PAUSE_END_HOUR = 15    # WIB
 
 
 def is_manual_qris_paused(epoch=None):
-    """True kalau QRIS Manual sedang dijeda (jam WIB 07:00-15:00)."""
+    """True kalau QRIS Manual sedang dijeda (jam WIB 07:00-15:00).
+    Jeda harian HANYA berlaku kalau QRIS dinamis nyala; kalau dinamis
+    mati, Manual buka seharian sebagai satu-satunya cara bayar."""
+    if not IPAYMU_ENABLED:
+        return False
     t = time.gmtime((time.time() if epoch is None else epoch) + WIB_OFFSET)
     return MANUAL_QRIS_PAUSE_START_HOUR <= t.tm_hour < MANUAL_QRIS_PAUSE_END_HOUR
 
@@ -2742,7 +2746,8 @@ def is_manual_qris_paused(epoch=None):
 def show_payment_choice(chat_id, order, orders):
     """Tampilkan pilihan cara bayar (keputusan Sendy 29 Nov 2026):
     QRIS Otomatis (dinamis, cepat) atau QRIS Manual (statis, murah).
-    Kedua fitur tetap nyala dan ada."""
+    Sendy 1 Des 2026: QRIS Otomatis TETAP tampil walau dinamis mati,
+    tapi tidak bisa dipakai, keterangan (dijeda)."""
     order_id = order["order_id"]
     pay_total = order.get("pay_total") or order.get("sell_total") or 0
     # Manual = target (harga + 7% modal); order lama tanpa field ini
@@ -2760,18 +2765,23 @@ def show_payment_choice(chat_id, order, orders):
                         "\n"
                         "◈ QRIS Manual — %s\n"
                         "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % rp(manual_total))
+    if IPAYMU_ENABLED:
+        auto_block = ("✦ QRIS Otomatis — %s\n"
+                      "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti." % rp(pay_total))
+        auto_row = [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")]
+    else:
+        auto_block = ("✦ QRIS Otomatis — %s (dijeda)\n"
+                      "Saat ini dijeda, belum bisa dipakai." % rp(pay_total))
+        auto_row = [("✦ QRIS Otomatis — %s (dijeda)" % rp(pay_total), "pay:auto_paused:%s" % order_id, "primary")]
     text = ("✦ Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
             "\n"
-            "✦ QRIS Otomatis — %s\n"
-            "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.%s%s" % (
+            "%s%s%s" % (
                 order_id, order.get("product_name"), order.get("quantity"),
-                rp(pay_total), manual_block, crypto_line))
-    rows = [
-        [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")],
-    ]
+                auto_block, manual_block, crypto_line))
+    rows = [auto_row]
     if not is_manual_qris_paused():
         rows.append([("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")])
     if PAY2328_ENABLED:
@@ -3238,12 +3248,10 @@ def create_order_and_show_qris(chat_id, username):
     # Pembeli pilih cara bayar (keputusan Sendy 29 Nov 2026, kedua
     # fitur tetap nyala): QRIS Otomatis (dinamis, cepat, total sudah
     # termasuk fee iPaymu) atau QRIS Manual (statis, lebih murah,
-    # kirim bukti + tunggu konfirmasi admin). Kalau iPaymu tidak
-    # dikonfigurasi, langsung ke manual.
-    if IPAYMU_ENABLED:
-        show_payment_choice(chat_id, order, orders)
-    else:
-        show_static_qris(chat_id, order, orders)
+    # kirim bukti + tunggu konfirmasi admin). Sendy 1 Des 2026:
+    # QRIS Otomatis tetap tampil walau dinamis mati, dengan
+    # keterangan (dijeda); pembeli pilih Manual.
+    show_payment_choice(chat_id, order, orders)
 
 
 # ---------------- Bukti bayar dan konfirmasi admin ----------------
@@ -4024,6 +4032,20 @@ def handle_callback(query):
         return
     if data == "bayar":
         create_order_and_show_qris(chat_id, username)
+        return
+    if data.startswith("pay:auto_paused:"):
+        # Sendy 1 Des 2026: tombol QRIS Otomatis tetap tampil walau
+        # dinamis mati, tapi tidak bisa dipakai. Ketuk -> beri tahu
+        # dijeda, pesanan tetap menunggu pilih cara bayar.
+        order_id = data.split(":", 2)[2]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        send_message(chat_id, "⏸ QRIS Otomatis dijeda sementara, belum bisa dipakai. Silakan pakai QRIS Manual.")
         return
     if data.startswith("pay:auto:"):
         order_id = data.split(":", 2)[2]
