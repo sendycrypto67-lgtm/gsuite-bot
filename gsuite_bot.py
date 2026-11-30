@@ -513,7 +513,7 @@ def send_document(chat_id, path, caption=None):
                            os.path.basename(path), data, "text/plain", caption)
 
 
-def send_qris_photo(chat_id, caption):
+def send_qris_photo(chat_id, caption, parse_mode=None):
     """Kirim gambar QRIS statis (qris.jpg/png di folder bot) + caption.
     Balik hasil tg_call apa adanya, supaya pemanggil bisa ambil
     message_id foto QRIS-nya (untuk dihapus saat batal). Kalau file
@@ -521,7 +521,8 @@ def send_qris_photo(chat_id, caption):
     for name in ("qris.jpg", "qris.jpeg", "qris.png"):
         path = os.path.join(BASE_DIR, name)
         if os.path.isfile(path):
-            return send_photo_cached(chat_id, path, caption=caption)
+            return send_photo_cached(chat_id, path, caption=caption,
+                                     parse_mode=parse_mode)
     return {"ok": False, "description": "file qris tidak ada"}
 
 
@@ -2648,13 +2649,14 @@ def show_dynamic_qris(chat_id, order, orders):
             "\n"
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
-            "Total Bayar: %s\n"
+            "\n"
+            "💰 Total Bayar: <b>%s</b>\n"
             "\n"
             "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
             "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
             "\n"
             "Ketik /batal untuk membatalkan pesanan ini." % (
-                order_id, product_name, quantity, rp(pay_total)))
+                html.escape(order_id), html.escape(product_name), quantity, rp(pay_total)))
     kb = inline_keyboard([
         [("❌ Batalkan", "batalkan")],
     ])
@@ -2670,7 +2672,7 @@ def show_dynamic_qris(chat_id, order, orders):
     sent_qr = False
     via_photo = False
     if qr_path:
-        qris_res = send_photo(chat_id, qr_path, caption=text)
+        qris_res = send_photo(chat_id, qr_path, caption=text, parse_mode="HTML")
         try:
             os.remove(qr_path)
         except OSError:
@@ -2681,7 +2683,7 @@ def show_dynamic_qris(chat_id, order, orders):
     if not sent_qr and pay_url:
         qris_res = send_message(
             chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
-            reply_markup=kb)
+            reply_markup=kb, parse_mode="HTML")
         if qris_res.get("ok"):
             sent_qr = True
     if sent_qr:
@@ -2725,14 +2727,17 @@ def show_static_qris(chat_id, order, orders):
             "\n"
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
-            "Total Bayar: %s\n"
+            "\n"
+            "💰 Total Bayar: <b>%s</b>\n"
+            "Salin nominal (ketuk): <code>%s</code>\n"
             "\n"
             "Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.\n"
             "Admin akan konfirmasi, baru bot buatkan akun otomatis.\n"
             "QRIS dicek manual oleh admin.\n"
             "\n"
             "Ketik /batal untuk membatalkan pesanan ini." % (
-                order_id, product_name, quantity, rp(manual_total)))
+                html.escape(order_id), html.escape(product_name), quantity,
+                rp(manual_total), manual_total))
     if not QRIS_STATIC_TEXT:
         text += "\n\nTeks QRIS:\n%s" % qris
     kb = inline_keyboard([
@@ -2744,14 +2749,14 @@ def show_static_qris(chat_id, order, orders):
     # Simpan message_id foto QRIS + pesan tombolnya di order, supaya
     # saat pembeli batal, foto QRIS bisa dihapus/dipudarkan (fade_qris),
     # bukan dibiarkan tetap bisa di-scan.
-    qris_res = send_qris_photo(chat_id, text)
+    qris_res = send_qris_photo(chat_id, text, parse_mode="HTML")
     if qris_res.get("ok"):
         order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
         btn_res = send_message(chat_id, "Tekan tombol di bawah kalau sudah transfer.",
                                reply_markup=kb)
         order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
     else:
-        txt_res = send_message(chat_id, text, reply_markup=kb)
+        txt_res = send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
         order["qris_message_id"] = (txt_res.get("result") or {}).get("message_id")
         order["qris_buttons_message_id"] = order["qris_message_id"]
     save_orders(orders)
