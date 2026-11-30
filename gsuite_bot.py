@@ -1671,24 +1671,26 @@ def welcome_text(chat_id, username, products):
         or username or "Kamu")
     lines = ["Halo %s ✦" % first,
              wib_long_str(),
-             "✦ BELI GSUITE PREMIUM",
+             "",
+             "<blockquote>✦ BELI GSUITE PREMIUM ❞</blockquote>",
              "◈ Username: %s" % (("@" + username) if username else "-"),
-             "◈ ID: %s" % chat_id,
-             "◈ Total Transaksi: %s" % rp(total),
+             "◈ ID: <a href=\"tg://user?id=%s\">%s</a>" % (chat_id, chat_id),
+             "◈ Total Transaksi: <b>%s</b>" % rp(total),
              "◈ Tier: Bronze",
-             "✦ Stok"]
+             "",
+             "<blockquote>✦ Stok ❞</blockquote>"]
     reg_total = sum((p.get("stock") or 0) for p in (reg1, reg3, reg7) if p)
     if reg1 or reg3 or reg7:
         if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
             lines.append("◈ Regular: ⏸ Dijeda")
         else:
-            lines.append("◈ Regular: %s" % fmt_n(reg_total))
+            lines.append("◈ Regular: <b>%s</b>" % fmt_n(reg_total))
     lines.append("◈ YouTube: <i>Maintenance</i>")
     if ytb:
         if is_paused("youtube_b_35d"):
             lines.append("◈ YouTube B: <i>Maintenance</i>")
         elif ytb.get("available"):
-            lines.append("◈ YouTube B: %s akun" % fmt_n(ytb.get("stock") or 0))
+            lines.append("◈ YouTube B: <b>%s</b> akun" % fmt_n(ytb.get("stock") or 0))
         else:
             lines.append("◈ YouTube B: <i>Maintenance</i>")
     else:
@@ -1699,18 +1701,20 @@ def welcome_text(chat_id, username, products):
         elif not hot.get("available"):
             lines.append("◈ Hotmail: <i>Maintenance</i>")
         else:
-            lines.append("◈ Hotmail: %s akun" % fmt_n(hot.get("stock") or 0))
+            lines.append("◈ Hotmail: <b>%s</b> akun" % fmt_n(hot.get("stock") or 0))
     else:
-        lines.append("◈ Hotmail: 0 akun")
-    lines += ["✦ Harga",
-              "◈ Regular 1 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
-              "◈ Regular 3 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
-              "◈ Regular 7 Hari: %s" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
-              "◈ Hotmail/Outlook: mulai %s" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
-              "✦ Statistik",
-              "◈ %s order • %s user" % (fmt_n(n_order), fmt_n(n_user)),
-              "◈ %s akun dibuat • %s hotmail terjual" % (fmt_n(n_created), fmt_n(n_hotmail)),
-              "◈ Uptime: %s" % format_uptime()]
+        lines.append("◈ Hotmail: <b>0</b> akun")
+    lines += ["",
+              "<blockquote>✦ Harga ❞</blockquote>",
+              "◈ Regular 1 Hari: <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
+              "◈ Regular 3 Hari: <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
+              "◈ Regular 7 Hari: <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
+              "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
+              "",
+              "<blockquote>✦ Statistik ❞</blockquote>",
+              "◈ <b>%s</b> order • <b>%s</b> user" % (fmt_n(n_order), fmt_n(n_user)),
+              "◈ <b>%s</b> akun dibuat • <b>%s</b> hotmail terjual" % (fmt_n(n_created), fmt_n(n_hotmail)),
+              "◈ Uptime: <b>%s</b>" % format_uptime()]
     return "\n".join(lines)
 
 
