@@ -1643,6 +1643,138 @@ def stock_sync_loop():
         time.sleep(STOCK_SYNC_INTERVAL)
 
 
+# ---------------- Auto-retry order gagal ----------------
+# Sendy 30 Nov 2026 18:56 WIB: kalau order gagal generate akun (misal
+# MM 502 / provisioning gagal), bot harus coba lagi OTOMATIS, jangan
+# tunggu admin retry manual atau refund. Buktinya 30 Nov 2026 18:41 WIB:
+# order GSB-20261130-20C456 gagal 2x di galrut.com (0/20), lalu pulih
+# dan berhasil di percobaan ke-6 (gommeil.com, 25 akun). Retry otomatis
+# tiap 15 menit, maksimal 8x (2 jam), hanya untuk error sementara
+# (server 5xx / provisioning gagal). Error permanen (stok habis, saldo
+# kurang, API key salah) TIDAK di-retry, admin yang urus.
+AUTO_RETRY_INTERVAL = 900
+AUTO_RETRY_MAX = 8
+AUTO_RETRYABLE_MARKERS = ("http_502", "http_522", "http_500", "http_503",
+                          "http_504", "provision_incomplete",
+                          "still_processing")
+
+
+def _is_retryable_failure(order):
+    """True kalau order failed_api ini layak di-retry otomatis (error sementara)."""
+    err = str(order.get("api_error") or "").lower()
+    if not err:
+        return True
+    for m in AUTO_RETRYABLE_MARKERS:
+        if m in err:
+            return True
+    return False
+
+
+def retry_failed_order(order_id):
+    """Coba lagi order failed_api (key baru, domain otomatis). Balik True kalau akun terkirim."""
+    orders = load_orders()
+    order = find_order(orders, order_id)
+    if not order or order.get("status") != "failed_api":
+        return False
+    if not _is_retryable_failure(order):
+        return False
+    count = int(order.get("auto_retry_count") or 0)
+    if count >= AUTO_RETRY_MAX:
+        return False
+    # Cek saldo + stok dulu (jangan proses kalau tidak cukup).
+    acc = mm_get_account()
+    if acc.get("ok"):
+        balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
+        need = order.get("modal_total") or 0
+        if balance < need:
+            log("auto-retry %s: saldo kurang %s butuh %s" % (order_id, balance, need))
+            return False
+    else:
+        log("auto-retry %s: gagal cek saldo" % order_id)
+        return False
+    products = get_products(force=True)
+    product = find_product(products, order["product"]) if products else None
+    if not product or not product.get("available") or (product.get("stock") or 0) < order["quantity"]:
+        log("auto-retry %s: stok tidak cukup" % order_id)
+        return False
+    count += 1
+    order["auto_retry_count"] = count
+    order["status"] = "placing_order"
+    order["placing_since"] = int(time.time())
+    save_orders(orders)
+    log("auto-retry %s: percobaan ke-%s" % (order_id, count))
+    res = mm_create_order(order["product"], order["quantity"],
+                          "%s-auto%d" % (order_id, count),
+                          domain=None,
+                          password=order.get("req_password") or None,
+                          email_style="berurut" if order.get("tipe") == "urut" else "acak")
+    data = (res.get("json") or {}).get("data") or {}
+    if res.get("ok") and data.get("status") in ("success", "partial") and (data.get("accounts") or []):
+        order["trx_id"] = data.get("trx_id")
+        order["accounts"] = data.get("accounts") or []
+        order["accounts_created"] = data.get("accounts_created")
+        order["bonus_accounts"] = data.get("bonus_accounts")
+        order["password"] = data.get("password")
+        order["domain_final"] = data.get("domain")
+        order["expires_at"] = data.get("expires_at")
+        order["charged"] = data.get("charged")
+        order["refunded"] = data.get("refunded")
+        order["status"] = "done"
+        order["api_error"] = ""
+        save_orders(orders)
+        created = order.get("accounts_created") or len(order.get("accounts") or [])
+        bonus = order.get("bonus_accounts") or 0
+        jumlah = "%s dipesan -> %s akun (bonus %s)" % (order["quantity"], created, bonus) if bonus else "%s akun" % created
+        acc2 = mm_get_account()
+        bal2 = ((acc2.get("json") or {}).get("data") or {}).get("balance") or 0
+        admin_text = ("✅ PESANAN API BERHASIL (auto-retry ke-%s)\n"
+                      "─────────────────\n"
+                      "ID Transaksi\n%s\n\nProduk\n%s\n\nJumlah\n%s\n\nAkun dibuat\n%s berhasil\n\nDomain\n%s\n\nPassword\n%s\n\nGaya email\n%s\n─────────────────\nDibayar %s\nSisa saldo %s" % (
+                          count, order["trx_id"], order.get("product_name"), jumlah, created,
+                          order.get("domain_final") or "-",
+                          order.get("password") or "-",
+                          "Berurut" if order.get("tipe") == "urut" else "Acak",
+                          rp(order.get("charged") or 0), rp(bal2)))
+        send_message(ADMIN_CHAT_ID, admin_text)
+        deliver_accounts(order)
+        log("auto-retry %s: BERHASIL, %s akun terkirim" % (order_id, created))
+        return True
+    # Gagal lagi: catat error MM (kalau ada) lalu kembalikan ke failed_api.
+    mm_err = data.get("error") or {}
+    if mm_err:
+        order["api_error"] = "%s %s" % (mm_err.get("code", ""), mm_err.get("message", ""))
+    else:
+        order["api_error"] = str((res.get("json") or {}).get("error") or res.get("error"))
+    order["status"] = "failed_api"
+    save_orders(orders)
+    log("auto-retry %s: gagal lagi (%s), hitungan %s/%s" % (
+        order_id, order["api_error"][:80], count, AUTO_RETRY_MAX))
+    if count >= AUTO_RETRY_MAX:
+        send_message(ADMIN_CHAT_ID,
+                     "⛔ Auto-retry order %s sudah %s kali gagal (error terakhir: %s). "
+                     "Bot berhenti mencoba. Refund pembeli manual atau retry manual." % (
+                         order_id, count, order["api_error"][:100]))
+    return False
+
+
+def failed_order_retry_loop():
+    """Thread latar: retry otomatis order failed_api tiap AUTO_RETRY_INTERVAL detik."""
+    while True:
+        try:
+            orders = load_orders()
+            for order in orders:
+                if order.get("status") != "failed_api":
+                    continue
+                if not _is_retryable_failure(order):
+                    continue
+                if int(order.get("auto_retry_count") or 0) >= AUTO_RETRY_MAX:
+                    continue
+                retry_failed_order(order.get("order_id"))
+        except Exception as e:
+            log("auto-retry loop error %s" % e)
+        time.sleep(AUTO_RETRY_INTERVAL)
+
+
 DEFAULT_PREFS = {"workspace": "regular_1d",
                  "domain": "otomatis", "password": "", "tipe": "urut"}
 
@@ -4016,6 +4148,9 @@ def main():
         ADMIN_CHAT_ID, "ADA" if MM_API_KEY else "KOSONG"))
     threading.Thread(target=stock_sync_loop, daemon=True).start()
     log("stock sync jalan tiap %s detik" % STOCK_SYNC_INTERVAL)
+    threading.Thread(target=failed_order_retry_loop, daemon=True).start()
+    log("auto-retry order gagal jalan tiap %s detik (maks %sx)" % (
+        AUTO_RETRY_INTERVAL, AUTO_RETRY_MAX))
     if IPAYMU_ENABLED:
         threading.Thread(target=ipaymu_poll_loop, daemon=True).start()
         log("ipaymu poll jalan tiap 30 detik (%s)" % (
