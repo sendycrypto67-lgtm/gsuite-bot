@@ -2017,11 +2017,16 @@ def show_admin_panel(chat_id):
         "awaiting_payment_choice")]
     n_users = len(load_users())
     paused = load_paused()
+    if is_manual_qris_paused():
+        manual_status = "⏸ dijeda s.d. %s" % wib_date_time_str(MANUAL_QRIS_PAUSED_UNTIL)
+    else:
+        manual_status = "✅ aktif"
     text = ("🔧 Panel Admin\n"
             "\n"
             "Saldo reseller: %s (status %s)\n"
             "Stok live: Regular 1H %s, 3H %s, 7H %s, YouTube B %s, Hotmail %s\n"
             "Pesanan pending: %s\n"
+            "QRIS Manual: %s\n"
             "Total pengguna: %s\n"
             "\n"
             "Jeda jualan: tap tombol produk untuk jeda / lanjutkan.\n"
@@ -2033,7 +2038,7 @@ def show_admin_panel(chat_id):
                 fmt_n((reg7 or {}).get("stock") or 0),
                 fmt_n((ytb or {}).get("stock") or 0),
                 fmt_n((hot or {}).get("stock") or 0),
-                len(pending), n_users))
+                len(pending), manual_status, n_users))
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
@@ -2418,6 +2423,17 @@ def show_hotmail_order(chat_id, qty=None, message=None):
 
 
 
+# Jeda QRIS Manual (Sendy, 30 Nov 2026 07:35 WIB): pilihan QRIS Manual
+# disembunyikan sampai 30 Nov 2026 15:00 WIB, lalu otomatis aktif lagi
+# tanpa restart. 1796025600 = 30 Nov 2026 15:00 WIB.
+MANUAL_QRIS_PAUSED_UNTIL = 1796025600
+
+
+def is_manual_qris_paused():
+    """True kalau QRIS Manual sedang dijeda (sebelum batas di atas)."""
+    return time.time() < MANUAL_QRIS_PAUSED_UNTIL
+
+
 def show_payment_choice(chat_id, order, orders):
     """Tampilkan pilihan cara bayar (keputusan Sendy 29 Nov 2026):
     QRIS Otomatis (dinamis, cepat) atau QRIS Manual (statis, murah).
@@ -2433,22 +2449,26 @@ def show_payment_choice(chat_id, order, orders):
                        "🪙 Crypto — USDT / USDC\n"
                        "Bayar dari dompet crypto (BNB, Polygon, Arbitrum, Base), "
                        "akun langsung dibuat otomatis setelah bayar.")
+    manual_block = ""
+    if not is_manual_qris_paused():
+        manual_block = ("\n"
+                        "\n"
+                        "◈ QRIS Manual — %s\n"
+                        "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % rp(manual_total))
     text = ("✦ Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
             "\n"
             "✦ QRIS Otomatis — %s\n"
-            "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.\n"
-            "\n"
-            "◈ QRIS Manual — %s\n"
-            "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat.%s" % (
+            "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.%s%s" % (
                 order_id, order.get("product_name"), order.get("quantity"),
-                rp(pay_total), rp(manual_total), crypto_line))
+                rp(pay_total), manual_block, crypto_line))
     rows = [
         [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")],
-        [("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")],
     ]
+    if not is_manual_qris_paused():
+        rows.append([("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")])
     if PAY2328_ENABLED:
         rows.append([("🪙 Crypto USDT/USDC", "pay:crypto:%s" % order_id, "primary")])
     rows.append([("❌ Batalkan", "batalkan", "danger")])
@@ -2480,10 +2500,12 @@ def show_dynamic_qris(chat_id, order, orders):
         order["ipaymu_trx_id"] = None
         save_orders(orders)
         if ADMIN_CHAT_ID:
+            manual_note = ("Pembeli ditawari QRIS Manual."
+                           if not is_manual_qris_paused()
+                           else "QRIS Manual sedang dijeda, pembeli tidak ditawari Manual.")
             send_message(ADMIN_CHAT_ID,
-                         "⚠️ QRIS dinamis gagal untuk order %s (%s). "
-                         "Pembeli ditawari QRIS Manual." % (
-                             order_id, created.get("error")))
+                         "⚠️ QRIS dinamis gagal untuk order %s (%s). %s" % (
+                             order_id, created.get("error"), manual_note))
         return False
     trx, qr_url, qr_str, pay_url, _exp = ipaymu_payment_fields(created.get("json"))
     order["status"] = "awaiting_ipaymu"
@@ -3630,11 +3652,17 @@ def handle_callback(query):
             return
         if show_dynamic_qris(chat_id, order, orders):
             return
-        kb = inline_keyboard([
-            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id, "success")],
-            [("❌ Batalkan", "batalkan", "danger")],
-        ])
-        send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan pakai QRIS Manual, atau batalkan.", reply_markup=kb)
+        if is_manual_qris_paused():
+            kb = inline_keyboard([
+                [("❌ Batalkan", "batalkan", "danger")],
+            ])
+            send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. QRIS Manual sedang dijeda sampai %s, silakan coba lagi nanti atau batalkan." % wib_date_time_str(MANUAL_QRIS_PAUSED_UNTIL), reply_markup=kb)
+        else:
+            kb = inline_keyboard([
+                [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id, "success")],
+                [("❌ Batalkan", "batalkan", "danger")],
+            ])
+            send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan pakai QRIS Manual, atau batalkan.", reply_markup=kb)
         return
     if data.startswith("pay:manual:"):
         order_id = data.split(":", 2)[2]
@@ -3644,6 +3672,9 @@ def handle_callback(query):
             return
         if order.get("status") != "awaiting_payment_choice":
             send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        if is_manual_qris_paused():
+            send_message(chat_id, "QRIS Manual sedang dijeda sampai %s. Silakan pakai QRIS Otomatis." % wib_date_time_str(MANUAL_QRIS_PAUSED_UNTIL))
             return
         show_static_qris(chat_id, order, orders)
         return
