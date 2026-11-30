@@ -107,6 +107,7 @@ ORDERS_FILE = os.path.join(BASE_DIR, "orders.json")
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
 STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
 PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
+FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
 PREFS_FILE = os.path.join(BASE_DIR, "prefs.json")
 STATES_FILE = os.path.join(BASE_DIR, "states.json")
@@ -252,6 +253,18 @@ IPAYMU_PRODUCTION = (CFG.get("IPAYMU_PRODUCTION", "true").lower() == "true")
 IPAYMU_ENABLED = (CFG.get("IPAYMU_ENABLED", "true").lower()
                   not in ("false", "0", "no", "off")
                   and bool(IPAYMU_VA and IPAYMU_API_KEY))
+# Saklar repo flags.json (Sendy, 30 Nov 2026): {"ipaymu_enabled": false}
+# mematikan QRIS dinamis tanpa ubah .env di server; cukup push file ini
+# + restart bot (restart.sh git pull). File tidak ada / rusak / tidak
+# berisi kunci itu = dinamis ikut .env. Hanya bisa mematikan, tidak
+# bisa menyalakan kalau .env/kunci tidak mengizinkan.
+try:
+    with open(FLAGS_FILE) as _ff:
+        _flags = json.load(_ff) or {}
+    if _flags.get("ipaymu_enabled") is False:
+        IPAYMU_ENABLED = False
+except Exception:
+    pass
 IPAYMU_BASE = ("https://my.ipaymu.com/api/v2" if IPAYMU_PRODUCTION
                else "https://sandbox.ipaymu.com/api/v2")
 IPAYMU_STORE_URL = "https://sendycrypto67-lgtm.github.io/sendy-store/"
