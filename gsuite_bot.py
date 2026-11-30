@@ -2028,7 +2028,12 @@ def show_admin_panel(chat_id):
         "awaiting_payment_choice")]
     n_users = len(load_users())
     paused = load_paused()
-    if is_manual_qris_paused():
+    # Kalau dinamis mati, pembeli langsung ke QRIS statis tanpa lewat
+    # layar pilih bayar, jadi jeda harian tidak berlaku: Manual buka
+    # seharian sebagai satu-satunya cara bayar.
+    if not IPAYMU_ENABLED:
+        manual_status = "✅ aktif — dinamis mati, Manual satu-satunya"
+    elif is_manual_qris_paused():
         manual_status = "⏸ dijeda — tiap hari 07:00–15:00 WIB"
     else:
         manual_status = "✅ aktif — jeda tiap hari 07:00–15:00 WIB"
