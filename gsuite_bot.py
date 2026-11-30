@@ -3558,7 +3558,7 @@ def fulfill_paid_order(order_id, source):
     # QRIS sekali pakai: begitu pembayaran diterima, hapus/pudarkan foto
     # QRIS-nya seperti bot MM, supaya tidak bisa di-scan lagi.
     fade_qris(order["buyer_chat_id"], order)
-    _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke MM Project (timeout 300 detik, via %s)..." % (order_id, source))
+    _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke supplier (timeout 300 detik, via %s)..." % (order_id, source))
     order["processing_message_id"] = ((_proc.get("result") or {}).get("message_id")
                                       if _proc.get("ok") else None)
     save_orders(orders)
