@@ -1656,7 +1656,8 @@ AUTO_RETRY_INTERVAL = 900
 AUTO_RETRY_MAX = 8
 AUTO_RETRYABLE_MARKERS = ("http_502", "http_522", "http_500", "http_503",
                           "http_504", "provision_incomplete",
-                          "still_processing")
+                          "still_processing", "validation_error",
+                          "domain tidak tersedia")
 
 
 def _is_retryable_failure(order):
@@ -1735,8 +1736,13 @@ def retry_failed_order(order_id):
                           order.get("password") or "-",
                           "Berurut" if order.get("tipe") == "urut" else "Acak",
                           rp(order.get("charged") or 0), rp(bal2)))
-        send_message(ADMIN_CHAT_ID, admin_text)
+        _ok = send_message(ADMIN_CHAT_ID, admin_text)
+        order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
+                                       if _ok.get("ok") else None)
+        save_orders(orders)
         deliver_accounts(order)
+        fade_order_admin_msgs(order)
+        save_orders(orders)
         log("auto-retry %s: BERHASIL, %s akun terkirim" % (order_id, created))
         return True
     # Gagal lagi: catat error MM (kalau ada) lalu kembalikan ke failed_api.
@@ -3229,6 +3235,17 @@ def handle_proof(chat_id, message):
                  "Menunggu konfirmasi admin. Jangan buat pesanan baru dulu." % order["order_id"])
     if ADMIN_CHAT_ID:
         # Pesan ini hanya untuk admin: harga modal supplier boleh tampil di sini.
+        # Peringatan 30 Nov 2026 19:03 WIB: pembeli Mas pakai ulang bukti bayar
+        # order gagal untuk order baru, Sendy konfirm tanpa cek saldo dan rugi
+        # Rp6.000. Selalu cek uang benar-benar masuk sebelum konfirm.
+        recent = [x for x in orders if x.get("buyer_chat_id") == chat_id
+                  and x.get("order_id") != order["order_id"]
+                  and (order.get("created_at") or 0) - (x.get("created_at") or 0) < 86400]
+        warn = ""
+        if recent:
+            warn = ("\n⚠️ Pembeli ini punya %s order lain dalam 24 jam terakhir (%s). "
+                    "Pastikan uang order ini benar-benar masuk sebelum konfirm." % (
+                        len(recent), ", ".join(x.get("order_id") for x in recent)))
         admin_text = ("Bukti bayar masuk\n"
                       "Order: %s\n"
                       "Pembeli: %s (chat %s)\n"
@@ -3236,13 +3253,15 @@ def handle_proof(chat_id, message):
                       "Total bayar: %s | Modal: %s\n"
                       "Domain: %s | Tipe: %s\n"
                       "Bukti: %s\n"
-                      "Konfirmasi kalau uang sudah masuk, baru bot order ke supplier." % (
+                      "Konfirmasi kalau uang sudah masuk, baru bot order ke supplier.\n"
+                      "⚠️ Cek saldo DANA/bank kamu dulu sebelum konfirm. Screenshot bisa dipalsukan/dipakai ulang.%s" % (
                           order["order_id"], order.get("buyer_username") or "-",
                           chat_id, order["product_name"], order["quantity"],
                           rp(order.get("manual_total") or order["sell_total"]),
                           rp(order["modal_total"]),
                           order.get("domain"), order.get("tipe"),
-                          ("foto, lihat forward di bawah" if file_id else text or "-")))
+                          ("foto, lihat forward di bawah" if file_id else text or "-"),
+                          warn))
         kb = inline_keyboard([
             [("Konfirmasi bayar, proses order", "confirm:%s" % order["order_id"])],
             [("Tolak / refund manual", "reject:%s" % order["order_id"])],
@@ -3377,6 +3396,20 @@ def send_emails_only(chat_id, order_id):
         send_message(chat_id, page)
 
 
+def fade_order_admin_msgs(order):
+    """Hapus pesan admin per-order yang sudah selesai (Memproses + PESANAN API
+    BERHASIL) supaya chat admin tidak numpuk. Sendy 30 Nov 2026 19:03 WIB:
+    pesan order yang menumpuk bikin bingung. Detail order tetap tersimpan di
+    orders.json dan bisa dilihat lewat /admin."""
+    if not order or not ADMIN_CHAT_ID:
+        return
+    for key in ("processing_message_id", "success_message_id"):
+        mid = order.get(key)
+        if mid:
+            delete_message(ADMIN_CHAT_ID, mid)
+            order[key] = None
+
+
 def fulfill_paid_order(order_id, source):
     """Proses order yang sudah dibayar (source "admin" = konfirmasi manual
     admin, "ipaymu" = pembayaran QRIS terdeteksi polling). Cek saldo +
@@ -3451,7 +3484,10 @@ def fulfill_paid_order(order_id, source):
     # QRIS sekali pakai: begitu pembayaran diterima, hapus/pudarkan foto
     # QRIS-nya seperti bot MM, supaya tidak bisa di-scan lagi.
     fade_qris(order["buyer_chat_id"], order)
-    send_message(ADMIN_CHAT_ID, "Memproses order %s ke MM Project (timeout 300 detik, via %s)..." % (order_id, source))
+    _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke MM Project (timeout 300 detik, via %s)..." % (order_id, source))
+    order["processing_message_id"] = ((_proc.get("result") or {}).get("message_id")
+                                      if _proc.get("ok") else None)
+    save_orders(orders)
     domain = order.get("domain") if order.get("domain") not in (None, "", "otomatis") else None
     req_password = order.get("req_password") or None
     email_style = "berurut" if order.get("tipe") == "urut" else "acak"
@@ -3485,6 +3521,9 @@ def fulfill_paid_order(order_id, source):
             buyer_note = "Pesanan %s gagal diproses supplier (%s)." % (order_id, code)
         send_message(ADMIN_CHAT_ID, admin_note)
         send_message(order["buyer_chat_id"], buyer_note)
+        # Proses selesai (gagal): hapus pesan "Memproses" biar tidak numpuk.
+        fade_order_admin_msgs(order)
+        save_orders(orders)
         return
     data = (res.get("json") or {}).get("data") or {}
     order["trx_id"] = data.get("trx_id")
@@ -3540,8 +3579,14 @@ def fulfill_paid_order(order_id, source):
                       rp(balance - (order.get("charged") or 0))))
     if order.get("refunded"):
         admin_text += "\nRefund %s" % rp(order.get("refunded"))
-    send_message(ADMIN_CHAT_ID, admin_text)
+    _ok = send_message(ADMIN_CHAT_ID, admin_text)
+    order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
+                                   if _ok.get("ok") else None)
+    save_orders(orders)
     deliver_accounts(order)
+    # Order selesai: pudarkan pesan admin per-order biar chat tidak numpuk.
+    fade_order_admin_msgs(order)
+    save_orders(orders)
     return True
 
 
