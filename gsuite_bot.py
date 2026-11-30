@@ -3196,8 +3196,10 @@ def create_order_and_show_qris(chat_id, username):
     if acc.get("ok"):
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
         if balance < modal_total:
-            send_message(chat_id, "Maaf, %s sedang tidak tersedia saat ini.\n"
-                         "Coba lagi nanti." % product.get("name"),
+            # Sendy 1 Des 2026: jangan bilang produk "tidak tersedia",
+            # karena stoknya ada; masalahnya saldo reseller tidak cukup
+            # untuk jumlah ini. Suruh pembeli kurangi jumlahnya.
+            send_message(chat_id, "Kamu melebihi batas pembelian, mohon kurangi jumlah pembelian.",
                          reply_markup=main_menu_keyboard())
             if ADMIN_CHAT_ID:
                 send_message(ADMIN_CHAT_ID, "⛔ Pembeli (chat %s) mau order %s - %s akun, tapi saldo reseller kurang: %s, butuh %s.\n"
