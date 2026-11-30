@@ -2650,13 +2650,13 @@ def show_dynamic_qris(chat_id, order, orders):
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
             "\n"
-            "💰 Total Bayar: <b>%s</b>\n"
+            "💰 Total Bayar: Rp <b><code>%s</code></b>\n"
             "\n"
             "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
             "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
             "\n"
             "Ketik /batal untuk membatalkan pesanan ini." % (
-                html.escape(order_id), html.escape(product_name), quantity, rp(pay_total)))
+                html.escape(order_id), html.escape(product_name), quantity, pay_total))
     kb = inline_keyboard([
         [("❌ Batalkan", "batalkan")],
     ])
@@ -2728,8 +2728,7 @@ def show_static_qris(chat_id, order, orders):
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
             "\n"
-            "💰 Total Bayar: <b>%s</b>\n"
-            "Salin nominal (ketuk): <code>%s</code>\n"
+            "💰 Total Bayar: Rp <b><code>%s</code></b>\n"
             "\n"
             "Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.\n"
             "Admin akan konfirmasi, baru bot buatkan akun otomatis.\n"
@@ -2737,7 +2736,7 @@ def show_static_qris(chat_id, order, orders):
             "\n"
             "Ketik /batal untuk membatalkan pesanan ini." % (
                 html.escape(order_id), html.escape(product_name), quantity,
-                rp(manual_total), manual_total))
+                manual_total))
     if not QRIS_STATIC_TEXT:
         text += "\n\nTeks QRIS:\n%s" % qris
     kb = inline_keyboard([
