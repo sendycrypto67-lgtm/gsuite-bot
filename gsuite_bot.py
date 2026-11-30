@@ -531,6 +531,10 @@ def inline_keyboard(rows):
     # rows: list of list of (text, callback_data) atau (text, url, "url").
     # Elemen ke-3 opsional: "primary" (biru), "success" (hijau),
     # "danger" (merah) — warna tombol Bot API 9.4+, ala supplier MM.
+    # "copy" — tombol salin (Bot API 7.0+): ketuk tombol langsung
+    # menyalin teks ke papan klip, tanpa callback ke bot. Dipakai
+    # untuk nominal Total Bayar, karena <pre> di HP Android tidak
+    # bisa diklik salin (Sendy 1 Des 2026, video).
     # Tanpa style, tombol tampil transparan (default aplikasi).
     kb = []
     for row in rows:
@@ -538,6 +542,9 @@ def inline_keyboard(rows):
         for item in row:
             if len(item) == 3 and item[2] == "url":
                 line.append({"text": item[0], "url": item[1]})
+            elif len(item) == 3 and item[2] == "copy":
+                line.append({"text": item[0],
+                             "copy_text": {"text": str(item[1])}})
             elif len(item) == 3 and item[2] in ("primary", "success", "danger"):
                 line.append({"text": item[0], "callback_data": item[1],
                              "style": item[2]})
@@ -2826,11 +2833,16 @@ def show_dynamic_qris(chat_id, order, orders):
                "Ketik /batal untuk membatalkan pesanan ini." % (
                    html.escape(order_id), html.escape(product_name), quantity))
     amount_text = ("💰 Total Bayar (Rp):\n"
-                   "<pre>%s</pre>\n"
-                   "<i>klik untuk salin nominal</i>" % pay_total)
+                   "<pre>%s</pre>" % pay_total)
     text = caption + "\n\n" + amount_text
     kb = inline_keyboard([
         [("❌ Batalkan", "batalkan")],
+    ])
+    # Tombol salin nominal (copy_text, Bot API 7.0+): ketuk langsung
+    # menyalin angka. <pre> saja tidak cukup di HP Android (Sendy
+    # 1 Des 2026, video: ketuk blok kode hanya buka menu pesan).
+    amt_kb = inline_keyboard([
+        [("📋 Salin Nominal", str(pay_total), "copy")],
     ])
     # Kirim QR lewat beberapa jalan, berurutan: gambar QR yang dibuat
     # lokal dari QrString dulu (paling bisa diandalkan), kalau itu
@@ -2852,7 +2864,8 @@ def show_dynamic_qris(chat_id, order, orders):
         if qris_res.get("ok"):
             sent_qr = True
             via_photo = True
-            amt_res = send_message(chat_id, amount_text, parse_mode="HTML")
+            amt_res = send_message(chat_id, amount_text, reply_markup=amt_kb,
+                                   parse_mode="HTML")
             order["total_message_id"] = ((amt_res.get("result") or {}).get("message_id")
                                          if amt_res.get("ok") else None)
     if not sent_qr and pay_url:
@@ -2915,13 +2928,19 @@ def show_static_qris(chat_id, order, orders):
                "Ketik /batal untuk membatalkan pesanan ini." % (
                    html.escape(order_id), html.escape(product_name), quantity))
     amount_text = ("💰 Total Bayar (Rp):\n"
-                   "<pre>%s</pre>\n"
-                   "<i>klik untuk salin nominal</i>" % manual_total)
+                   "<pre>%s</pre>" % manual_total)
     if not QRIS_STATIC_TEXT:
         caption += "\n\nTeks QRIS:\n%s" % qris
     kb = inline_keyboard([
         [("✅ Saya Sudah Bayar", "sudah_bayar", "success")],
         [("❌ Batalkan", "batalkan", "danger")],
+    ])
+    # Tombol salin nominal: ketuk langsung menyalin angka ke papan klip
+    # (copy_text, Bot API 7.0+). <pre> saja tidak cukup: di HP Android
+    # mengetuk blok kode hanya membuka menu pesan, nominal tidak tersalin
+    # (Sendy 1 Des 2026, video). Tombol ini yang menyalin beneran.
+    amt_kb = inline_keyboard([
+        [("📋 Salin Nominal", str(manual_total), "copy")],
     ])
     # Kirim gambar QRIS sebagai foto kalau file qris.jpg/png ada di folder
     # bot, supaya pembeli bisa scan. Kalau tidak ada, kirim teks saja.
@@ -2931,7 +2950,8 @@ def show_static_qris(chat_id, order, orders):
     qris_res = send_qris_photo(chat_id, caption, parse_mode="HTML")
     if qris_res.get("ok"):
         order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
-        amt_res = send_message(chat_id, amount_text, parse_mode="HTML")
+        amt_res = send_message(chat_id, amount_text, reply_markup=amt_kb,
+                               parse_mode="HTML")
         order["total_message_id"] = ((amt_res.get("result") or {}).get("message_id")
                                      if amt_res.get("ok") else None)
         btn_res = send_message(chat_id, "Tekan tombol di bawah kalau sudah transfer.",
