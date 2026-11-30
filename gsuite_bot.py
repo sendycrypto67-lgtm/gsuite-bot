@@ -113,6 +113,7 @@ STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
 PREFS_FILE = os.path.join(BASE_DIR, "prefs.json")
 STATES_FILE = os.path.join(BASE_DIR, "states.json")
 OFFSET_FILE = os.path.join(BASE_DIR, "offset.json")
+HEARTBEAT_FILE = os.path.join(BASE_DIR, "heartbeat.json")
 LOG_FILE = os.path.join(BASE_DIR, "gsuite_bot.log")
 
 MM_BASE = "https://apimmprojectgsuite.my.id/api/v1"
@@ -1712,6 +1713,24 @@ def load_offset():
 def save_offset(offset):
     with open(OFFSET_FILE, "w") as f:
         json.dump({"offset": offset}, f)
+
+
+# Heartbeat (30 Nov 2026): bukti loop utama masih jalan. Watchdog
+# (cron gsuite-vm-watchdog) restart bot kalau file ini lebih tua dari
+# 180 detik — proses yang hidup tapi tidak polling harus ketahuan.
+_last_hb = [0.0]
+
+
+def write_heartbeat():
+    now = time.time()
+    if now - _last_hb[0] < 10:
+        return
+    _last_hb[0] = now
+    try:
+        with open(HEARTBEAT_FILE, "w") as f:
+            json.dump({"ts": int(now)}, f)
+    except Exception:
+        pass
 
 
 def new_order_id():
@@ -4010,6 +4029,7 @@ def main():
     # cukup tercatat di log ("gsuite-bot mulai...").
     offset = load_offset()
     while True:
+        write_heartbeat()
         try:
             res = tg_call("getUpdates", {"offset": offset, "timeout": 30}, timeout=40)
             if not res.get("ok"):
