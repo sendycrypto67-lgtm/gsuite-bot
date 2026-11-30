@@ -3970,6 +3970,17 @@ def main():
             {"command": "admin", "description": "Panel admin"},
         ]})
         if res.get("ok"):
+            # Default scope alone did not reach buyers (30 Nov 2026):
+            # the buyer's chat returned no commands. Also set the
+            # all_private_chats scope so every buyer sees the menu.
+            res2 = tg_call("setMyCommands", {"commands": [
+                {"command": "start", "description": "Menu utama dan beli GSuite"},
+                {"command": "info", "description": "Tentang layanan & informasi"},
+                {"command": "admin", "description": "Panel admin"},
+            ], "scope": {"type": "all_private_chats"}})
+            if not res2.get("ok"):
+                print("OK setMyCommands default, tapi all_private_chats gagal: %s" % res2.get("description"))
+                return 2
             mb = tg_call("setChatMenuButton", {"menu_button": {"type": "commands"}})
             if mb.get("ok"):
                 print("OK setMyCommands + setChatMenuButton: /start, /info, /admin")
