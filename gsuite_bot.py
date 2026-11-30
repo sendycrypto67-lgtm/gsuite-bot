@@ -3146,6 +3146,16 @@ def show_crypto_payment(chat_id, order, orders, choice_key):
     return False
 
 
+# Cooldown notifikasi admin "saldo reseller kurang" (Sendy 1 Des 2026):
+# pembeli yang spam retry (mis. @Chintyadevi08, 5x dalam 10 menit)
+# bikin chat admin kebanjiran notif yang sama. Admin cukup dikabari
+# sekali per pembeli+produk per jam; pembeli tetap dikasih tahu tiap
+# kali dia coba. Disimpan di memori saja (reset kalau bot restart,
+# itu tidak apa-apa: habis restart satu notif wajar).
+_balance_notify_at = {}
+BALANCE_NOTIFY_COOLDOWN = 3600  # detik (1 jam)
+
+
 def create_order_and_show_qris(chat_id, username):
     draft = get_state(chat_id).get("draft") or {}
     product_id = draft.get("product")
@@ -3201,10 +3211,17 @@ def create_order_and_show_qris(chat_id, username):
             send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya",
                          reply_markup=main_menu_keyboard())
             if ADMIN_CHAT_ID:
-                send_message(ADMIN_CHAT_ID, "⛔ Pembeli (chat %s) mau order %s - %s akun, tapi saldo reseller kurang: %s, butuh %s.\n"
-                             "Topup dulu di portal, baru pembeli bisa order." % (
-                                 chat_id, product.get("name"), quantity,
-                                 rp(balance), rp(modal_total)))
+                # Cooldown: jangan spam admin kalau pembeli yang sama
+                # retry berkali-kali; cukup sekali per jam.
+                key = (chat_id, product_id)
+                now = time.time()
+                last = _balance_notify_at.get(key) or 0
+                if now - last >= BALANCE_NOTIFY_COOLDOWN:
+                    _balance_notify_at[key] = now
+                    send_message(ADMIN_CHAT_ID, "⛔ Pembeli (chat %s) mau order %s - %s akun, tapi saldo reseller kurang: %s, butuh %s.\n"
+                                 "Topup dulu di portal, baru pembeli bisa order." % (
+                                     chat_id, product.get("name"), quantity,
+                                     rp(balance), rp(modal_total)))
             return
     else:
         err = ((acc.get("json") or {}).get("error") or {})
