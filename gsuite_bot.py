@@ -224,6 +224,7 @@ def load_env():
     # Env OS menimpa file .env.
     for k in ("BOT_TOKEN", "MM_API_KEY", "ADMIN_CHAT_ID", "QRIS_STATIC_TEXT",
               "IPAYMU_VA", "IPAYMU_API_KEY", "IPAYMU_PRODUCTION",
+              "IPAYMU_ENABLED",
               "2328_PROJECT_ID", "2328_API_KEY", "2328_IDR_PER_USD"):
         if os.environ.get(k):
             cfg[k] = os.environ[k]
@@ -244,7 +245,13 @@ QRIS_STATIC_TEXT = CFG.get("QRIS_STATIC_TEXT", "")
 IPAYMU_VA = CFG.get("IPAYMU_VA", "")
 IPAYMU_API_KEY = CFG.get("IPAYMU_API_KEY", "")
 IPAYMU_PRODUCTION = (CFG.get("IPAYMU_PRODUCTION", "true").lower() == "true")
-IPAYMU_ENABLED = bool(IPAYMU_VA and IPAYMU_API_KEY)
+# Saklar manual (Sendy, 30 Nov 2026): IPAYMU_ENABLED=false di .env
+# mematikan QRIS dinamis walau VA + API key ada; bot jadi QRIS statis
+# saja (dipakai saat limit akun iPaymu belum terverifikasi mentok).
+# Default true kalau tidak diisi.
+IPAYMU_ENABLED = (CFG.get("IPAYMU_ENABLED", "true").lower()
+                  not in ("false", "0", "no", "off")
+                  and bool(IPAYMU_VA and IPAYMU_API_KEY))
 IPAYMU_BASE = ("https://my.ipaymu.com/api/v2" if IPAYMU_PRODUCTION
                else "https://sandbox.ipaymu.com/api/v2")
 IPAYMU_STORE_URL = "https://sendycrypto67-lgtm.github.io/sendy-store/"
