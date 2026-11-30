@@ -628,7 +628,10 @@ def fade_qris(chat_id, order, button_message_id=None):
     hapus pesan tombol Bayar/Batalkan-nya. Kalau hapus foto gagal
     (misal pesan sudah terlalu lama), fallback edit caption foto jadi
     teks batal supaya QRIS tidak kelihatan masih bisa dipakai.
-    Dipakai di semua jalur batal, jangan cuma ubah status di orders.json."""
+    Dipakai di semua jalur batal, jangan cuma ubah status di orders.json.
+    Nominal Total Bayar dikirim sebagai pesan teks terpisah (supaya
+    <pre>-nya bisa diklik untuk salin di HP Android; di caption foto
+    tidak bisa diklik, 1 Des 2026), jadi hapus juga pesan itu."""
     if not order:
         return
     qris_id = order.get("qris_message_id")
@@ -641,6 +644,9 @@ def fade_qris(chat_id, order, button_message_id=None):
                 % order.get("order_id"))
             log("fade_qris: hapus foto %s gagal, caption diedit (%s)"
                 % (qris_id, res.get("description")))
+    total_id = order.get("total_message_id")
+    if total_id and total_id != qris_id:
+        delete_message(chat_id, total_id)
     btn_id = order.get("qris_buttons_message_id") or button_message_id
     if btn_id and btn_id != qris_id:
         res = delete_message(chat_id, btn_id)
@@ -2802,20 +2808,27 @@ def show_dynamic_qris(chat_id, order, orders):
     order["ipaymu_trx_id"] = trx
     order["ipaymu_expired_at"] = int(time.time()) + 3600
     save_orders(orders)
-    text = ("💳 Pembayaran QRIS (otomatis)\n"
-            "\n"
-            "Pesanan: %s\n"
-            "Produk: %s - %s akun\n"
-            "\n"
-            "💰 Total Bayar (Rp):\n"
-            "<pre>%s</pre>\n"
-            "<i>klik untuk salin nominal</i>\n"
-            "\n"
-            "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
-            "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
-            "\n"
-            "Ketik /batal untuk membatalkan pesanan ini." % (
-                html.escape(order_id), html.escape(product_name), quantity, pay_total))
+    # Nominal Total Bayar TIDAK ditaruh di caption foto: <pre> di caption
+    # foto tidak bisa diklik untuk salin di HP Android (Sendy 1 Des 2026,
+    # video: 4210 diketuk tapi tidak tersalin). Nominal dikirim sebagai
+    # pesan TEKS terpisah sesudah foto, di situ <pre> bisa diklik salin.
+    # Nominal tetap tampil SATU kali (hanya di pesan teks itu). Jalur
+    # fallback (tanpa foto) mengirim teks lengkap sebagai pesan teks,
+    # di situ <pre> memang bisa diklik, jadi tidak diubah.
+    caption = ("💳 Pembayaran QRIS (otomatis)\n"
+               "\n"
+               "Pesanan: %s\n"
+               "Produk: %s - %s akun\n"
+               "\n"
+               "Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.\n"
+               "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
+               "\n"
+               "Ketik /batal untuk membatalkan pesanan ini." % (
+                   html.escape(order_id), html.escape(product_name), quantity))
+    amount_text = ("💰 Total Bayar (Rp):\n"
+                   "<pre>%s</pre>\n"
+                   "<i>klik untuk salin nominal</i>" % pay_total)
+    text = caption + "\n\n" + amount_text
     kb = inline_keyboard([
         [("❌ Batalkan", "batalkan")],
     ])
@@ -2831,7 +2844,7 @@ def show_dynamic_qris(chat_id, order, orders):
     sent_qr = False
     via_photo = False
     if qr_path:
-        qris_res = send_photo(chat_id, qr_path, caption=text, parse_mode="HTML")
+        qris_res = send_photo(chat_id, qr_path, caption=caption, parse_mode="HTML")
         try:
             os.remove(qr_path)
         except OSError:
@@ -2839,6 +2852,9 @@ def show_dynamic_qris(chat_id, order, orders):
         if qris_res.get("ok"):
             sent_qr = True
             via_photo = True
+            amt_res = send_message(chat_id, amount_text, parse_mode="HTML")
+            order["total_message_id"] = ((amt_res.get("result") or {}).get("message_id")
+                                         if amt_res.get("ok") else None)
     if not sent_qr and pay_url:
         qris_res = send_message(
             chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
@@ -2882,24 +2898,27 @@ def show_static_qris(chat_id, order, orders):
     order["status"] = "awaiting_proof"
     save_orders(orders)
     qris = QRIS_STATIC_TEXT or ""
-    text = ("💳 Pembayaran QRIS\n"
-            "\n"
-            "Pesanan: %s\n"
-            "Produk: %s - %s akun\n"
-            "\n"
-            "💰 Total Bayar (Rp):\n"
-            "<pre>%s</pre>\n"
-            "<i>klik untuk salin nominal</i>\n"
-            "\n"
-            "Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.\n"
-            "Admin akan konfirmasi, baru bot buatkan akun otomatis.\n"
-            "QRIS dicek manual oleh admin.\n"
-            "\n"
-            "Ketik /batal untuk membatalkan pesanan ini." % (
-                html.escape(order_id), html.escape(product_name), quantity,
-                manual_total))
+    # Nominal Total Bayar TIDAK ditaruh di caption foto: <pre> di caption
+    # foto tidak bisa diklik untuk salin di HP Android (Sendy 1 Des 2026,
+    # video: 4210 diketuk tapi tidak tersalin). Nominal dikirim sebagai
+    # pesan TEKS terpisah sesudah foto, di situ <pre> bisa diklik salin.
+    # Nominal tetap tampil SATU kali (hanya di pesan teks itu).
+    caption = ("💳 Pembayaran QRIS\n"
+               "\n"
+               "Pesanan: %s\n"
+               "Produk: %s - %s akun\n"
+               "\n"
+               "Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.\n"
+               "Admin akan konfirmasi, baru bot buatkan akun otomatis.\n"
+               "QRIS dicek manual oleh admin.\n"
+               "\n"
+               "Ketik /batal untuk membatalkan pesanan ini." % (
+                   html.escape(order_id), html.escape(product_name), quantity))
+    amount_text = ("💰 Total Bayar (Rp):\n"
+                   "<pre>%s</pre>\n"
+                   "<i>klik untuk salin nominal</i>" % manual_total)
     if not QRIS_STATIC_TEXT:
-        text += "\n\nTeks QRIS:\n%s" % qris
+        caption += "\n\nTeks QRIS:\n%s" % qris
     kb = inline_keyboard([
         [("✅ Saya Sudah Bayar", "sudah_bayar", "success")],
         [("❌ Batalkan", "batalkan", "danger")],
@@ -2909,14 +2928,20 @@ def show_static_qris(chat_id, order, orders):
     # Simpan message_id foto QRIS + pesan tombolnya di order, supaya
     # saat pembeli batal, foto QRIS bisa dihapus/dipudarkan (fade_qris),
     # bukan dibiarkan tetap bisa di-scan.
-    qris_res = send_qris_photo(chat_id, text, parse_mode="HTML")
+    qris_res = send_qris_photo(chat_id, caption, parse_mode="HTML")
     if qris_res.get("ok"):
         order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+        amt_res = send_message(chat_id, amount_text, parse_mode="HTML")
+        order["total_message_id"] = ((amt_res.get("result") or {}).get("message_id")
+                                     if amt_res.get("ok") else None)
         btn_res = send_message(chat_id, "Tekan tombol di bawah kalau sudah transfer.",
                                reply_markup=kb)
         order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
     else:
-        txt_res = send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
+        # Foto gagal: kirim semuanya sebagai pesan TEKS (di situ <pre>
+        # bisa diklik salin), jadi nominal tetap ada dan bisa disalin.
+        txt_res = send_message(chat_id, caption + "\n\n" + amount_text,
+                               reply_markup=kb, parse_mode="HTML")
         order["qris_message_id"] = (txt_res.get("result") or {}).get("message_id")
         order["qris_buttons_message_id"] = order["qris_message_id"]
     save_orders(orders)
