@@ -2022,9 +2022,9 @@ def show_admin_panel(chat_id):
     n_users = len(load_users())
     paused = load_paused()
     if is_manual_qris_paused():
-        manual_status = "⏸ dijeda s.d. %s" % wib_date_time_str(MANUAL_QRIS_PAUSED_UNTIL)
+        manual_status = "⏸ dijeda — tiap hari 07:00–15:00 WIB"
     else:
-        manual_status = "✅ aktif"
+        manual_status = "✅ aktif — jeda tiap hari 07:00–15:00 WIB"
     text = ("🔧 Panel Admin\n"
             "\n"
             "Saldo reseller: %s (status %s)\n"
@@ -2427,15 +2427,17 @@ def show_hotmail_order(chat_id, qty=None, message=None):
 
 
 
-# Jeda QRIS Manual (Sendy, 30 Nov 2026 07:35 WIB): pilihan QRIS Manual
-# disembunyikan sampai 30 Nov 2026 15:00 WIB, lalu otomatis aktif lagi
-# tanpa restart. 1796025600 = 30 Nov 2026 15:00 WIB.
-MANUAL_QRIS_PAUSED_UNTIL = 1796025600
+# Jeda QRIS Manual HARIAN (Sendy, 30 Nov 2026 08:03 WIB): QRIS Manual
+# dijeda SETIAP HARI jam 07:00-15:00 WIB, aktif 15:00-07:00 WIB.
+# (Sebelumnya jeda sekali 30 Nov 07:35-15:00 WIB; diubah jadi harian.)
+MANUAL_QRIS_PAUSE_START_HOUR = 7   # WIB
+MANUAL_QRIS_PAUSE_END_HOUR = 15    # WIB
 
 
-def is_manual_qris_paused():
-    """True kalau QRIS Manual sedang dijeda (sebelum batas di atas)."""
-    return time.time() < MANUAL_QRIS_PAUSED_UNTIL
+def is_manual_qris_paused(epoch=None):
+    """True kalau QRIS Manual sedang dijeda (jam WIB 07:00-15:00)."""
+    t = time.gmtime((time.time() if epoch is None else epoch) + WIB_OFFSET)
+    return MANUAL_QRIS_PAUSE_START_HOUR <= t.tm_hour < MANUAL_QRIS_PAUSE_END_HOUR
 
 
 def show_payment_choice(chat_id, order, orders):
@@ -3660,7 +3662,7 @@ def handle_callback(query):
             kb = inline_keyboard([
                 [("❌ Batalkan", "batalkan", "danger")],
             ])
-            send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. QRIS Manual sedang dijeda sampai %s, silakan coba lagi nanti atau batalkan." % wib_date_time_str(MANUAL_QRIS_PAUSED_UNTIL), reply_markup=kb)
+            send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. QRIS Manual dijeda setiap hari jam 07:00–15:00 WIB, aktif lagi jam 15:00 WIB. Silakan coba lagi nanti atau batalkan.", reply_markup=kb)
         else:
             kb = inline_keyboard([
                 [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id, "success")],
@@ -3678,7 +3680,7 @@ def handle_callback(query):
             send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
             return
         if is_manual_qris_paused():
-            send_message(chat_id, "QRIS Manual sedang dijeda sampai %s. Silakan pakai QRIS Otomatis." % wib_date_time_str(MANUAL_QRIS_PAUSED_UNTIL))
+            send_message(chat_id, "QRIS Manual dijeda setiap hari jam 07:00–15:00 WIB, aktif lagi jam 15:00 WIB. Silakan pakai QRIS Otomatis.")
             return
         show_static_qris(chat_id, order, orders)
         return
