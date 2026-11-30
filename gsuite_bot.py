@@ -107,6 +107,7 @@ ENV_FILE = os.path.join(BASE_DIR, ".env")
 ORDERS_FILE = os.path.join(BASE_DIR, "orders.json")
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
 STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
+BALANCE_FILE = os.path.join(BASE_DIR, "balance_snapshot.json")
 PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
 FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
@@ -720,6 +721,14 @@ def get_products(force=False):
         log("get_products error %s" % e)
         return None
     products = (payload or {}).get("data", {}).get("products") or []
+    # Stok yang ditampilkan dibatasi saldo reseller (Sendy 1 Des 2026):
+    # pembeli tidak boleh lihat stok besar padahal saldo kecil.
+    # Saldo diambil dari snapshot (di-refresh tiap 3 menit oleh sync stok);
+    # kalau belum ada snapshot, tampilkan stok MM apa adanya.
+    balance = load_balance_snapshot()
+    if balance is not None:
+        for p in products:
+            p["stock"] = effective_stock(p, balance)
     _products_cache["at"] = now
     _products_cache["data"] = products
     return products
@@ -1530,6 +1539,44 @@ def save_stock_snapshot(snap):
     _save_json(STOCK_FILE, snap)
 
 
+def load_balance_snapshot():
+    """Saldo reseller terakhir yang berhasil dibaca (Rp). None kalau belum ada."""
+    snap = _load_json(BALANCE_FILE, {})
+    bal = snap.get("balance")
+    return bal if isinstance(bal, (int, float)) else None
+
+
+def save_balance_snapshot(balance):
+    _save_json(BALANCE_FILE, {"balance": balance, "ts": int(time.time())})
+
+
+def refresh_balance_snapshot():
+    """Baca saldo reseller live dari API, simpan ke snapshot.
+    Kalau gagal, snapshot lama dipertahankan (jangan timpa dengan data rusak).
+    Dipanggil tiap putaran sync stok (3 menit)."""
+    acc = mm_get_account()
+    if acc.get("ok"):
+        balance = ((acc.get("json") or {}).get("data") or {}).get("balance")
+        if isinstance(balance, (int, float)):
+            save_balance_snapshot(balance)
+            return balance
+    return load_balance_snapshot()
+
+
+def effective_stock(product, balance=None):
+    """Stok yang benar-benar bisa dibeli pembeli (Sendy 1 Des 2026):
+    yang lebih kecil antara stok MM dan saldo dibagi modal per akun.
+    Kalau saldo belum diketahui (None), pakai stok MM apa adanya
+    (fallback aman, jangan tampilkan angka ngawur)."""
+    mm_stock = product.get("stock") or 0
+    if balance is None:
+        return mm_stock
+    price_each = product.get("price_per_account") or 0
+    if not price_each:
+        return mm_stock
+    return min(mm_stock, int(balance // price_each))
+
+
 def load_paused():
     return _load_json(PAUSED_FILE, {})
 
@@ -1557,6 +1604,9 @@ def sync_stock_once():
     (keputusan Sendy 29 Nov 2026). Restock beneran saat bot sedang jalan
     tetap di-broadcast seperti biasa."""
     global _FIRST_SYNC
+    # Refresh saldo DULU supaya stok yang ditampilkan sudah pakai saldo terbaru
+    # (topup Sendy langsung tercermin, maks 3 menit).
+    refresh_balance_snapshot()
     products = get_products(force=True)
     if not products:
         return
