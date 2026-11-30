@@ -89,6 +89,7 @@ import base64
 import hashlib
 import hmac
 import html
+import http.client
 import json
 import os
 import secrets
@@ -326,23 +327,66 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("redirect refused")
 
 
+# Koneksi HTTPS persisten ke api.telegram.org (keep-alive), 30 Nov 2026.
+# Sebelumnya tiap tg_call buka koneksi baru (DNS + TCP + TLS) dan tiap
+# panggilan dari server Muse makan ~1,1 detik, jadi /start ~8 detik dan
+# tiap ketuk tombol ~5 detik. Dengan koneksi persisten, panggilan ke-2
+# dan seterusnya cuma ~0,2-0,4 detik (diukur langsung dari server Muse).
+# Dua koneksi terpisah: "poll" khusus getUpdates (long poll sampai 30
+# detik, cuma dipakai thread utama) dan "send" untuk semua kiriman,
+# dijaga lock karena thread poll iPaymu/2328 juga bisa mengirim.
+# Kalau koneksi putus, sambung ulang dan coba sekali lagi.
+_TG_HOST = "api.telegram.org"
+_TG_CONN_LOCK = threading.Lock()
+_tg_conn = {"poll": None, "send": None}
+
+
+def _tg_get_conn(kind):
+    conn = _tg_conn.get(kind)
+    if conn is None:
+        timeout = 45 if kind == "poll" else 65
+        conn = http.client.HTTPSConnection(_TG_HOST, timeout=timeout)
+        _tg_conn[kind] = conn
+    return conn
+
+
+def _tg_drop_conn(kind):
+    conn = _tg_conn.get(kind)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        _tg_conn[kind] = None
+
+
+def _tg_post(kind, method, body_bytes, content_type, timeout=30):
+    """POST satu panggilan Telegram lewat koneksi persisten. Balik dict
+    hasil apa adanya (termasuk {ok: False, error_code, description}
+    untuk galat HTTP). Coba sekali lagi di koneksi baru kalau gagal."""
+    for attempt in (0, 1):
+        try:
+            conn = _tg_get_conn(kind)
+            conn.request("POST", "/bot" + BOT_TOKEN + "/" + method,
+                         body=body_bytes,
+                         headers={"Content-Type": content_type})
+            resp = conn.getresponse()
+            return json.loads(resp.read().decode())
+        except Exception as e:
+            _tg_drop_conn(kind)
+            if attempt == 1:
+                log("tg %s error %s" % (method, e))
+                return {"ok": False, "description": str(e)}
+
+
 def tg_call(method, params=None, timeout=30):
     body = json.dumps(params or {}).encode()
-    req = urllib.request.Request(_bot_url(method), data=body, method="POST")
-    req.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as e:
-        try:
-            detail = e.read().decode()[:500]
-        except Exception:
-            detail = ""
-        log("tg %s HTTP %s %s" % (method, e.code, detail))
-        return {"ok": False, "error_code": e.code, "description": detail}
-    except Exception as e:
-        log("tg %s error %s" % (method, e))
-        return {"ok": False, "description": str(e)}
+    if method == "getUpdates":
+        return _tg_post("poll", method, body, "application/json",
+                        timeout=timeout)
+    with _TG_CONN_LOCK:
+        return _tg_post("send", method, body, "application/json",
+                        timeout=timeout)
 
 
 def send_message(chat_id, text, reply_markup=None, parse_mode=None):
@@ -387,14 +431,9 @@ def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption
     parts.append(("--" + boundary + "--").encode())
     parts.append(b"")
     body = b"\r\n".join(parts)
-    req = urllib.request.Request(_bot_url(method), data=body, method="POST")
-    req.add_header("Content-Type", "multipart/form-data; boundary=" + boundary)
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
-            return json.loads(resp.read().decode())
-    except Exception as e:
-        log("%s error %s" % (method, e))
-        return {"ok": False, "description": str(e)}
+    with _TG_CONN_LOCK:
+        return _tg_post("send", method, body,
+                        "multipart/form-data; boundary=" + boundary, timeout=60)
 
 
 def send_photo(chat_id, path, caption=None, reply_markup=None, parse_mode=None):
@@ -403,6 +442,68 @@ def send_photo(chat_id, path, caption=None, reply_markup=None, parse_mode=None):
     return _send_multipart("sendPhoto", chat_id, "photo",
                            os.path.basename(path), data, "image/jpeg", caption,
                            reply_markup=reply_markup, parse_mode=parse_mode)
+
+
+# Cache file_id foto yang sama dan dikirim berulang (banner /start dan
+# QRIS statis), 30 Nov 2026. Sebelumnya banner.jpg (96KB) di-upload
+# ulang di tiap /start lewat koneksi lambat server Muse. Dengan file_id,
+# kiriman ke-2 dan seterusnya cuma satu panggilan JSON kecil.
+_PHOTO_FILE_ID_CACHE = os.path.join(BASE_DIR, "photo_file_ids.json")
+
+
+def _load_photo_file_ids():
+    try:
+        with open(_PHOTO_FILE_ID_CACHE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_photo_file_ids(cache):
+    try:
+        with open(_PHOTO_FILE_ID_CACHE, "w") as f:
+            json.dump(cache, f)
+    except Exception as e:
+        log("simpan photo file_id gagal: %s" % e)
+
+
+def _photo_file_id_from_result(res):
+    try:
+        photos = res.get("result", {}).get("photo") or []
+        if photos:
+            return photos[-1].get("file_id")
+    except Exception:
+        pass
+    return None
+
+
+def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode=None):
+    """Kirim foto yang sama berulang kali: pakai file_id tersimpan kalau
+    ada (tanpa upload ulang); kalau belum ada, upload lalu simpan
+    file_id-nya. Kalau kirim pakai file_id gagal, upload ulang."""
+    cache = _load_photo_file_ids()
+    key = os.path.basename(path)
+    fid = cache.get(key)
+    if fid:
+        params = {"chat_id": chat_id, "photo": fid}
+        if caption:
+            params["caption"] = caption
+        if reply_markup:
+            params["reply_markup"] = reply_markup
+        if parse_mode:
+            params["parse_mode"] = parse_mode
+        res = tg_call("sendPhoto", params)
+        if res.get("ok"):
+            return res
+        log("sendPhoto file_id gagal, upload ulang: %s" % res.get("description"))
+    res = send_photo(chat_id, path, caption=caption, reply_markup=reply_markup,
+                     parse_mode=parse_mode)
+    if res.get("ok"):
+        fid2 = _photo_file_id_from_result(res)
+        if fid2:
+            cache[key] = fid2
+            _save_photo_file_ids(cache)
+    return res
 
 
 def send_document(chat_id, path, caption=None):
@@ -420,7 +521,7 @@ def send_qris_photo(chat_id, caption):
     for name in ("qris.jpg", "qris.jpeg", "qris.png"):
         path = os.path.join(BASE_DIR, name)
         if os.path.isfile(path):
-            return send_photo(chat_id, path, caption=caption)
+            return send_photo_cached(chat_id, path, caption=caption)
     return {"ok": False, "description": "file qris tidak ada"}
 
 
@@ -1748,8 +1849,8 @@ def send_menu_photo(chat_id, username, products=None):
     text = welcome_text(chat_id, username, products or get_products())
     kb = main_menu_keyboard()
     if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
-        res = send_photo(chat_id, BANNER_FILE, caption=text, reply_markup=kb,
-                         parse_mode="HTML")
+        res = send_photo_cached(chat_id, BANNER_FILE, caption=text, reply_markup=kb,
+                                parse_mode="HTML")
         if res.get("ok"):
             return res
         log("send banner gagal, fallback teks: %s" % res.get("description"))
