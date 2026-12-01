@@ -2033,28 +2033,38 @@ def welcome_text(chat_id, username, products):
     reg_total = sum((p.get("stock") or 0) for p in (reg1, reg3, reg7) if p)
     if reg1 or reg3 or reg7:
         if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
-            lines.append("◈ Regular: ⏸ Dijeda")
+            lines.append("◈ GSUITE REGULAR: ⏸ Dijeda")
         else:
-            lines.append("◈ Regular: <b>%s</b>" % fmt_n(reg_total))
-    lines.append("◈ YouTube: <i>Maintenance</i>")
+            # ✅ kalau stok tersedia, ❌ kalau stok habis.
+            # Stok sudah dibatasi saldo reseller (effective stock), jadi kalau
+            # saldo habis, reg_total = 0 dan otomatis tampil ❌ (Sendy 1 Des 2026).
+            reg_ok = reg_total > 0 and any(
+                (p or {}).get("available") for p in (reg1, reg3, reg7) if p)
+            lines.append("◈ GSUITE REGULAR: <b>%s</b> %s"
+                         % (fmt_n(reg_total), "✅" if reg_ok else "❌"))
+    lines.append("◈ YouTube: ⏸ <i>Maintenance</i>")
     if ytb:
         if is_paused("youtube_b_35d"):
-            lines.append("◈ YouTube B: <i>Maintenance</i>")
+            lines.append("◈ YouTube B: ⏸ <i>Maintenance</i>")
         elif ytb.get("available"):
             lines.append("◈ YouTube B: <b>%s</b> akun" % fmt_n(ytb.get("stock") or 0))
         else:
-            lines.append("◈ YouTube B: <i>Maintenance</i>")
+            lines.append("◈ YouTube B: ⏸ <i>Maintenance</i>")
     else:
-        lines.append("◈ YouTube B: <i>Maintenance</i>")
+        lines.append("◈ YouTube B: ⏸ <i>Maintenance</i>")
     if hot:
         if is_paused("hotmail"):
             lines.append("◈ Hotmail: ⏸ Dijeda")
         elif not hot.get("available"):
-            lines.append("◈ Hotmail: <i>Maintenance</i>")
+            lines.append("◈ Hotmail: ⏸ <i>Maintenance</i>")
         else:
-            lines.append("◈ Hotmail: <b>%s</b> akun" % fmt_n(hot.get("stock") or 0))
+            # Hotmail ikut pola yang sama: ✅ kalau stok ada, ❌ kalau habis.
+            # Stok sudah dibatasi saldo reseller, jadi saldo habis -> 0 -> ❌.
+            hot_stock = hot.get("stock") or 0
+            lines.append("◈ Hotmail: <b>%s</b> akun %s"
+                         % (fmt_n(hot_stock), "✅" if hot_stock > 0 else "❌"))
     else:
-        lines.append("◈ Hotmail: <b>0</b> akun")
+        lines.append("◈ Hotmail: <b>0</b> akun ❌")
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
               "◈ Regular 1 Hari: <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
