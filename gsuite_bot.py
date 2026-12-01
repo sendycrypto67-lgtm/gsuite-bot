@@ -1243,6 +1243,28 @@ def karuhun_qr_image_local(qr_str, order_id):
         return None
 
 
+def karuhun_caption_base(order):
+    """Caption dasar QRIS Karuhun (tanpa countdown). Diambil dari order
+    kalau sudah disimpan, kalau tidak direkonstruksi dari data order
+    (untuk order yang dibuat sebelum fitur countdown ada)."""
+    base = order.get("karuhun_caption_base")
+    if base:
+        return base
+    return ("💳 Pembayaran QRIS (otomatis)\n"
+            "\n"
+            "Pesanan: %s\n"
+            "Produk: %s - %s akun\n"
+            "\n"
+            "Scan kode QRIS di bawah ini. QRIS berlaku 15 menit.\n"
+            "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
+            "Bayar dengan nominal yang TEPAT seperti di bawah (termasuk kode uniknya).\n"
+            "\n"
+            "Ketik /batal untuk membatalkan pesanan ini." % (
+                html.escape(order.get("order_id") or ""),
+                html.escape(order.get("product_name") or ""),
+                order.get("quantity") or 0))
+
+
 def karuhun_poll_once():
     """Satu putaran polling order awaiting_karuhun: bayar -> penuhi,
     kedaluwarsa -> tandai expired + tawarkan QRIS baru. Dipisah dari
@@ -1266,6 +1288,21 @@ def karuhun_poll_once():
                          "Tekan tombol di bawah untuk buat QRIS baru, atau batalkan." % o["order_id"],
                          reply_markup=kb)
             continue
+        # Countdown (Sendy, 1 Des 2026): update caption foto QRIS tiap
+        # menit supaya pembeli tahu sisa waktu. Hanya edit kalau angka
+        # menit berubah, supaya hemat panggilan API. QRIS yang
+        # kedaluwarsa sudah otomatis dipudarkan/dihapus di cabang atas
+        # (fade_qris), jadi tidak ada QRIS basi yang tertinggal.
+        remain = exp - now
+        mins = (remain + 59) // 60
+        if mins != o.get("karuhun_countdown_min"):
+            o["karuhun_countdown_min"] = mins
+            save_orders(orders)
+            base = karuhun_caption_base(o)
+            qid = o.get("qris_message_id")
+            if base and qid:
+                new_cap = base + "\n\n⏳ Sisa waktu: %s menit" % mins
+                edit_message_caption(o["buyer_chat_id"], qid, new_cap, parse_mode="HTML")
         token = o.get("karuhun_token")
         if not token:
             continue
@@ -3247,6 +3284,11 @@ def show_karuhun_qris(chat_id, order, orders):
                "\n"
                "Ketik /batal untuk membatalkan pesanan ini." % (
                    html.escape(order_id), html.escape(product_name), quantity))
+    # Countdown (Sendy, 1 Des 2026): simpan caption dasar supaya poller
+    # bisa update angka sisa waktu tiap menit; tampilkan 15 menit di awal.
+    order["karuhun_caption_base"] = caption
+    order["karuhun_countdown_min"] = 15
+    caption = caption + "\n\n⏳ Sisa waktu: 15 menit"
     amount_text = ("💰 Total Bayar (Rp):\n"
                    "<pre>%s</pre>" % pay_amount)
     text = caption + "\n\n" + amount_text
