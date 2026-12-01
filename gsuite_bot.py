@@ -119,6 +119,29 @@ BALANCE_FILE = os.path.join(BASE_DIR, "balance_snapshot.json")
 # tidak mengulang pesan yang sama untuk penurunan saldo yang sama.
 LOW_BALANCE_WARN = 30000
 LOW_BALANCE_FILE = os.path.join(BASE_DIR, "low_balance_warned.json")
+# Batal otomatis order yang ditinggal (review 2 Des 2026): order di
+# layar pilih bayar / menunggu bukti bayar yang tidak ada aktivitas
+# selama 2 jam dibatalkan sendiri supaya pembeli bisa order lagi
+# (sebelumnya order menggantung 11-34 jam dan pembeli tidak bisa
+# bikin order baru, dikira bot rusak).
+STALE_ORDER_TIMEOUT = 7200  # 2 jam (detik)
+STALE_ORDER_SWEEP_INTERVAL = 600  # sapuan tiap 10 menit
+STALE_ORDER_STATUSES = ("awaiting_payment_choice", "awaiting_proof")
+# Pengingat QRIS Karuhun sekali (review 2 Des 2026): QRIS hanya hidup
+# 15 menit, jadi pengingat dikirim 10 menit setelah QRIS dibuat
+# (tinggal ~5 menit), BUKAN 45 menit — pada 45 menit QRIS sudah lama
+# kedaluwarsa dan order tidak lagi awaiting_karuhun, pengingat tidak
+# akan pernah sampai. Penanda karuhun_reminded di order mencegah spam.
+KARUHUN_REMIND_AFTER = 600  # 10 menit (detik) setelah karuhun_created_at
+# Provider Karuhun bisa diganti dari /admin tanpa ubah .env / restart
+# (review 2 Des 2026): pilihan disimpan di file ini; .env tetap jadi
+# default kalau file tidak ada / isinya tidak valid.
+KARUHUN_PROVIDER_FILE = os.path.join(BASE_DIR, "karuhun_provider.json")
+KARUHUN_PROVIDER_CHOICES = ("shopee:shopee-1", "custom:dana-1")
+KARUHUN_PROVIDER_NAMES = {"shopee:shopee-1": "ShopeePay",
+                          "custom:dana-1": "DANA"}
+# Penanda laporan mingguan/bulanan yang sudah dikirim (review 2 Des 2026).
+PERIOD_REPORT_FILE = os.path.join(BASE_DIR, "period_report_sent.json")
 PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
 FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
@@ -2076,6 +2099,35 @@ def karuhun_request(method, path, body=None, timeout=30, extra_headers=None):
         return {"ok": False, "error": "karuhun request gagal: %s" % e}
 
 
+def get_karuhun_provider():
+    """Provider Karuhun yang efektif (review 2 Des 2026): override dari
+    /admin (file karuhun_provider.json) didahulukan; kalau file tidak
+    ada / isinya bukan salah satu pilihan yang dikenal, pakai nilai
+    .env (KARUHUN_PROVIDER). Dipakai transaksi baru tanpa restart."""
+    try:
+        stored = _load_json(KARUHUN_PROVIDER_FILE, {})
+        sel = (stored or {}).get("provider") if isinstance(stored, dict) else None
+        if sel in KARUHUN_PROVIDER_CHOICES:
+            return sel
+    except Exception:
+        pass
+    return KARUHUN_PROVIDER
+
+
+def set_karuhun_provider(selector):
+    """Simpan pilihan provider Karuhun dari /admin. Balik True kalau
+    tersimpan, False kalau selector tidak dikenal (tidak diubah)."""
+    if selector not in KARUHUN_PROVIDER_CHOICES:
+        return False
+    try:
+        _save_json(KARUHUN_PROVIDER_FILE, {"provider": selector,
+                                           "at": int(time.time())})
+        return True
+    except Exception as e:
+        log("simpan provider Karuhun gagal: %s" % e)
+        return False
+
+
 def karuhun_create_transaction(order):
     """Buat QRIS dinamis Karuhun untuk satu order. Nominal yang diminta
     = manual_total (target = harga + 7% modal); Karuhun menambahkan
@@ -2087,7 +2139,7 @@ def karuhun_create_transaction(order):
     membuat QRIS baru."""
     body = {
         "amount": order.get("manual_total") or order.get("sell_total") or 0,
-        "provider": KARUHUN_PROVIDER,
+        "provider": get_karuhun_provider(),
         "description": "Order %s" % order.get("order_id"),
     }
     regen_n = int(order.get("karuhun_regen_count") or 0)
@@ -2259,6 +2311,12 @@ def karuhun_poll_once():
         _note_poll_failure("karuhun", "cek bayar tidak bisa dibaca")
     else:
         _note_poll_success("karuhun")
+    # Pengingat QRIS sekali (review 2 Des 2026): poll jalan tiap 30
+    # detik, jadi pengingat 10 menit terkirim tepat waktu.
+    try:
+        karuhun_reminder_once(now)
+    except Exception as e:
+        log("karuhun reminder error %s" % e)
     # K13: cek order yang BARU dibatalkan — pembeli bisa saja membayar
     # QRIS-nya setelah menekan Batalkan (token Karuhun masih hidup
     # sampai TTL). Kalau ada pembayaran terlambat, pulihkan ordernya.
@@ -2304,6 +2362,50 @@ def _karuhun_check_cancelled_orders(now):
                          "Order dipulihkan otomatis, akun akan dibuat." % (
                              o["order_id"], rp(o.get("karuhun_amount") or 0)))
         _queue_fulfill(o["order_id"], "karuhun")
+
+
+def karuhun_reminder_once(now=None):
+    """Satu pengingat sopan per order (review 2 Des 2026): order
+    awaiting_karuhun yang QRIS-nya dibuat >= 10 menit lalu tapi belum
+    dibayar diingatkan sekali bahwa QRIS tinggal ~5 menit, lalu
+    ditandai karuhun_reminded supaya tidak diulang. QRIS hidup 15
+    menit, jadi pengingat 10 menit adalah saat yang tepat. Balik
+    jumlah pengingat yang dikirim."""
+    now = int(time.time()) if now is None else int(now)
+    try:
+        orders = load_orders()
+    except Exception:
+        return 0
+    reminded = 0
+    for o in list(orders):
+        if o.get("status") != "awaiting_karuhun":
+            continue
+        if o.get("karuhun_reminded"):
+            continue
+        try:
+            created = int(o.get("karuhun_created_at") or o.get("created_at") or 0)
+        except Exception:
+            continue
+        if not created or now - created < KARUHUN_REMIND_AFTER:
+            continue
+        fresh = find_order(load_orders(), o["order_id"])
+        if not fresh or fresh.get("status") != "awaiting_karuhun" \
+                or fresh.get("karuhun_reminded"):
+            continue
+        fresh["karuhun_reminded"] = True
+        save_one_order(fresh)
+        reminded += 1
+        log("karuhun reminder: order %s diingatkan sekali (QRIS tinggal ~5 menit)"
+            % fresh["order_id"])
+        try:
+            send_message(fresh.get("buyer_chat_id"),
+                         "⏰ Pengingat: QRIS pesanan %s tinggal sekitar 5 menit lagi. "
+                         "Segera bayar sesuai nominal yang tampil, atau ketik /batal "
+                         "kalau tidak jadi." % fresh["order_id"])
+        except Exception as e:
+            log("karuhun reminder: kabari pembeli %s gagal: %s"
+                % (fresh["order_id"], e))
+    return reminded
 
 
 def karuhun_poll_loop():
@@ -3723,6 +3825,258 @@ def daily_summary_loop():
             time.sleep(60)
 
 
+# ---------------- Batal otomatis order yang ditinggal ----------------
+# Review 2 Des 2026: order di layar pilih bayar / menunggu bukti bayar
+# yang tidak ada aktivitas selama 2 jam dibatalkan sendiri supaya
+# pembeli bisa order lagi (sebelumnya menggantung 11-34 jam dan
+# pembeli tidak bisa bikin order baru). Hanya status yang BELUM bayar;
+# awaiting_karuhun/awaiting_admin/auto_paid/placing_order/done TIDAK
+# pernah disentuh di sini. Anchor waktu = created_at (order tidak
+# punya updated_at; status yang tidak dibayar tidak berubah tanpa
+# interaksi pembeli, jadi created_at sudah cukup).
+def stale_order_sweep_once(now=None):
+    """Satu sapuan: batalkan order awaiting_payment_choice /
+    awaiting_proof yang berumur > 2 jam, kabari pembelinya sekali.
+    Balik jumlah order yang dibatalkan."""
+    now = int(time.time()) if now is None else int(now)
+    try:
+        orders = load_orders()
+    except Exception:
+        return 0
+    cancelled = 0
+    for o in list(orders):
+        if o.get("status") not in STALE_ORDER_STATUSES:
+            continue
+        try:
+            created = int(o.get("created_at") or 0)
+        except Exception:
+            continue
+        if not created or now - created <= STALE_ORDER_TIMEOUT:
+            continue
+        fresh = find_order(load_orders(), o["order_id"])
+        if not fresh or fresh.get("status") not in STALE_ORDER_STATUSES:
+            continue
+        fresh["status"] = "cancelled"
+        fresh["cancelled_at"] = now
+        save_one_order(fresh)
+        cancelled += 1
+        log("stale sweep: order %s dibatalkan otomatis (status %s, umur %s detik)"
+            % (fresh["order_id"], o["status"], now - created))
+        try:
+            send_message(fresh.get("buyer_chat_id"),
+                         "Pesanan %s dibatalkan otomatis karena tidak ada aktivitas selama 2 jam. "
+                         "Kamu bisa order lagi kapan saja." % fresh["order_id"])
+        except Exception as e:
+            log("stale sweep: kabari pembeli %s gagal: %s"
+                % (fresh["order_id"], e))
+    return cancelled
+
+
+def stale_order_sweep_loop():
+    """Thread latar: sapu order yang ditinggal tiap 10 menit."""
+    while True:
+        try:
+            stale_order_sweep_once()
+        except Exception as e:
+            log("stale sweep error %s" % e)
+        time.sleep(STALE_ORDER_SWEEP_INTERVAL)
+
+
+# ---------------- Laporan mingguan & bulanan ----------------
+# Review 2 Des 2026, melengkapi ringkasan harian: tiap Senin 07.00 WIB
+# kirim total minggu lalu, tiap tanggal 1 07.00 WIB kirim total bulan
+# lalu (order selesai, pemasukan, untung = pemasukan - modal). Reuse
+# build_daily_summary_text untuk stok/saldo; untung dihitung di sini.
+def _period_done_stats(orders, start, end):
+    """(jumlah order done, pemasukan Rp, modal Rp) dalam [start, end)
+    WIB. Pemasukan = pay_total (fallback karuhun_amount); modal =
+    modal_total order done. Dipakai laporan mingguan/bulanan."""
+    done = []
+    for o in orders:
+        if not isinstance(o, dict) or o.get("status") != "done":
+            continue
+        try:
+            cat = int(o.get("created_at") or 0)
+        except Exception:
+            continue
+        if start <= cat < end:
+            done.append(o)
+    revenue = 0
+    modal = 0
+    for o in done:
+        amt = o.get("pay_total")
+        if amt is None:
+            amt = o.get("karuhun_amount")
+        try:
+            revenue += int(amt or 0)
+        except Exception:
+            pass
+        try:
+            modal += int(o.get("modal_total") or 0)
+        except Exception:
+            pass
+    return len(done), revenue, modal
+
+
+def _stock_parts_text(balance, products):
+    """Bagian 'Stok: ...' yang sama dengan ringkasan harian (angka
+    efektif, dibatasi saldo). Dipakai laporan mingguan/bulanan."""
+    stock_parts = []
+    for pid, label in (("regular_1d", "1 Hari"), ("regular_3d", "3 Hari"),
+                       ("regular_7d", "7 Hari"), ("hotmail", "Hotmail")):
+        p = find_product(products, pid) if products else None
+        if p is None:
+            stock_parts.append("%s -" % label)
+        else:
+            stock_parts.append("%s %s" % (label, fmt_n(effective_stock(p, balance))))
+    return ", ".join(stock_parts)
+
+
+def build_period_summary_text(done_count, revenue, modal, label, balance, products):
+    """Teks laporan mingguan/bulanan untuk admin. `label` misal
+    '24-30 Nov' / 'Nov 2026'. Untung = pemasukan - modal."""
+    bal_txt = "tidak diketahui" if balance is None else rp(balance)
+    return ("📊 Ringkasan %s: %s order selesai, pemasukan %s, untung %s. "
+            "Saldo supplier %s. Stok: %s." % (
+                label, fmt_n(done_count), rp(revenue), rp(revenue - modal),
+                bal_txt, _stock_parts_text(balance, products)))
+
+
+def _last_week_bounds(epoch=None):
+    """Batas epoch [awal, akhir) minggu lalu (Senin-Senin) WIB."""
+    now = time.time() if epoch is None else epoch
+    t = time.gmtime(now + WIB_OFFSET)
+    start_today = calendar.timegm((t.tm_year, t.tm_mon, t.tm_mday,
+                                   0, 0, 0, 0, 0, 0)) - WIB_OFFSET
+    monday = start_today - t.tm_wday * 86400
+    return monday - 7 * 86400, monday
+
+
+def _last_month_bounds(epoch=None):
+    """Batas epoch [awal, akhir) bulan lalu WIB."""
+    now = time.time() if epoch is None else epoch
+    t = time.gmtime(now + WIB_OFFSET)
+    first_this = calendar.timegm((t.tm_year, t.tm_mon, 1,
+                                  0, 0, 0, 0, 0, 0)) - WIB_OFFSET
+    if t.tm_mon == 1:
+        py, pm = t.tm_year - 1, 12
+    else:
+        py, pm = t.tm_year, t.tm_mon - 1
+    first_prev = calendar.timegm((py, pm, 1, 0, 0, 0, 0, 0, 0)) - WIB_OFFSET
+    return first_prev, first_this
+
+
+def _week_label(start, end):
+    """Label minggu '24-30 Nov' (awal-akhir WIB)."""
+    a = time.gmtime(start + WIB_OFFSET)
+    b = time.gmtime(end - 1 + WIB_OFFSET)
+    if a.tm_mon == b.tm_mon:
+        return "%d-%d %s" % (a.tm_mday, b.tm_mday, BULAN_ID[a.tm_mon - 1][:3])
+    return "%d %s-%d %s" % (a.tm_mday, BULAN_ID[a.tm_mon - 1][:3],
+                            b.tm_mday, BULAN_ID[b.tm_mon - 1][:3])
+
+
+def _month_label(start):
+    """Label bulan 'Nov 2026' (awal bulan WIB)."""
+    t = time.gmtime(start + WIB_OFFSET)
+    return "%s %s" % (BULAN_ID[t.tm_mon - 1], t.tm_year)
+
+
+def _send_period_summary(start, end, label, now=None):
+    """Kirim satu laporan periode ke admin. Balik teks yang dikirim."""
+    try:
+        orders = load_orders()
+    except Exception:
+        orders = []
+    count, revenue, modal = _period_done_stats(orders, start, end)
+    try:
+        balance = refresh_balance_snapshot()
+    except Exception:
+        balance = load_balance_snapshot()
+    try:
+        products = get_products(force=True)
+    except Exception:
+        products = None
+    text = build_period_summary_text(count, revenue, modal, label, balance, products)
+    log("laporan periode: %s" % text)
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID, text)
+    return text
+
+
+def send_weekly_summary(now=None):
+    """Kirim ringkasan minggu lalu (Senin-Senin WIB) ke admin."""
+    start, end = _last_week_bounds(now)
+    return _send_period_summary(start, end,
+                                "minggu lalu (%s)" % _week_label(start, end), now)
+
+
+def send_monthly_summary(now=None):
+    """Kirim ringkasan bulan lalu (WIB) ke admin."""
+    start, end = _last_month_bounds(now)
+    return _send_period_summary(start, end,
+                                "bulan lalu (%s)" % _month_label(start), now)
+
+
+def _period_report_sent():
+    """Penanda laporan mingguan/bulanan yang sudah dikirim
+    {\"weekly\": \"YYYY-MM-DD\", \"monthly\": \"YYYY-MM\"}."""
+    try:
+        stored = _load_json(PERIOD_REPORT_FILE, {})
+        return stored if isinstance(stored, dict) else {}
+    except Exception:
+        return {}
+
+
+def _mark_period_report_sent(kind, key):
+    try:
+        stored = _period_report_sent()
+        stored[kind] = key
+        _save_json(PERIOD_REPORT_FILE, stored)
+    except Exception as e:
+        log("simpan penanda laporan gagal: %s" % e)
+
+
+def periodic_report_check(now=None):
+    """Cek & kirim laporan mingguan/bulanan yang jatuh tempo. Senin
+    WIB (setelah 07.00) -> minggu lalu; tanggal 1 WIB (setelah 07.00)
+    -> bulan lalu. Tiap periode hanya dikirim sekali (penanda persisten
+    supaya restart bot tidak mengulang). Balik daftar yang dikirim."""
+    now = time.time() if now is None else now
+    t = time.gmtime(now + WIB_OFFSET)
+    if t.tm_hour < DAILY_SUMMARY_HOUR_WIB:
+        return []
+    sent = _period_report_sent()
+    done = []
+    if t.tm_wday == 0:  # Senin
+        start, _ = _last_week_bounds(now)
+        key = time.strftime("%Y-%m-%d", time.gmtime(start + WIB_OFFSET))
+        if sent.get("weekly") != key:
+            send_weekly_summary(now)
+            _mark_period_report_sent("weekly", key)
+            done.append("weekly")
+    if t.tm_mday == 1:  # tanggal 1
+        start, _ = _last_month_bounds(now)
+        key = time.strftime("%Y-%m", time.gmtime(start + WIB_OFFSET))
+        if sent.get("monthly") != key:
+            send_monthly_summary(now)
+            _mark_period_report_sent("monthly", key)
+            done.append("monthly")
+    return done
+
+
+def periodic_report_loop():
+    """Thread latar: cek laporan mingguan/bulanan tiap 10 menit
+    (tahan restart: kalau bot nyala lagi setelah 07.00 di hari Senin /
+    tanggal 1, laporan tetap terkirim di hari yang sama)."""
+    while True:
+        try:
+            periodic_report_check()
+        except Exception as e:
+            log("periodic report error %s" % e)
+        time.sleep(600)
+
+
 # ---------------- Auto-retry order gagal ----------------
 # Sendy 30 Nov 2026 18:56 WIB: kalau order gagal generate akun (misal
 # MM 502 / provisioning gagal), bot harus coba lagi OTOMATIS, jangan
@@ -4087,7 +4441,7 @@ def retry_failed_order(order_id):
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
-        _prov = (KARUHUN_PROVIDER or "").lower()
+        _prov = (get_karuhun_provider() or "").lower()
         if order.get("karuhun_amount"):
             _via_refund = "ShopeePay" if _prov.startswith("shopee") else ("DANA" if "dana" in _prov else "Karuhun")
         elif order.get("manual_total"):
@@ -4703,6 +5057,10 @@ def show_info(chat_id, username, message=None):
             "◈ Google Drive 15GB dan layanan Google lainnya (Gmail tidak bisa kirim/terima email)\n"
             "◈ Bisa buat uji coba aplikasi (tidak bisa mengaitkan pembayaran seperti GoPay)\n"
             "✦ Layanan sementara (harian), praktis, langsung siap pakai.\n"
+            "✦ Cara Pakai\n"
+            "◈ Login dengan email & password yang dikirim bot\n"
+            "◈ Akun aktif sesuai masa paket (1/3/7 hari)\n"
+            "◈ Gmail tidak bisa kirim/terima email\n"
             "\n"
             "BELI GSUITE PREMIUM")
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
@@ -4790,9 +5148,18 @@ def show_riwayat(chat_id, message=None):
                 wib_date_time_str(o.get("created_at") or 0),
                 HISTORY_STATUS.get(o.get("status"), o.get("status"))))
         text = "\n".join(lines)
-    edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
-        [("« Kembali", "menu", "primary")],
-    ]))
+    # Beli Lagi (review 2 Des 2026): ulangi pesanan terakhir yang
+    # selesai dalam satu ketuk.
+    _rows = []
+    _last_done = None
+    for _o in (mine or []):
+        if _o.get("status") == "done":
+            _last_done = _o
+            break
+    if _last_done is not None:
+        _rows.append([("🔄 Beli Lagi (pesanan terakhir)", "reorder:%s" % _last_done["order_id"], "success")])
+    _rows.append([("« Kembali", "menu", "primary")])
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(_rows))
 
 
 def show_stock(chat_id, message=None):
@@ -4889,26 +5256,33 @@ def show_admin_panel(chat_id):
         manual_status = "⏸ dijeda — tiap hari 07:00–15:00 WIB"
     else:
         manual_status = "✅ aktif — jeda tiap hari 07:00–15:00 WIB"
+    _prov_now = get_karuhun_provider()
+    _prov_name = KARUHUN_PROVIDER_NAMES.get(_prov_now, _prov_now)
+    _prov_other = ("custom:dana-1" if _prov_now == "shopee:shopee-1"
+                   else "shopee:shopee-1")
+    _prov_other_name = KARUHUN_PROVIDER_NAMES.get(_prov_other, _prov_other)
     text = ("🔧 Panel Admin\n"
             "\n"
             "Saldo reseller: %s (status %s)\n"
             "Stok live: Regular 1H %s, 3H %s, 7H %s, YouTube B %s, Hotmail %s\n"
             "Pesanan pending: %s\n"
             "QRIS Manual: %s\n"
+            "Provider Karuhun: %s\n"
             "Total pengguna: %s\n"
             "\n"
             "Jeda jualan: tap tombol produk untuk jeda / lanjutkan.\n"
             "Tombol admin: Restart Bot, Diagnosa QRIS, Status, Log Terakhir.\n"
-            "Perintah admin: /saldo, /stok, /users, /broadcast <pesan>, /resetorder <ID>" % (
+            "Perintah admin: /saldo, /stok, /users, /broadcast <pesan>, /resetorder <ID>, /laporan" % (
                 bal, status,
                 fmt_n((reg1 or {}).get("stock") or 0),
                 fmt_n((reg3 or {}).get("stock") or 0),
                 fmt_n((reg7 or {}).get("stock") or 0),
                 fmt_n((ytb or {}).get("stock") or 0),
                 fmt_n((hot or {}).get("stock") or 0),
-                len(pending), manual_status, n_users))
+                len(pending), manual_status, _prov_name, n_users))
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
+        [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
         [("⏸ Jeda Regular 7H" if not paused.get("regular_7d") else "▶️ Jual Regular 7H", "pause:regular_7d"),
@@ -5290,7 +5664,6 @@ def hotmail_summary_text(chat_id, qty):
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
              "✦ Total Produk: %s" % rp(sell_total),
-             "<i>◈ Garansi hanya jika akun tidak bisa login.</i>",
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
     if is_paused("hotmail"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
@@ -5302,7 +5675,8 @@ def hotmail_summary_text(chat_id, qty):
 
 def show_hotmail_intro(chat_id, message=None):
     """Layar HOTMAIL/OUTLOOK ala supplier UI baru: stok, minimal order,
-    harga, garansi, pilih jumlah."""
+    harga, pilih jumlah. (Tanpa janji garansi, sama dengan S&K toko:
+    review 2 Des 2026.)"""
     product = find_product(get_products(force=True), "hotmail")
     stock = product.get("stock") if product else 0
     sell_each = SELL_PRICE_PER_ACCOUNT["hotmail"]
@@ -5311,7 +5685,6 @@ def show_hotmail_intro(chat_id, message=None):
             "◈ Minimal order: 200 akun\n"
             "✦ Harga:\n"
             "• 200+ akun: %s/akun\n"
-            "◈ Garansi: hanya jika akun tidak bisa login. Refresh token / API / client_id rusak tidak bergaransi.\n"
             "Pilih jumlah akun:" % (fmt_n(stock), rp(sell_each)))
     kb = inline_keyboard([
         [("200", "ohq:200", "success")],
@@ -5414,6 +5787,36 @@ def show_payment_choice(chat_id, order, orders):
         save_orders(orders)
 
 
+def _other_available_text(products, exclude_pid):
+    """Teks produk lain yang masih tersedia (stok efektif > 0, sudah
+    dibatasi saldo) untuk pesan HABIS (review 2 Des 2026): pembeli
+    yang mau produk habis langsung tahu alternatifnya, misal
+    'Tapi 1 Hari masih ada 917 akun.' Kosong kalau tidak ada alternatif."""
+    if not products:
+        return ""
+    try:
+        balance = load_balance_snapshot()
+    except Exception:
+        balance = None
+    parts = []
+    for pid, label in (("regular_1d", "1 Hari"), ("regular_3d", "3 Hari"),
+                       ("regular_7d", "7 Hari"), ("hotmail", "Hotmail")):
+        if pid == exclude_pid:
+            continue
+        p = find_product(products, pid)
+        if p is None or not p.get("available"):
+            continue
+        try:
+            st = effective_stock(p, balance)
+        except Exception:
+            st = 0
+        if st and st > 0:
+            parts.append("%s masih ada %s akun" % (label, fmt_n(st)))
+    if not parts:
+        return ""
+    return "Tapi " + ", ".join(parts) + "."
+
+
 def show_dynamic_qris(chat_id, order, orders):
     """QRIS Otomatis (dinamis): buat pembayaran, kirim QR-nya, bot cek
     otomatis lewat polling. Provider dipilih otomatis: Karuhun kalau
@@ -5438,9 +5841,11 @@ def show_dynamic_qris(chat_id, order, orders):
         save_orders(orders)
         return False
     if not product.get("available") or (product.get("stock") or 0) < quantity:
-        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).\n"
+        _alt = _other_available_text(products, product_id)
+        _alt_txt = (" " + _alt) if _alt else ""
+        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s\n"
                      "Coba paket lain atau cek /stok lagi nanti." % (
-                         product.get("name") or product_name, product.get("stock"), quantity))
+                         product.get("name") or product_name, product.get("stock"), quantity, _alt_txt))
         order["status"] = "cancelled"
         save_orders(orders)
         return False
@@ -5900,11 +6305,13 @@ def _crypto_stock_gate(chat_id, order):
             or (product.get("stock") or 0) < (order.get("quantity") or 0):
         order["status"] = "cancelled"
         save_one_order(order)
-        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s). "
+        _alt = _other_available_text(products, order.get("product"))
+        _alt_txt = (" " + _alt) if _alt else ""
+        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s "
                      "Coba paket lain atau cek /stok lagi nanti." % (
                          order.get("product_name") or "Produk",
                          (product or {}).get("stock") or 0,
-                         order.get("quantity") or 0))
+                         order.get("quantity") or 0, _alt_txt))
         return False
     return True
 
@@ -6160,9 +6567,11 @@ def create_order_and_show_qris(chat_id, username):
                      "Coba lagi nanti atau cek paket lain." % product.get("name"))
         return
     if not product.get("available") or (product.get("stock") or 0) < quantity:
-        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).\n"
+        _alt = _other_available_text(products, product_id)
+        _alt_txt = (" " + _alt) if _alt else ""
+        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s\n"
                      "Coba paket lain atau cek /stok lagi nanti." % (
-                         product.get("name"), product.get("stock"), quantity))
+                         product.get("name"), product.get("stock"), quantity, _alt_txt))
         return
     # Cek saldo reseller DULU sebelum QRIS tampil: kalau saldo kurang,
     # pembeli tidak boleh sampai bayar. Dulu cek ini hanya ada saat admin
@@ -6378,6 +6787,14 @@ def format_account_line(account, password):
     return "%s:%s" % (a, password) if password else a
 
 
+# Panduan singkat saat akun dikirim (review 2 Des 2026): pembeli baru
+# sering bingung cara login dan masa aktif; Gmail memang tidak bisa
+# kirim/terima (batasan Google Workspace, bukan kerusakan akun).
+DELIVERY_GUIDE_TEXT = ("Cara pakai: login dengan email & password di atas. "
+                       "Akun aktif sesuai masa di atas. "
+                       "Gmail tidak bisa kirim/terima email.")
+
+
 def deliver_accounts(order):
     """Kirim akun ke pembeli. Balik True kalau akun berhasil terkirim
     (file atau minimal satu chunk teks), False kalau semua pengiriman
@@ -6490,9 +6907,11 @@ def deliver_accounts(order):
                              len(accounts)))
         return False
     send_message(chat_id,
-                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar." % (dur if dur else "-"),
+                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar.\n\n%s" % (
+                     dur if dur else "-", DELIVERY_GUIDE_TEXT),
                  reply_markup=inline_keyboard([
                      [("👁 Lihat Email Saja", "emails:%s" % order["order_id"], "primary")],
+                     [("🔄 Beli Lagi", "reorder:%s" % order["order_id"], "success")],
                      [("📄 Syarat & Ketentuan", "sk", "primary")],
                  ]))
     return True
@@ -6807,7 +7226,7 @@ def _fulfill_paid_order_inner(order_id, source):
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         if source == "karuhun":
-            _prov = (KARUHUN_PROVIDER or "").lower()
+            _prov = (get_karuhun_provider() or "").lower()
             if _prov.startswith("shopee"):
                 _via = "Karuhun (ShopeePay)"
             elif _prov.startswith("gopay"):
@@ -7418,6 +7837,13 @@ def handle_message(msg):
                          [("❌ Batal", "reset:cancel:%s" % order["order_id"])],
                      ]))
         return
+    if cmd == "/laporan":
+        if not _is_admin_message(msg):
+            send_message(chat_id, "Perintah ini hanya untuk admin.")
+            return
+        send_weekly_summary()
+        send_monthly_summary()
+        return
     # Input yang ditunggu (nama custom / password) didahulukan.
     if text and handle_input_state(chat_id, username, text):
         return
@@ -7427,6 +7853,41 @@ def handle_message(msg):
             return
     send_message(chat_id, "Ketik /start untuk lihat menu dan order.",
                  reply_markup=main_menu_keyboard())
+
+
+# ---------- Beli Lagi (review 2 Des 2026) ----------
+# Pembeli lama tidak perlu mengulang semua langkah: tombol "🔄 Beli
+# Lagi" mengulang produk + jumlah terakhir dalam satu ketuk. Harga
+# tetap harga normal saat itu (promo hanya kalau pembeli masih
+# memenuhi syarat — show_gsuite_order yang menentukannya), dan cek
+# stok/saldo tetap jalan saat tekan Bayar seperti order biasa.
+REORDER_DUR = {"regular_1d": "1", "regular_3d": "3", "regular_7d": "7"}
+
+
+def _reorder_params(chat_id, order):
+    """Parameter ulangi order (produk, jumlah, durasi, tipe) atau None
+    kalau order bukan milik pembeli ini / produknya tidak bisa diulang
+    (YouTube B dijeda permanen). Dipisah supaya bisa dites."""
+    if not isinstance(order, dict):
+        return None
+    if order.get("buyer_chat_id") != chat_id:
+        return None
+    pid = order.get("product")
+    try:
+        qty = int(order.get("quantity") or 0)
+    except Exception:
+        qty = 0
+    if pid == "hotmail":
+        if qty < MIN_HOTMAIL_QTY:
+            return None
+        return {"product": "hotmail", "quantity": qty, "dur": None,
+                "tipe": order.get("tipe") or "urut"}
+    if pid in REORDER_DUR:
+        if qty < MIN_GSUITE_QTY:
+            return None
+        return {"product": pid, "quantity": qty, "dur": REORDER_DUR[pid],
+                "tipe": order.get("tipe") or "urut"}
+    return None
 
 
 def handle_callback(query):
@@ -7562,6 +8023,25 @@ def handle_callback(query):
         send_message(chat_id, note)
         show_admin_panel(chat_id)
         return
+    if data == "karuhun_provider:switch":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa ganti provider Karuhun.")
+            return
+        _cur = get_karuhun_provider()
+        _new = ("custom:dana-1" if _cur == "shopee:shopee-1"
+                else "shopee:shopee-1")
+        if set_karuhun_provider(_new):
+            send_message(chat_id,
+                         "Provider Karuhun diganti: %s → %s. "
+                         "Transaksi baru langsung memakai %s, tanpa restart." % (
+                             KARUHUN_PROVIDER_NAMES.get(_cur, _cur),
+                             KARUHUN_PROVIDER_NAMES.get(_new, _new),
+                             KARUHUN_PROVIDER_NAMES.get(_new, _new)))
+            log("admin ganti provider Karuhun: %s -> %s" % (_cur, _new))
+        else:
+            send_message(chat_id, "Gagal ganti provider Karuhun. Coba lagi.")
+        show_admin_panel(chat_id)
+        return
     if data == "settings":
         show_settings(chat_id, message=msg)
         return
@@ -7601,6 +8081,20 @@ def handle_callback(query):
         return
     if data == "order_hotmail":
         show_hotmail_intro(chat_id, message=msg)
+        return
+    if data.startswith("reorder:"):
+        _oid = data.split(":", 1)[1]
+        _order = find_order(load_orders(), _oid)
+        _params = _reorder_params(chat_id, _order) if _order else None
+        if not _params:
+            send_message(chat_id, "Pesanan itu tidak bisa diulangi. Silakan order baru dari menu.")
+            return
+        if _params["product"] == "hotmail":
+            show_hotmail_order(chat_id, qty=_params["quantity"], message=msg)
+        else:
+            show_gsuite_order(chat_id, qty=_params["quantity"],
+                              dur=_params["dur"], tipe=_params["tipe"],
+                              message=msg)
         return
     if data.startswith("oq:"):
         try:
@@ -8057,7 +8551,7 @@ def main():
         print("IPAYMU: %s (%s)" % ("AKTIF" if IPAYMU_ENABLED else "NONAKTIF",
                                     "production" if IPAYMU_PRODUCTION else "sandbox"))
         print("KARUHUN_API_KEY: %s" % ("ADA" if KARUHUN_API_KEY else "KOSONG"))
-        print("KARUHUN_PROVIDER: %s" % KARUHUN_PROVIDER)
+        print("KARUHUN_PROVIDER: %s (efektif)" % get_karuhun_provider())
         print("KARUHUN: %s" % ("AKTIF" if KARUHUN_ENABLED else "NONAKTIF"))
         print("MANUAL_QRIS: %s" % ("AKTIF" if MANUAL_QRIS_ENABLED else "NONAKTIF"))
         print("2328_PROJECT_ID: %s" % ("ADA" if PAY2328_PROJECT_ID else "KOSONG"))
@@ -8111,7 +8605,7 @@ def main():
         return 2
     # Log gateway mana yang benar-benar aktif, tanpa nilai rahasia (S20).
     log("gateway aktif: karuhun=%s (provider %s), ipaymu=%s, 2328=%s, manual_qris=%s" % (
-        "YA" if KARUHUN_ENABLED else "TIDAK", KARUHUN_PROVIDER,
+        "YA" if KARUHUN_ENABLED else "TIDAK", get_karuhun_provider(),
         "YA" if IPAYMU_ENABLED else "TIDAK",
         "YA" if PAY2328_ENABLED else "TIDAK",
         "YA" if MANUAL_QRIS_ENABLED else "TIDAK"))
@@ -8148,6 +8642,10 @@ def main():
     log("stock sync jalan tiap %s detik" % STOCK_SYNC_INTERVAL)
     threading.Thread(target=daily_summary_loop, daemon=True).start()
     log("ringkasan harian jalan tiap 07.00 WIB")
+    threading.Thread(target=stale_order_sweep_loop, daemon=True).start()
+    log("batal otomatis order ditinggal jalan tiap %s detik" % STALE_ORDER_SWEEP_INTERVAL)
+    threading.Thread(target=periodic_report_loop, daemon=True).start()
+    log("laporan mingguan/bulanan jalan (Senin + tanggal 1, 07.00 WIB)")
     threading.Thread(target=failed_order_retry_loop, daemon=True).start()
     log("auto-retry order gagal jalan tiap %s detik (maks %sx)" % (
         AUTO_RETRY_INTERVAL, AUTO_RETRY_MAX))
@@ -8163,7 +8661,7 @@ def main():
         log("ipaymu reconcile jalan tiap %s detik" % IPAYMU_RECONCILE_INTERVAL)
     if KARUHUN_ENABLED:
         threading.Thread(target=karuhun_poll_loop, daemon=True).start()
-        log("karuhun poll jalan tiap 30 detik (provider %s)" % KARUHUN_PROVIDER)
+        log("karuhun poll jalan tiap 30 detik (provider %s)" % get_karuhun_provider())
         threading.Thread(target=karuhun_reconcile_loop, daemon=True).start()
         log("karuhun reconcile jalan tiap %s detik" % KARUHUN_RECONCILE_INTERVAL)
     if is_dynamic_enabled():
