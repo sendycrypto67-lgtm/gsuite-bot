@@ -712,8 +712,12 @@ def cancel_pending_order(chat_id, button_message_id=None):
     cek sekali lagi apakah pembeli sudah membayar: kalau sudah terbayar,
     TOLAK pembatalan (uang sudah masuk, akun sedang dibuat) dan beri
     tahu pembeli — jangan sampai uang masuk tapi akun tidak dibuat
-    (audit 1 Des 2026, temuan T2). Kalau ditolak, status order TIDAK
-    diubah dan pemanggil harus mengecek status == 'cancelled' dulu."""
+    (audit 1 Des 2026, temuan T2). Aturan Sendy 2 Des 2026: begitu uang
+    sudah masuk (DANA/ShopeePay), pembeli TIDAK BISA batalkan order
+    lagi — order placing_order (lagi diproses ke supplier) dan
+    awaiting_admin yang sudah dibayar (auto_paid) selalu ditolak
+    batalnya. Kalau ditolak, status order TIDAK diubah dan pemanggil
+    harus mengecek status == 'cancelled' dulu."""
     orders = load_orders()
     order = find_pending_order(orders, chat_id)
     if not order:
@@ -741,6 +745,18 @@ def cancel_pending_order(chat_id, button_message_id=None):
                          "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
                          "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
             return order
+    # Aturan Sendy 2 Des 2026: begitu uang sudah masuk, pembeli TIDAK
+    # BISA batalkan order lagi. placing_order = sudah dibayar dan lagi
+    # diproses ke supplier; awaiting_admin + auto_paid = sudah dibayar
+    # (Karuhun/iPaymu) tapi menunggu saldo reseller cukup. Keduanya
+    # ditolak batalnya. Order Manual yang belum dikonfirmasi admin
+    # (awaiting_admin tanpa auto_paid) dan yang belum dibayar tetap
+    # bisa dibatalkan seperti biasa.
+    if st == "placing_order" or (st == "awaiting_admin" and order.get("auto_paid")):
+        send_message(chat_id,
+                     "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
+                     "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
+        return order
     order["status"] = "cancelled"
     save_orders(orders)
     fade_qris(chat_id, order, button_message_id=button_message_id)
