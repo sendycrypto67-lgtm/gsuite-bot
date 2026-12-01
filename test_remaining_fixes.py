@@ -472,6 +472,248 @@ check("F4 0 order kemarin tetap kirim",
       len(sent_s) == 1 and "0 order selesai" in sent_s[0][1],
       "sent=%s" % [t[:60] for _, t in sent_s])
 
+# ---------- REVIEW 2 Des 2026: 8 perbaikan (R1-R8) ----------
+_tmpdir2 = tempfile.mkdtemp()
+_now_r = calendar.timegm((2026, 12, 2, 5, 0, 0))  # 2 Des 2026 12:00 WIB
+
+# R1: batal otomatis order yang ditinggal (2 jam).
+b.ORDERS_FILE = os.path.join(_tmpdir2, "orders_r1.json")
+_r1 = [
+    {"order_id": "GSB-R1A", "status": "awaiting_payment_choice", "buyer_chat_id": 111,
+     "created_at": _now_r - 3 * 3600},
+    {"order_id": "GSB-R1B", "status": "awaiting_payment_choice", "buyer_chat_id": 222,
+     "created_at": _now_r - 30 * 60},
+    {"order_id": "GSB-R1C", "status": "awaiting_proof", "buyer_chat_id": 333,
+     "created_at": _now_r - 5 * 3600},
+    {"order_id": "GSB-R1D", "status": "awaiting_karuhun", "buyer_chat_id": 444,
+     "created_at": _now_r - 3 * 3600, "karuhun_created_at": _now_r - 3 * 3600},
+    {"order_id": "GSB-R1E", "status": "done", "buyer_chat_id": 555,
+     "created_at": _now_r - 10 * 3600},
+]
+b._save_json(b.ORDERS_FILE, _r1)
+sent_r1 = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_r1.append((cid, text)) or {"ok": True}
+check("R1 sapuan batalkan 2 order basi", b.stale_order_sweep_once(now=_now_r) == 2)
+_after = {o["order_id"]: o for o in b.load_orders()}
+check("R1 awaiting_payment_choice 3 jam -> cancelled",
+      _after["GSB-R1A"]["status"] == "cancelled" and _after["GSB-R1A"].get("cancelled_at") == _now_r)
+check("R1 awaiting_proof 5 jam -> cancelled",
+      _after["GSB-R1C"]["status"] == "cancelled")
+check("R1 order 30 menit tidak disentuh",
+      _after["GSB-R1B"]["status"] == "awaiting_payment_choice")
+check("R1 awaiting_karuhun tidak disentuh",
+      _after["GSB-R1D"]["status"] == "awaiting_karuhun")
+check("R1 done tidak disentuh", _after["GSB-R1E"]["status"] == "done")
+check("R1 pembeli dikabari 2x",
+      len(sent_r1) == 2 and all("dibatalkan otomatis" in t for _, t in sent_r1)
+      and all("bisa order lagi" in t for _, t in sent_r1),
+      "sent=%s" % sent_r1)
+check("R1 sapuan kedua 0 (idempotent)", b.stale_order_sweep_once(now=_now_r) == 0)
+
+# R2: pengingat QRIS Karuhun sekali (10 menit setelah dibuat).
+b.ORDERS_FILE = os.path.join(_tmpdir2, "orders_r2.json")
+_r2 = [
+    {"order_id": "GSB-R2A", "status": "awaiting_karuhun", "buyer_chat_id": 111,
+     "created_at": _now_r - 660, "karuhun_created_at": _now_r - 660},
+    {"order_id": "GSB-R2B", "status": "awaiting_karuhun", "buyer_chat_id": 222,
+     "created_at": _now_r - 300, "karuhun_created_at": _now_r - 300},
+    {"order_id": "GSB-R2C", "status": "expired_karuhun", "buyer_chat_id": 333,
+     "created_at": _now_r - 660, "karuhun_created_at": _now_r - 660},
+    {"order_id": "GSB-R2D", "status": "awaiting_karuhun", "buyer_chat_id": 444,
+     "created_at": _now_r - 660, "karuhun_created_at": _now_r - 660,
+     "karuhun_reminded": True},
+]
+b._save_json(b.ORDERS_FILE, _r2)
+sent_r2 = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_r2.append((cid, text)) or {"ok": True}
+check("R2 pengingat dikirim 1x", b.karuhun_reminder_once(now=_now_r) == 1)
+_after2 = {o["order_id"]: o for o in b.load_orders()}
+check("R2 order 11 menit ditandai reminded",
+      _after2["GSB-R2A"].get("karuhun_reminded") is True)
+check("R2 order 5 menit belum diingatkan",
+      not _after2["GSB-R2B"].get("karuhun_reminded"))
+check("R2 isi pengingat menyebut 5 menit",
+      len(sent_r2) == 1 and sent_r2[0][0] == 111 and "5 menit" in sent_r2[0][1],
+      "sent=%s" % sent_r2)
+check("R2 pengingat kedua 0 (sekali saja)", b.karuhun_reminder_once(now=_now_r) == 0)
+
+# R3: Beli Lagi (parameter ulangi order).
+_r3 = {"order_id": "GSB-R3A", "status": "done", "buyer_chat_id": 111,
+       "product": "regular_3d", "quantity": 50, "tipe": "acak"}
+check("R3 reorder regular 3d 50 acak",
+      b._reorder_params(111, _r3) == {"product": "regular_3d", "quantity": 50,
+                                      "dur": "3", "tipe": "acak"})
+check("R3 reorder hotmail 200",
+      b._reorder_params(111, {"buyer_chat_id": 111, "product": "hotmail",
+                              "quantity": 200}) == {"product": "hotmail", "quantity": 200,
+                                                    "dur": None, "tipe": "urut"})
+check("R3 bukan pemilik -> None",
+      b._reorder_params(999, _r3) is None)
+check("R3 YouTube B tidak bisa diulang",
+      b._reorder_params(111, {"buyer_chat_id": 111, "product": "youtube_b_35d",
+                              "quantity": 20}) is None)
+check("R3 jumlah di bawah minimum -> None",
+      b._reorder_params(111, {"buyer_chat_id": 111, "product": "regular_1d",
+                              "quantity": 5}) is None)
+
+# R4: ganti provider Karuhun dari /admin (tanpa .env / restart).
+b.KARUHUN_PROVIDER_FILE = os.path.join(_tmpdir2, "karuhun_provider.json")
+check("R4 default = nilai .env kalau file belum ada",
+      b.get_karuhun_provider() == b.KARUHUN_PROVIDER)
+check("R4 set ke DANA berhasil", b.set_karuhun_provider("custom:dana-1") is True)
+check("R4 get sesudah set = DANA",
+      b.get_karuhun_provider() == "custom:dana-1")
+check("R4 set selector tidak dikenal ditolak",
+      b.set_karuhun_provider("gopay:aneh") is False)
+check("R4 get tetap DANA sesudah set gagal",
+      b.get_karuhun_provider() == "custom:dana-1")
+check("R4 set balik ke ShopeePay", b.set_karuhun_provider("shopee:shopee-1") is True)
+check("R4 get sesudah balik = ShopeePay",
+      b.get_karuhun_provider() == "shopee:shopee-1")
+
+# R5: janji garansi dihapus dari layar Hotmail.
+b.get_products = lambda force=False: [
+    {"id": "hotmail", "stock": 275, "raw_stock": 275, "available": True,
+     "price_per_account": 800, "name": "Hotmail/Outlook"}]
+check("R5 ringkasan Hotmail tanpa kata garansi",
+      "Garansi" not in b.hotmail_summary_text(111, 200)
+      and "garansi" not in b.hotmail_summary_text(111, 200),
+      "got %r" % b.hotmail_summary_text(111, 200))
+cap_r5 = []
+b.edit_nav = lambda cid, message, text, reply_markup=None, parse_mode=None, **kw: cap_r5.append(text)
+b.show_hotmail_intro(111)
+check("R5 intro Hotmail tanpa kata garansi",
+      cap_r5 and "Garansi" not in cap_r5[0] and "garansi" not in cap_r5[0],
+      "got %r" % (cap_r5[0] if cap_r5 else ""))
+
+# R6: pesan HABIS menyebut produk lain yang tersedia.
+b.load_balance_snapshot = lambda: 1000000
+_r6 = [{"id": "regular_1d", "stock": 917, "raw_stock": 917, "available": True,
+        "price_per_account": 150, "name": "Regular 1 Hari"},
+       {"id": "regular_3d", "stock": 0, "raw_stock": 0, "available": True,
+        "price_per_account": 350, "name": "Regular 3 Hari"},
+       {"id": "regular_7d", "stock": 0, "raw_stock": 0, "available": True,
+        "price_per_account": 550, "name": "Regular 7 Hari"},
+       {"id": "hotmail", "stock": 275, "raw_stock": 275, "available": True,
+        "price_per_account": 800, "name": "Hotmail"}]
+_txt6 = b._other_available_text(_r6, "regular_3d")
+check("R6 alternatif menyebut 1 Hari + Hotmail",
+      "1 Hari masih ada 917 akun" in _txt6 and "Hotmail masih ada 275 akun" in _txt6,
+      "got %r" % _txt6)
+check("R6 produk yang habis tidak disebut sebagai alternatif",
+      "3 Hari" not in _txt6, "got %r" % _txt6)
+check("R6 Hotmail di luar daftar alternatif",
+      "Hotmail" not in b._other_available_text(_r6, "hotmail")
+      and "1 Hari masih ada 917 akun" in b._other_available_text(_r6, "hotmail"))
+_r6_empty = [dict(p, stock=0, raw_stock=0) for p in _r6]
+check("R6 tidak ada alternatif -> teks kosong",
+      b._other_available_text(_r6_empty, "regular_1d") == "")
+check("R6 katalog kosong -> teks kosong",
+      b._other_available_text(None, "regular_1d") == "")
+
+# R7: laporan mingguan & bulanan.
+# Senin 7 Des 2026 08:00 WIB = 7 Des 01:00 UTC. Minggu lalu 30 Nov-6 Des.
+_now_mon = calendar.timegm((2026, 12, 7, 1, 0, 0))
+_ws, _we = b._last_week_bounds(_now_mon)
+check("R7 batas minggu lalu benar",
+      _ws == calendar.timegm((2026, 11, 29, 17, 0, 0))
+      and _we == calendar.timegm((2026, 12, 6, 17, 0, 0)),
+      "got %s..%s" % (_ws, _we))
+check("R7 label minggu '30 Nov-6 Des'",
+      b._week_label(_ws, _we) == "30 Nov-6 Des", "got %r" % b._week_label(_ws, _we))
+# Kam 3 Des 2026 08:00 WIB = 3 Des 01:00 UTC. Bulan lalu = November 2026.
+_now_dec3 = calendar.timegm((2026, 12, 3, 1, 0, 0))
+_ms, _me = b._last_month_bounds(_now_dec3)
+check("R7 batas bulan lalu benar",
+      _ms == calendar.timegm((2026, 10, 31, 17, 0, 0))
+      and _me == calendar.timegm((2026, 11, 30, 17, 0, 0)),
+      "got %s..%s" % (_ms, _me))
+check("R7 label bulan 'November 2026'",
+      b._month_label(_ms) == "November 2026", "got %r" % b._month_label(_ms))
+# Statistik periode: hanya done dalam rentang, untung = pemasukan - modal.
+_r7_orders = [
+    {"order_id": "GSB-W1", "status": "done", "buyer_chat_id": 1,
+     "created_at": calendar.timegm((2026, 12, 2, 3, 0, 0)),  # 2 Des 10:00 WIB
+     "pay_total": 4210, "modal_total": 3000},
+    {"order_id": "GSB-W2", "status": "done", "buyer_chat_id": 2,
+     "created_at": calendar.timegm((2026, 12, 7, 3, 0, 0)),  # 7 Des 10:00 WIB (di luar minggu lalu)
+     "pay_total": 2105, "modal_total": 1500},
+    {"order_id": "GSB-W3", "status": "cancelled", "buyer_chat_id": 3,
+     "created_at": calendar.timegm((2026, 12, 2, 3, 0, 0)),
+     "pay_total": 4210, "modal_total": 3000},
+]
+check("R7 statistik periode (1 done, Rp4.210, modal Rp3.000)",
+      b._period_done_stats(_r7_orders, _ws, _we) == (1, 4210, 3000),
+      "got %s" % (b._period_done_stats(_r7_orders, _ws, _we),))
+_txt7 = b.build_period_summary_text(1, 4210, 3000, "minggu lalu (30 Nov-6 Des)", 76000, _r6)
+check("R7 teks berisi jumlah + pemasukan + untung",
+      "1 order selesai" in _txt7 and "Rp4.210" in _txt7 and "Rp1.210" in _txt7,
+      "got %r" % _txt7)
+# Ujung-ke-ujung mingguan + bulanan (stub Telegram + data).
+b.ORDERS_FILE = os.path.join(_tmpdir2, "orders_r7.json")
+_r7m = [
+    {"order_id": "GSB-M1", "status": "done", "buyer_chat_id": 1,
+     "created_at": calendar.timegm((2026, 11, 15, 3, 0, 0)),  # 15 Nov 10:00 WIB
+     "pay_total": 2105, "modal_total": 1500},
+    {"order_id": "GSB-M2", "status": "done", "buyer_chat_id": 2,
+     "created_at": calendar.timegm((2026, 12, 2, 3, 0, 0)),  # 2 Des, di luar Nov
+     "pay_total": 4210, "modal_total": 3000},
+]
+b._save_json(b.ORDERS_FILE, _r7_orders)
+sent_r7 = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_r7.append((cid, text)) or {"ok": True}
+b.refresh_balance_snapshot = lambda: 76000
+b.get_products = lambda force=False: _r6
+b.send_weekly_summary(now=_now_mon)
+check("R7 mingguan terkirim (1 order, Rp4.210, untung Rp1.210)",
+      len(sent_r7) == 1 and "1 order selesai" in sent_r7[0][1]
+      and "Rp4.210" in sent_r7[0][1] and "Rp1.210" in sent_r7[0][1]
+      and "minggu lalu (30 Nov-6 Des)" in sent_r7[0][1], "sent=%s" % sent_r7)
+sent_r7.clear()
+b._save_json(b.ORDERS_FILE, _r7m)
+b.send_monthly_summary(now=_now_dec3)
+check("R7 bulanan terkirim (1 order Nov, Rp2.105, untung Rp605)",
+      len(sent_r7) == 1 and "1 order selesai" in sent_r7[0][1]
+      and "Rp2.105" in sent_r7[0][1] and "Rp605" in sent_r7[0][1]
+      and "bulan lalu (November 2026)" in sent_r7[0][1], "sent=%s" % sent_r7)
+# Penanda anti-duplikat: Senin 07:30 kirim sekali, ulangi -> tidak kirim.
+b.PERIOD_REPORT_FILE = os.path.join(_tmpdir2, "period_sent.json")
+sent_r7.clear()
+_now_mon0730 = calendar.timegm((2026, 12, 7, 0, 30, 0))  # Senin 07:30 WIB
+check("R7 Senin 07:30 -> kirim mingguan",
+      b.periodic_report_check(now=_now_mon0730) == ["weekly"], "sent=%s" % sent_r7)
+check("R7 cek ulang hari yang sama -> tidak kirim lagi",
+      b.periodic_report_check(now=_now_mon0730) == [])
+_now_tue = calendar.timegm((2026, 12, 1, 1, 0, 0))  # Sel 1 Des 08:00 WIB
+sent_r7.clear()
+check("R7 tanggal 1 -> kirim bulanan saja",
+      b.periodic_report_check(now=_now_tue) == ["monthly"], "sent=%s" % sent_r7)
+b.PERIOD_REPORT_FILE = os.path.join(_tmpdir2, "period_sent2.json")
+check("R7 sebelum 07:00 -> tidak kirim",
+      b.periodic_report_check(now=calendar.timegm((2026, 12, 7, 23, 0, 0))) == [])  # Senin 06:00 WIB
+
+# R8: panduan singkat saat akun dikirim.
+check("R8 teks panduan berisi cara pakai + Gmail",
+      "Cara pakai" in b.DELIVERY_GUIDE_TEXT
+      and "Gmail tidak bisa kirim/terima email" in b.DELIVERY_GUIDE_TEXT)
+b.ORDERS_FILE = os.path.join(_tmpdir2, "orders_r8.json")
+_o8 = {"order_id": "GSB-D1", "buyer_chat_id": 111, "product": "regular_1d",
+       "quantity": 2, "accounts": ["a1@x.com:pass1", "a2@x.com:pass2"],
+       "accounts_created": 2, "domain": "gommeil.com", "nama": "Test",
+       "password": "pw123", "tipe": "urut", "created_at": _now_r,
+       "expires_at": None}
+b._save_json(b.ORDERS_FILE, [_o8])
+sent_r8 = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_r8.append((cid, text, reply_markup)) or {"ok": True}
+b.send_document = lambda cid, path, caption=None: {"ok": True}
+check("R8 kirim akun berhasil", b.deliver_accounts(dict(_o8)) is True)
+_last = sent_r8[-1] if sent_r8 else ("", "", None)
+check("R8 pesan akhir berisi panduan cara pakai",
+      "Cara pakai" in _last[1], "got %r" % (_last[1][:120] if _last[1] else ""))
+check("R8 pesan akhir punya tombol Beli Lagi",
+      "reorder:GSB-D1" in json.dumps(_last[2] or {}),
+      "got %r" % (_last[2],))
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
