@@ -3315,8 +3315,17 @@ def create_order_and_show_qris(chat_id, username):
     # saja (tanpa fee iPaymu, tapi tetap mengandung biaya topup).
     topup_cost = modal_total * 7 // 100
     net_target = sell_total + topup_cost
-    pay_total, pay_fee = (ipaymu_gross_up(net_target) if IPAYMU_ENABLED
-                          else (net_target, 0))
+    # Harga Otomatis SELALU di-gross-up (fee iPaymu), walau dinamis
+    # sedang dijeda. Sebelumnya gross-up cuma dihitung kalau
+    # IPAYMU_ENABLED, jadi saat dijeda pay_total = net_target dan
+    # Otomatis tampil Rp4.210 sama persis dengan Manual (Sendy
+    # 1 Des 2026 12:55 WIB). Padahal Otomatis memang lebih mahal
+    # karena ada fee iPaymu (20 akun: Otomatis Rp4.310, Manual
+    # Rp4.210). Tombol Otomatis tetap tidak bisa dipakai saat dijeda;
+    # yang berubah hanya harga yang ditampilkan, supaya pembeli
+    # lihat bedanya. Jalur Manual pakai manual_total, tidak kena
+    # perubahan ini.
+    pay_total, pay_fee = ipaymu_gross_up(net_target)
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
