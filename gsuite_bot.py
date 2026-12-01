@@ -1942,6 +1942,60 @@ def _is_retryable_failure(order):
     return False
 
 
+def _find_unclaimed_mm_order(order, orders):
+    """Cari order MM yang sudah terbuat dari percobaan pertama tapi bot
+    tidak sempat membaca trx-nya (misal timeout 524). Cocokkan produk,
+    jumlah, dan waktu pembuatan (dalam 15 menit setelah order dibuat),
+    dan jangan ambil trx yang sudah diklaim order lain. Balik dict order
+    MM atau None. Dipakai retry anti-duplikat (Sendy 1 Des 2026 19:45
+    WIB: order 1D31AC duplikat 6KDCO + AKBEH, modal terpotong 2x)."""
+    try:
+        res = mm_request("GET", "/orders", timeout=30)
+        mm_orders = ((res.get("json") or {}).get("data") or [])
+        if not isinstance(mm_orders, list):
+            return None
+    except Exception as e:
+        log("cari order MM lama gagal: %s" % e)
+        return None
+    claimed = set()
+    for o in orders:
+        if o.get("trx_id"):
+            claimed.add(o.get("trx_id"))
+    created = int(order.get("created_at") or 0)
+    lo = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(created))
+    hi = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(created + 900))
+    best = None
+    for m in mm_orders:
+        if m.get("trx_id") in claimed:
+            continue
+        if m.get("product") != order.get("product"):
+            continue
+        if int(m.get("quantity") or 0) != int(order.get("quantity") or 0):
+            continue
+        mc = str(m.get("created_at") or "")
+        if not (lo <= mc <= hi):
+            continue
+        if (m.get("status") or "") not in ("processing", "success", "partial"):
+            continue
+        # Ambil yang paling awal dibuat setelah order (paling cocok).
+        if best is None or mc < str(best.get("created_at") or ""):
+            best = m
+    return best
+
+
+def _poll_mm_order_once(trx_id):
+    """Sekali GET /orders/{trx}. Balik (status, data): 'done' kalau
+    success/partial + ada akun, 'processing' kalau masih diproses,
+    'failed' kalau status lain / gagal dibaca."""
+    r = mm_get_order(trx_id)
+    d = (r.get("json") or {}).get("data") or {}
+    if r.get("ok") and d.get("status") in ("success", "partial") and (d.get("accounts") or []):
+        return "done", d
+    if r.get("ok") and d.get("status") == "processing":
+        return "processing", d
+    return "failed", d
+
+
 def retry_failed_order(order_id):
     """Coba lagi order failed_api (key baru, domain otomatis). Balik True kalau akun terkirim."""
     orders = load_orders()
@@ -1975,19 +2029,57 @@ def retry_failed_order(order_id):
     order["placing_since"] = int(time.time())
     save_orders(orders)
     log("auto-retry %s: percobaan ke-%s" % (order_id, count))
-    # KUNCI IDEMPOTENCY STABIL per order (tanpa hitungan percobaan).
-    # Kalau percobaan sebelumnya sudah membuat order MM tapi bot belum
-    # sempat membaca akunnya (MM masih "processing" / timeout), percobaan
-    # berikutnya dengan kunci yang sama mengembalikan order MM YANG SAMA,
-    # bukan membuat order baru. Kunci baru tiap percobaan (= duplikat)
-    # pernah bikin order 12B62F terpotong 2x Rp45.000 (EZCJZ + 0NO2H,
-    # Sendy 1 Des 2026 12:40 WIB). Jangan ubah kunci ini per percobaan.
-    res = mm_create_order(order["product"], order["quantity"],
-                          "%s-auto" % order_id,
-                          domain=None,
-                          password=order.get("req_password") or None,
-                          email_style="berurut" if order.get("tipe") == "urut" else "acak")
-    data = (res.get("json") or {}).get("data") or {}
+    # ANTI-DUPLIKAT (Sendy 1 Des 2026 19:45 WIB): percobaan pertama bisa
+    # sudah membuat order MM tapi bot tidak sempat membaca trx-nya
+    # (timeout 524). Cek dulu order MM yang sudah ada (pakai trx yang
+    # sudah diadopsi, atau cari yang belum diklaim); kalau ada, adopsi
+    # dan tunggu sampai selesai. JANGAN buat order baru sebelum yakin
+    # tidak ada order MM yang cocok, kalau tidak modal terpotong 2x.
+    data = None
+    res = None
+    adopted_trx = order.get("trx_id")
+    if not adopted_trx:
+        existing = _find_unclaimed_mm_order(order, orders)
+        if existing:
+            adopted_trx = existing.get("trx_id")
+            order["trx_id"] = adopted_trx
+            save_orders(orders)
+            log("auto-retry %s: adopsi order MM %s (jangan buat baru)" % (order_id, adopted_trx))
+    if adopted_trx:
+        # Tunggu order MM yang sudah ada sampai selesai (maks ~5 menit).
+        for _ in range(15):
+            st, d = _poll_mm_order_once(adopted_trx)
+            if st == "done":
+                data = d
+                break
+            if st == "failed":
+                # Order MM gagal: lepas trx, buat baru di bawah.
+                order["trx_id"] = None
+                adopted_trx = None
+                break
+            time.sleep(20)
+        if adopted_trx and data is None:
+            # Masih processing: jangan buat baru, coba lagi siklus berikut
+            # (trx sudah tersimpan, siklus berikut poll trx yang sama).
+            order["status"] = "failed_api"
+            save_orders(orders)
+            log("auto-retry %s: order MM %s belum selesai, coba lagi nanti" % (order_id, adopted_trx))
+            return False
+        res = {"ok": bool(data), "json": {"data": data or {}}}
+    if not adopted_trx:
+        # KUNCI IDEMPOTENCY STABIL per order (tanpa hitungan percobaan).
+        # Kalau percobaan sebelumnya sudah membuat order MM tapi bot belum
+        # sempat membaca akunnya (MM masih "processing" / timeout), percobaan
+        # berikutnya dengan kunci yang sama mengembalikan order MM YANG SAMA,
+        # bukan membuat order baru. Kunci baru tiap percobaan (= duplikat)
+        # pernah bikin order 12B62F terpotong 2x Rp45.000 (EZCJZ + 0NO2H,
+        # Sendy 1 Des 2026 12:40 WIB). Jangan ubah kunci ini per percobaan.
+        res = mm_create_order(order["product"], order["quantity"],
+                              "%s-auto" % order_id,
+                              domain=None,
+                              password=order.get("req_password") or None,
+                              email_style="berurut" if order.get("tipe") == "urut" else "acak")
+        data = (res.get("json") or {}).get("data") or {}
     if res.get("ok") and data.get("status") in ("success", "partial") and (data.get("accounts") or []):
         order["trx_id"] = data.get("trx_id")
         order["accounts"] = data.get("accounts") or []
@@ -4071,8 +4163,21 @@ def fulfill_paid_order(order_id, source):
             admin_note = "Supplier sedang maintenance, order %s ditolak. Saldo biasanya tidak terpotong. Refund pembeli manual." % order_id
             buyer_note = "Maaf, supplier sedang maintenance. Pesanan %s dibatalkan." % order_id
         else:
-            admin_note = "Order gagal: %s %s. Saldo biasanya kembali otomatis kalau 502. Cek GET /orders kalau ragu." % (code, msg)
-            buyer_note = "Pesanan %s gagal diproses supplier (%s)." % (order_id, code)
+            # Error sementara (5xx dsb): bot akan retry otomatis, jadi
+            # JANGAN tulis "saldo kembali" yang menyesatkan (Sendy 1 Des
+            # 2026: harusnya "gagal dan coba lagi"). Pesan refund/saldo
+            # hanya untuk error permanen yang tidak di-retry.
+            if _is_retryable_failure(order):
+                admin_note = ("Order %s gagal: %s %s. Bot coba lagi otomatis "
+                              "(maks %sx, tiap 15 menit). Jangan refund dulu, "
+                              "cek GET /orders kalau ragu." % (
+                                  order_id, code, msg, AUTO_RETRY_MAX))
+                buyer_note = ("Pesanan %s gagal diproses supplier, bot sedang "
+                              "coba lagi otomatis. Mohon tunggu, akun akan "
+                              "dikirim begitu berhasil." % order_id)
+            else:
+                admin_note = "Order gagal: %s %s. Saldo biasanya kembali otomatis kalau 502. Cek GET /orders kalau ragu." % (code, msg)
+                buyer_note = "Pesanan %s gagal diproses supplier (%s)." % (order_id, code)
         send_message(ADMIN_CHAT_ID, admin_note)
         send_message(order["buyer_chat_id"], buyer_note)
         # Proses selesai (gagal): hapus pesan "Memproses" biar tidak numpuk.
