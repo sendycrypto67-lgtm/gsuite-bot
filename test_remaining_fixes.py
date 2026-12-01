@@ -714,6 +714,35 @@ check("R8 pesan akhir punya tombol Beli Lagi",
       "reorder:GSB-D1" in json.dumps(_last[2] or {}),
       "got %r" % (_last[2],))
 
+# ---------- R9: heartbeat tahan lompatan jam sistem (monotonic) ----------
+# 2 Des 2026: jam RDP +7 jam lalu dibetulkan mundur; penjaga heartbeat
+# berbasis time.time() menekan tulisan berjam-jam (now - _last_hb < 0)
+# sehingga heartbeat tampak basi padahal bot hidup. Interval sekarang
+# diukur monotonic (kebal lompatan jam dinding).
+_tmpdir9 = tempfile.mkdtemp()
+b.HEARTBEAT_FILE = os.path.join(_tmpdir9, "heartbeat.json")
+b._last_hb[0] = 0.0
+b.write_heartbeat()
+_hb1 = json.load(open(b.HEARTBEAT_FILE))
+check("R9 heartbeat pertama tertulis",
+      _hb1.get("pid") == os.getpid() and abs(_hb1["ts"] - int(time.time())) <= 5,
+      "got %r" % (_hb1,))
+b.write_heartbeat()
+_hb1b = json.load(open(b.HEARTBEAT_FILE))
+check("R9 heartbeat kedua segera ditahan (interval < 10 dtk)",
+      _hb1b["ts"] == _hb1["ts"])
+b._last_hb[0] = time.monotonic() - 11
+_orig_time = time.time
+try:
+    time.time = lambda: _orig_time() - 7 * 3600
+    b.write_heartbeat()
+finally:
+    time.time = _orig_time
+_hb2 = json.load(open(b.HEARTBEAT_FILE))
+check("R9 heartbeat tetap jalan setelah jam lompat mundur 7 jam",
+      _hb2["ts"] != _hb1["ts"] and _hb2["ts"] <= int(_orig_time()) - 7 * 3600 + 5,
+      "got ts=%r (hb1 ts=%r)" % (_hb2.get("ts"), _hb1.get("ts")))
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
