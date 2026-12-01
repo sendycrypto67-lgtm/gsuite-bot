@@ -342,6 +342,148 @@ DATA_LOCK = threading.RLock()
 # dengan aman (audit, catatan N3).
 _BROADCAST_PENDING = {}
 
+# Klaim fulfill atomik (audit 2 Des 2026, K1/K3): set order_id yang
+# sedang dipenuhi thread fulfill. Mencegah dua thread memproses order
+# yang sama bersamaan (modal dobel / akun terkirim dua kali). Diisi di
+# fulfill_paid_order (di bawah DATA_LOCK) dan dibersihkan di finally.
+# find_pending_order juga membacanya supaya tidak mengubah placing_order
+# yang thread fulfill-nya masih di dalam mm_create_order.
+FULFILL_IN_PROGRESS = set()
+_FULFILL_LOCK = threading.Lock()
+
+# Grace period setelah QRIS kedaluwarsa (audit 2 Des 2026, K10):
+# pembayaran yang mendarat di detik-detik terakhir masih diterima dan
+# dipenuhi, bukan dibuang sebagai kedaluwarsa.
+PAYMENT_GRACE_SECONDS = 300
+
+# Nilai status gateway yang berarti sudah dibayar / belum dibayar
+# (audit 2 Des 2026, T18). Dipakai gateway_payment_state() untuk
+# Karuhun dan iPaymu sekaligus, supaya varian "paid"/"completed" dsb
+# tidak terlewat di salah satu gateway.
+_PAID_VALUES = ("paid", "berhasil", "success", "successful", "completed",
+                "settled", "1")
+_UNPAID_VALUES = ("pending", "unpaid", "expired", "failed", "cancelled",
+                  "cancel", "0")
+
+# Throttle alert admin untuk nilai status gateway yang tidak dikenal
+# (kunci: (sumber, nilai), nilai: epoch terakhir alert). Supaya satu
+# nilai aneh tidak spam admin tiap siklus poll 30 detik.
+_UNKNOWN_PAID_ALERT_AT = {}
+
+
+def _normalize_epoch_ts(ts):
+    """Normalisasi timestamp gateway ke epoch detik. Karuhun kadang
+    mengembalikan milidetik; tanpa normalisasi, filter umur (grace
+    5 menit) dan tampilan WIB salah total (audit 2 Des 2026, T16)."""
+    try:
+        ts = int(ts)
+    except Exception:
+        return 0
+    if ts > 100000000000:  # milidetik
+        ts //= 1000
+    elif ts > 10000000000:  # juga milidetik (ambang longgar)
+        ts //= 1000
+    return ts
+
+
+def gateway_payment_state(payload):
+    """Satu helper cek bayar untuk Karuhun dan iPaymu (audit 2 Des 2026,
+    T18). Balik (state, transaction_id): state "paid" kalau payload
+    jelas-jelas sudah dibayar, "unpaid" kalau jelas-jelas belum, dan
+    "unknown" kalau tidak bisa ditentukan (payload kosong / status tidak
+    dikenal / tidak ada field status). "unknown" WAJIB diperlakukan
+    sebagai "belum bisa dipastikan" (fail closed), bukan "belum bayar":
+    pemanggil tidak boleh mengedaluarsakan atau membatalkan order kalau
+    state-nya unknown. Nilai status yang tidak dikenal di-log dan
+    di-alert ke admin (throttle 1 jam per nilai) supaya varian baru
+    dari gateway cepat ketahuan, bukan diam-diam dianggap belum bayar."""
+    if not isinstance(payload, dict):
+        return "unknown", None
+    txid = (payload.get("transactionId") or payload.get("transaction_id")
+            or payload.get("trxId") or payload.get("trx_id"))
+    paid_flag = payload.get("paid")
+    for key in ("status", "Status", "payment_status", "PaymentStatus",
+                "TrxStatus", "trxStatus", "StatusDesc", "statusDesc"):
+        v = payload.get(key)
+        if v is None:
+            continue
+        s = str(v).strip().lower()
+        if s in _PAID_VALUES:
+            return "paid", txid
+        if s in _UNPAID_VALUES:
+            return "unpaid", None
+        # Status tidak dikenal dan tidak kosong: jangan diam-diam anggap
+        # belum bayar. Log + alert admin (throttle 1 jam).
+        log("gateway status tidak dikenal: %s=%r (payload %s)" % (key, v, payload))
+        _akey = ("gateway", s)
+        _now = int(time.time())
+        if _now - int(_UNKNOWN_PAID_ALERT_AT.get(_akey) or 0) >= 3600:
+            _UNKNOWN_PAID_ALERT_AT[_akey] = _now
+            if ADMIN_CHAT_ID:
+                try:
+                    send_message(ADMIN_CHAT_ID,
+                                 "⚠️ Status pembayaran gateway tidak dikenal: %s=%s. "
+                                 "Bot menganggapnya BELUM PASTI (bukan belum bayar). "
+                                 "Cek manual kalau ada order yang nyangkut." % (key, v))
+                except Exception:
+                    pass
+        return "unknown", None
+    if paid_flag is True:
+        return "paid", txid
+    if paid_flag is False:
+        return "unpaid", None
+    return "unknown", None
+
+
+def _karuhun_order_tokens(order):
+    """Semua token Karuhun milik satu order: token aktif + token-token
+    lama dari regen (audit 2 Des 2026, K6/S3). Pembeli bisa membayar
+    QRIS lama dari screenshot, jadi cek bayar dan cek batal HARUS
+    memeriksa semuanya, bukan cuma token aktif."""
+    tokens = []
+    if order.get("karuhun_token"):
+        tokens.append(order["karuhun_token"])
+    for _old in (order.get("karuhun_old_tokens") or []):
+        if isinstance(_old, dict) and _old.get("token"):
+            tokens.append(_old["token"])
+        elif isinstance(_old, str) and _old:
+            tokens.append(_old)
+    return tokens
+
+
+def _karuhun_check_any_paid(order):
+    """Cek bayar Karuhun untuk SEMUA token satu order (aktif + lama).
+    Balik (state, transaction_id): "paid" kalau satu token pun terbayar
+    (transaction_id-nya ikut disimpan pemanggil ke order), "unpaid"
+    kalau SEMUA token berhasil dicek dan tidak ada yang terbayar, dan
+    "unknown" kalau ada token yang gagal dicek dan tidak ada yang
+    terbayar (gateway error/timeout). Dipakai poll loop, cancel, dan
+    reconcile supaya ketiganya berperilaku sama (audit 2 Des 2026, K6)."""
+    tokens = _karuhun_order_tokens(order)
+    if not tokens:
+        return "unknown", None
+    any_checked = False
+    any_failed = False
+    for token in tokens:
+        res = karuhun_check_payment(token)
+        if not res.get("ok"):
+            any_failed = True
+            log("karuhun cek %s gagal: %s" % (order.get("order_id"), res.get("error")))
+            continue
+        any_checked = True
+        state, txid = gateway_payment_state(res.get("json") or {})
+        if state == "paid":
+            return "paid", txid
+        if state == "unknown":
+            any_failed = True
+    if any_failed and not any_checked:
+        return "unknown", None
+    if any_failed:
+        # Sebagian token tidak bisa dicek: pembayaran di token itu bisa
+        # saja sudah masuk. Jangan klaim "unpaid".
+        return "unknown", None
+    return "unpaid", None
+
 
 def format_uptime():
     """Uptime sejak bot mulai, gaya supplier: '1h 0m'."""
@@ -694,7 +836,13 @@ def fade_qris(chat_id, order, button_message_id=None):
                 % (qris_id, res.get("description")))
     total_id = order.get("total_message_id")
     if total_id and total_id != qris_id:
-        delete_message(chat_id, total_id)
+        # Fallback seperti tombol (audit 2 Des 2026, K13): kalau hapus
+        # gagal, edit teksnya jadi penanda batal supaya nominal yang
+        # bisa dibayar tidak tetap terlihat.
+        res = delete_message(chat_id, total_id)
+        if not res.get("ok"):
+            edit_message(chat_id, total_id,
+                         "❌ Pesanan %s dibatalkan." % order.get("order_id"))
     btn_id = order.get("qris_buttons_message_id") or button_message_id
     if btn_id and btn_id != qris_id:
         res = delete_message(chat_id, btn_id)
@@ -717,33 +865,56 @@ def cancel_pending_order(chat_id, button_message_id=None):
     lagi — order placing_order (lagi diproses ke supplier) dan
     awaiting_admin yang sudah dibayar (auto_paid) selalu ditolak
     batalnya. Kalau ditolak, status order TIDAK diubah dan pemanggil
-    harus mengecek status == 'cancelled' dulu."""
+    harus mengecek status == 'cancelled' dulu.
+    FAIL CLOSED (audit 2 Des 2026, K6): kalau cek bayar gateway gagal
+    (error/timeout), pembatalan DITOLAK — jangan anggap "tidak bisa
+    dicek" = "belum bayar". Cek SEMUA token Karuhun (aktif + lama dari
+    regen), bukan cuma token aktif. Sebelum menyimpan, muat fresh di
+    bawah lock dan cek ulang status (anti-TOCTOU): kalau status sudah
+    berubah (misal poll thread baru saja memenuhi order), batalkan
+    penolakan."""
     orders = load_orders()
     order = find_pending_order(orders, chat_id)
     if not order:
         return None
     st = order.get("status")
     if st in ("awaiting_karuhun", "awaiting_ipaymu", "awaiting_2328"):
-        paid = False
+        _state = "unknown"
         try:
-            if st == "awaiting_karuhun" and order.get("karuhun_token"):
-                res = karuhun_check_payment(order["karuhun_token"])
-                payload = res.get("json") or {}
-                paid = bool(payload.get("paid") and payload.get("status") == "success")
+            if st == "awaiting_karuhun":
+                _state, _txid = _karuhun_check_any_paid(order)
             elif st == "awaiting_ipaymu" and order.get("ipaymu_trx_id"):
                 res = ipaymu_check_transaction(order["ipaymu_trx_id"])
-                _, data = _ipaymu_status(res.get("json"))
-                paid = ipaymu_is_paid(data)
+                if not res.get("ok"):
+                    _state = "unknown"
+                else:
+                    _, data = _ipaymu_status(res.get("json"))
+                    _state, _txid = gateway_payment_state(data)
             elif st == "awaiting_2328":
                 info = pay2328_get_payment(order["order_id"])
-                paid = bool(info and info.get("payment_status") in ("paid", "overpaid"))
+                if not info:
+                    _state = "unknown"
+                elif info.get("payment_status") in ("paid", "overpaid"):
+                    _state = "paid"
+                else:
+                    _state = "unpaid"
         except Exception as e:
             log("cek bayar sebelum batal %s gagal: %s" % (order.get("order_id"), e))
-            paid = False
-        if paid:
+            _state = "unknown"
+        if _state == "paid":
             send_message(chat_id,
                          "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
                          "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
+            return order
+        if _state == "unknown":
+            send_message(chat_id,
+                         "Pembayaran pesanan %s tidak bisa dicek sekarang, "
+                         "coba batalkan lagi sebentar lagi." % order["order_id"])
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID,
+                             "⚠️ Pembeli %s mencoba batalkan order %s tapi cek bayar gateway gagal "
+                             "(tidak bisa dipastikan). Pembatalan ditolak sementara." % (
+                                 chat_id, order["order_id"]))
             return order
     # Aturan Sendy 2 Des 2026: begitu uang sudah masuk, pembeli TIDAK
     # BISA batalkan order lagi. placing_order = sudah dibayar dan lagi
@@ -757,8 +928,40 @@ def cancel_pending_order(chat_id, button_message_id=None):
                      "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
                      "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
         return order
-    order["status"] = "cancelled"
-    save_orders(orders)
+    # Anti-TOCTOU: muat fresh di bawah lock, cek ulang status TEPAT
+    # sebelum menyimpan. Kalau status sudah berubah jadi placing_order /
+    # done / failed_api (poll thread memenuhi order di antara cek bayar
+    # dan simpan), JANGAN batalkan.
+    with DATA_LOCK:
+        fresh_orders = load_orders()
+        fresh = find_order(fresh_orders, order["order_id"])
+        if not fresh:
+            return None
+        fst = fresh.get("status")
+        if fst in ("placing_order", "done", "delivery_failed"):
+            send_message(chat_id,
+                         "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
+                         "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
+            return fresh
+        if fst == "awaiting_admin" and fresh.get("auto_paid"):
+            send_message(chat_id,
+                         "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
+                         "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
+            return fresh
+        if fst == "failed_api":
+            send_message(chat_id,
+                         "Pesanan %s sedang dicoba lagi otomatis oleh bot. "
+                         "Kalau mau dibatalkan, hubungi admin." % order["order_id"])
+            return fresh
+        if fst not in ("awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun",
+                       "awaiting_2328", "awaiting_admin", "awaiting_payment_choice"):
+            # Sudah terminal (cancelled/expired/failed_stock/rejected):
+            # tidak ada yang dibatalkan.
+            return fresh
+        fresh["status"] = "cancelled"
+        fresh["cancelled_at"] = int(time.time())
+        save_one_order(fresh)
+        order = fresh
     fade_qris(chat_id, order, button_message_id=button_message_id)
     return order
 
@@ -880,11 +1083,17 @@ def format_catalog(products):
 
 def mm_create_order(product, quantity, idempotency_key,
                     domain=None, password=None, email_style="berurut"):
-    """POST /orders, sinkron, timeout 310 detik per percobaan. Retry 202
-    dengan key sama. Total waktu dibatasi ~600 detik supaya satu order
-    yang MM-nya lambat tidak menahan antrean retry sampai 33 menit
-    (audit 1 Des 2026, temuan S7); siklus retry berikutnya yang
-    melanjutkan. Kuncinya sama (order_id) sehingga aman diulang."""
+    """POST /orders, sinkron, timeout 310 detik per percobaan. Total
+    waktu dibatasi ~600 detik supaya satu order yang MM-nya lambat
+    tidak menahan antrean retry sampai 33 menit (audit 1 Des 2026,
+    temuan S7); siklus retry berikutnya yang melanjutkan. Kuncinya sama
+    (order_id) sehingga aman diulang.
+    HTTP 202 (audit 2 Des 2026, K9): JANGAN re-POST buta. Kalau respons
+    202 membawa trx_id, poll GET /orders/{trx_id} sampai selesai
+    (done/failed) alih-alih membuat order kedua. Kalau 202 tanpa
+    trx_id, tunggu lalu cek daftar order MM terbaru sebelum re-POST:
+    re-POST hanya kalau dipastikan belum ada order yang terbuat,
+    supaya modal tidak terpotong dua kali."""
     body = {"product": product, "quantity": quantity,
             "email_style": email_style, "idempotency_key": idempotency_key}
     if domain:
@@ -896,10 +1105,44 @@ def mm_create_order(product, quantity, idempotency_key,
         if time.time() > deadline:
             return {"ok": False, "error": {"code": "still_processing",
                                             "message": "Order masih diproses, batas 600 detik tercapai, coba lagi siklus berikut"}}
+        _posted_at = int(time.time())
         res = mm_request("POST", "/orders", body=body, timeout=310)
         if res.get("status") == 202:
-            log("order 202 masih diproses, tunggu 20 detik (percobaan %s)" % (attempt + 1))
+            _data202 = (res.get("json") or {}).get("data") or {}
+            _tid = _data202.get("trx_id")
+            if _tid:
+                # Trx sudah ada di server: poll statusnya, jangan buat baru.
+                log("order 202, trx %s sudah terbuat, poll status (percobaan %s)" % (_tid, attempt + 1))
+                for _ in range(15):
+                    _st, _d = _poll_mm_order_once(_tid)
+                    if _st == "done":
+                        return {"ok": True, "json": {"data": _d}}
+                    if _st == "failed":
+                        return {"ok": True, "json": {"data": _d}}
+                    # processing / unknown: tunggu, jangan buang trx.
+                    time.sleep(20)
+                return {"ok": False, "error": {"code": "still_processing",
+                                                "message": "Order %s masih diproses setelah poll, cek GET /orders/{trx_id}" % _tid,
+                                                "trx_id": _tid}}
+            # 202 tanpa trx_id: tunggu, lalu pastikan belum ada order
+            # yang terbuat sebelum re-POST.
+            log("order 202 tanpa trx_id, tunggu 20 detik lalu cek order terbaru (percobaan %s)" % (attempt + 1))
             time.sleep(20)
+            _found = _mm_recent_order(product, quantity, _posted_at - 60)
+            if _found:
+                _tid2 = _found.get("trx_id")
+                log("order 202 ternyata sudah terbuat (%s), poll status" % _tid2)
+                for _ in range(15):
+                    _st, _d = _poll_mm_order_once(_tid2)
+                    if _st == "done":
+                        return {"ok": True, "json": {"data": _d}}
+                    if _st == "failed":
+                        return {"ok": True, "json": {"data": _d}}
+                    time.sleep(20)
+                return {"ok": False, "error": {"code": "still_processing",
+                                                "message": "Order %s masih diproses setelah poll, cek GET /orders/{trx_id}" % _tid2,
+                                                "trx_id": _tid2}}
+            log("order 202 tanpa trx dan tidak ada order baru, re-POST (percobaan %s)" % (attempt + 1))
             continue
         return res
     return {"ok": False, "error": {"code": "still_processing",
@@ -1068,22 +1311,12 @@ def ipaymu_payment_fields(resp_json):
 def ipaymu_is_paid(data):
     """True kalau status transaksi iPaymu berarti sudah dibayar.
     Nilai status persisnya diverifikasi lewat tes live; daftar ini
-    menampung varian yang dipakai iPaymu (kata dan angka)."""
-    if not isinstance(data, dict):
-        return False
-    for key in ("Status", "status", "PaymentStatus", "paymentStatus",
-                "TrxStatus", "trxStatus", "StatusDesc", "statusDesc"):
-        v = data.get(key)
-        if v is None:
-            continue
-        s = str(v).strip().lower()
-        if s in ("paid", "berhasil", "success", "successful", "completed",
-                 "settled", "1"):
-            return True
-        if s in ("pending", "unpaid", "expired", "failed", "cancelled",
-                 "cancel", "0"):
-            return False
-    return False
+    menampung varian yang dipakai iPaymu (kata dan angka). Delegasi ke
+    gateway_payment_state() (audit 2 Des 2026, T18) supaya Karuhun dan
+    iPaymu menerima varian sukses yang sama dan nilai yang tidak
+    dikenal tidak diam-diam dianggap belum bayar."""
+    state, _txid = gateway_payment_state(data)
+    return state == "paid"
 
 
 def ipaymu_download_qr(qr_url, order_id):
@@ -1185,22 +1418,20 @@ def ipaymu_qr_image_local(qr_str, order_id):
 def ipaymu_poll_once():
     """Satu putaran polling order awaiting_ipaymu: bayar -> penuhi,
     kedaluwarsa -> tandai expired + kabari pembeli. Dipisah dari loop
-    supaya bisa dites tanpa thread."""
+    supaya bisa dites tanpa thread. URUTAN (audit 2 Des 2026, K10):
+    cek bayar DULU, baru kedaluwarsa; grace 5 menit untuk pembayaran
+    yang sedang dalam perjalanan; kalau cek gagal (unknown), jangan
+    kedaluwarsakan. Muat fresh per iterasi (K12)."""
     orders = load_orders()
     now = int(time.time())
     for o in list(orders):
         if o.get("status") != "awaiting_ipaymu":
             continue
-        exp = o.get("ipaymu_expired_at") or (o.get("created_at") or 0) + 3600
-        if now >= exp:
-            o["status"] = "expired_ipaymu"
-            save_one_order(o)
-            fade_qris(o["buyer_chat_id"], o)
-            send_message(o["buyer_chat_id"],
-                         "QRIS pesanan %s sudah kedaluwarsa (1 jam). "
-                         "Buat pesanan baru lewat /start." % o["order_id"],
-                         reply_markup=main_menu_keyboard())
+        fresh = find_order(load_orders(), o["order_id"])
+        if not fresh or fresh.get("status") != "awaiting_ipaymu":
             continue
+        o = fresh
+        exp = o.get("ipaymu_expired_at") or (o.get("created_at") or 0) + 3600
         trx = o.get("ipaymu_trx_id")
         if not trx:
             continue
@@ -1209,11 +1440,27 @@ def ipaymu_poll_once():
             log("ipaymu poll %s gagal: %s" % (o["order_id"], res.get("error")))
             continue
         _, data = _ipaymu_status(res.get("json"))
-        if ipaymu_is_paid(data):
+        state, _txid = gateway_payment_state(data)
+        if state == "paid":
             log("ipaymu poll %s terbayar, penuhi order" % o["order_id"])
             fulfill_paid_order(o["order_id"], "ipaymu")
             # Muat ulang daftar segar (lihat karuhun_poll_once, temuan K3).
             orders = load_orders()
+            continue
+        if state == "unknown":
+            log("ipaymu poll %s: status tidak bisa dipastikan, tunda kedaluwarsa" % o["order_id"])
+            continue
+        if now >= exp + PAYMENT_GRACE_SECONDS:
+            o["status"] = "expired_ipaymu"
+            save_one_order(o)
+            fade_qris(o["buyer_chat_id"], o)
+            send_message(o["buyer_chat_id"],
+                         "QRIS pesanan %s sudah kedaluwarsa (1 jam). "
+                         "Buat pesanan baru lewat /start." % o["order_id"],
+                         reply_markup=main_menu_keyboard())
+            continue
+        # Dalam grace period: jangan kedaluwarsakan dulu, cek lagi
+        # siklus berikut.
 
 
 def ipaymu_poll_loop():
@@ -1261,6 +1508,17 @@ def karuhun_request(method, path, body=None, timeout=30, extra_headers=None):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             payload = json.loads(r.read().decode() or "{}")
+        # Validasi sukses payload seperti ipaymu_request (audit 2 Des
+        # 2026, T17): HTTP 200 dengan {"success": false} atau kunci
+        # "error" BUKAN sukses. Sebelumnya payload error diperlakukan
+        # sebagai transaksi dibuat/dibayar oleh pemanggil.
+        if isinstance(payload, dict):
+            if payload.get("success") is False:
+                return {"ok": False, "error": "karuhun: %s" % (
+                    payload.get("message") or payload.get("error")
+                    or "success=false")}
+            if payload.get("error"):
+                return {"ok": False, "error": "karuhun: %s" % payload.get("error")}
         return {"ok": True, "json": payload}
     except urllib.error.HTTPError as e:
         try:
@@ -1348,14 +1606,49 @@ def karuhun_caption_base(order):
 def karuhun_poll_once():
     """Satu putaran polling order awaiting_karuhun: bayar -> penuhi,
     kedaluwarsa -> tandai expired + tawarkan QRIS baru. Dipisah dari
-    loop supaya bisa dites tanpa thread."""
+    loop supaya bisa dites tanpa thread.
+    URUTAN (audit 2 Des 2026, K10): cek bayar DULU, baru kedaluwarsa.
+    Pembeli yang bayar di detik terakhir tidak boleh dianggap
+    kedaluwarsa. Setelah kedaluwarsa masih ada grace 5 menit untuk
+    pembayaran yang sedang dalam perjalanan. Kalau cek bayar gagal
+    dibaca (unknown), jangan kedaluwarsakan — tunggu siklus berikut.
+    Setiap iterasi muat order fresh dari disk (K12) supaya mutasi
+    tidak menimpa status baru dari thread lain."""
     orders = load_orders()
     now = int(time.time())
     for o in list(orders):
         if o.get("status") != "awaiting_karuhun":
             continue
+        # K12: muat fresh per iterasi; lewati kalau status sudah berubah.
+        fresh = find_order(load_orders(), o["order_id"])
+        if not fresh or fresh.get("status") != "awaiting_karuhun":
+            continue
+        o = fresh
         exp = o.get("karuhun_expired_at") or (o.get("created_at") or 0) + KARUHUN_QRIS_TTL
-        if now >= exp:
+        # 1. Cek bayar DULU (semua token, aktif + lama). Kalau terbayar,
+        # simpan transactionId-nya lalu penuhi — walau QRIS sudah lewat
+        # masa berlaku (masih dalam grace) atau tepat kedaluwarsa.
+        state, txid = _karuhun_check_any_paid(o)
+        if state == "paid":
+            if txid:
+                o["karuhun_transaction_id"] = txid
+                save_one_order(o)
+            log("karuhun poll %s terbayar, penuhi order" % o["order_id"])
+            fulfill_paid_order(o["order_id"], "karuhun")
+            # Muat ulang daftar segar: fulfill di atas menyimpan daftar
+            # baru ke disk; snapshot lama di loop ini tidak boleh dipakai
+            # lagi untuk menyimpan, supaya status order yang baru dipenuhi
+            # tidak kembali ke awaiting_karuhun (audit, temuan K3).
+            orders = load_orders()
+            continue
+        # 2. Kedaluwarsa hanya kalau cek POSITIF bilang belum bayar DAN
+        # sudah lewat masa berlaku + grace. Kalau cek gagal (unknown),
+        # jangan kedaluwarsakan — pembayaran bisa saja sudah masuk tapi
+        # tidak terbaca.
+        if state == "unknown":
+            log("karuhun poll %s: cek bayar tidak bisa dibaca, tunda kedaluwarsa" % o["order_id"])
+            continue
+        if now >= exp + PAYMENT_GRACE_SECONDS:
             o["status"] = "expired_karuhun"
             save_one_order(o)
             fade_qris(o["buyer_chat_id"], o)
@@ -1367,6 +1660,11 @@ def karuhun_poll_once():
                          "QRIS pesanan %s sudah kedaluwarsa (15 menit). "
                          "Tekan tombol di bawah untuk buat QRIS baru, atau batalkan." % o["order_id"],
                          reply_markup=kb)
+            continue
+        if now >= exp:
+            # Dalam grace period: QRIS lewat waktu tapi pembayaran masih
+            # bisa mendarat. Jangan kedaluwarsakan dulu, cek lagi siklus
+            # berikut.
             continue
         # Countdown (Sendy, 1 Des 2026): update caption foto QRIS tiap
         # menit supaya pembeli tahu sisa waktu. Hanya edit kalau angka
@@ -1383,33 +1681,51 @@ def karuhun_poll_once():
             if base and qid:
                 new_cap = base + "\n\n⏳ Sisa waktu: %s menit" % mins
                 edit_message_caption(o["buyer_chat_id"], qid, new_cap, parse_mode="HTML")
-        # Cek token aktif, lalu token-token lama (dari regen): pembeli
-        # bisa saja membayar QRIS lama dari screenshot, dan forwarder
-        # tetap mencatatnya sukses (audit, temuan S3).
-        tokens = []
-        if o.get("karuhun_token"):
-            tokens.append(o.get("karuhun_token"))
-        for _old in (o.get("karuhun_old_tokens") or []):
-            if isinstance(_old, dict) and _old.get("token"):
-                tokens.append(_old["token"])
-        paid = False
-        for token in tokens:
-            res = karuhun_check_payment(token)
-            if not res.get("ok"):
-                log("karuhun poll %s gagal: %s" % (o["order_id"], res.get("error")))
-                continue
-            payload = res.get("json") or {}
-            if payload.get("paid") and payload.get("status") == "success":
-                paid = True
-                break
-        if paid:
-            log("karuhun poll %s terbayar, penuhi order" % o["order_id"])
-            fulfill_paid_order(o["order_id"], "karuhun")
-            # Muat ulang daftar segar: fulfill di atas menyimpan daftar
-            # baru ke disk; snapshot lama di loop ini tidak boleh dipakai
-            # lagi untuk menyimpan, supaya status order yang baru dipenuhi
-            # tidak kembali ke awaiting_karuhun (audit, temuan K3).
-            orders = load_orders()
+    # K13: cek order yang BARU dibatalkan — pembeli bisa saja membayar
+    # QRIS-nya setelah menekan Batalkan (token Karuhun masih hidup
+    # sampai TTL). Kalau ada pembayaran terlambat, pulihkan ordernya.
+    _karuhun_check_cancelled_orders(now)
+
+
+def _karuhun_check_cancelled_orders(now):
+    """Cek pembayaran terlambat untuk order yang baru dibatalkan
+    (audit 2 Des 2026, K13). Token Karuhun tetap hidup sampai TTL-nya
+    habis walau order sudah cancelled; pembeli yang membayar setelah
+    batal harus tetap dapat akun (atau admin dikabari), bukan kehilangan
+    uang diam-diam. Hanya periksa yang dibatalkan dalam 15 menit +
+    grace terakhir."""
+    try:
+        orders = load_orders()
+    except Exception:
+        return
+    for o in list(orders):
+        if o.get("status") != "cancelled":
+            continue
+        cancelled_at = int(o.get("cancelled_at") or 0)
+        if not cancelled_at:
+            continue
+        if now - cancelled_at > KARUHUN_QRIS_TTL + PAYMENT_GRACE_SECONDS:
+            continue
+        if not _karuhun_order_tokens(o):
+            continue
+        state, txid = _karuhun_check_any_paid(o)
+        if state != "paid":
+            continue
+        # Pembayaran terlambat ditemukan: pulihkan order supaya
+        # dipenuhi otomatis.
+        if txid:
+            o["karuhun_transaction_id"] = txid
+        o["status"] = "awaiting_admin"
+        o["auto_paid"] = True
+        o["paid_source"] = "karuhun"
+        save_one_order(o)
+        log("karuhun: order %s dibatalkan tapi dibayar terlambat, dipulihkan" % o["order_id"])
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ Order %s dibatalkan pembeli TAPI pembayaran %s masuk terlambat. "
+                         "Order dipulihkan otomatis, akun akan dibuat." % (
+                             o["order_id"], rp(o.get("karuhun_amount") or 0)))
+        fulfill_paid_order(o["order_id"], "karuhun")
 
 
 def karuhun_poll_loop():
@@ -1427,15 +1743,17 @@ def karuhun_poll_loop():
 
 def karuhun_reconcile_once():
     """Rekonsiliasi Karuhun vs orders.json (pengaman insiden D5E885,
-    1 Des 2026): bandingkan transaksi Karuhun yang sukses dengan daftar
-    order bot. Kalau ada pembayaran sukses yang TIDAK punya order yang
-    cocok (nominal karuhun_amount tidak ditemukan di order mana pun),
-    berarti ordernya hilang dari file seperti D5E885 — kabari admin
-    sekali per transaksi supaya bisa ditindaklanjuti sebelum pembeli
-    komplain. Hanya periksa transaksi yang sudah berumur >5 menit,
-    supaya polling normal (30 detik) punya waktu memproses dulu.
-    Nominal Karuhun unik per hari (target + kode unik per nominal),
-    jadi pencocokan berdasarkan nominal cukup andal."""
+    1 Des 2026). Cocokkan transaksi Karuhun yang sukses dengan order
+    bot berdasarkan transactionId — BUKAN nominal saja (audit 2 Des
+    2026, K11): nominal bertabrakan by design (kode unik per nominal,
+    reset harian), dan order "done" tidak boleh menyerap pembayaran
+    kedua. Kalau ada pembayaran sukses yang TIDAK tertaut ke order
+    mana pun, cari order pemiliknya berdasarkan nominal + jendela
+    waktu, lalu PULIHKAN otomatis (awaiting_admin + auto_paid, lalu
+    fulfill) alih-alih hanya alert. Hanya yang benar-benar tidak
+    punya pemilik yang di-alert ke admin. Hanya periksa transaksi
+    yang sudah berumur >5 menit, supaya polling normal (30 detik)
+    punya waktu memproses dulu."""
     if not KARUHUN_ENABLED:
         return
     res = karuhun_request("GET", "/transactions")
@@ -1448,38 +1766,67 @@ def karuhun_reconcile_once():
     if not txs:
         return
     orders = load_orders()
-    # Hanya hitung nominal dari order yang masih bisa dipenuhi. Kalau
-    # satu-satunya order yang cocok sudah terminal (cancelled /
-    # expired_karuhun / failed_stock / rejected), pembayaran itu tetap
-    # yatim dan harus diperingati (audit, temuan T3): misal pembeli
-    # batal setelah bayar, atau bayar QRIS lama setelah regen.
-    LIVE_STATUSES = ("awaiting_karuhun", "placing_order", "done",
-                     "failed_api", "awaiting_admin")
-    amounts = set()
+    # Transaksi yang sudah tertaut ke order (lewat transactionId yang
+    # disimpan saat polling mendeteksi bayar) bukan yatim.
+    known_txids = set()
     for o in orders:
+        if o.get("karuhun_transaction_id"):
+            known_txids.add(o["karuhun_transaction_id"])
+    # Muat daftar transaksi yang sudah ditangani. Format baru dict
+    # {"version": 1, "txids": [...]}; format lama (list) tetap dibaca.
+    # Kalau file utama hilang tapi .bak ada, pulihkan dari .bak supaya
+    # penghapusan file tidak sengaja memicu seeding ulang yang mengubur
+    # orphan (audit 2 Des 2026, T16).
+    handled = set()
+    _reconcile_missing = not os.path.exists(KARUHUN_RECONCILE_FILE)
+    _restore_changed = False  # True kalau handled dipulihkan dari .bak
+    _stored = None
+    if not _reconcile_missing:
+        # _load_json butuh default bertipe sama dengan isi file, jadi
+        # baca langsung di sini (format baru dict, format lama list).
         try:
-            if o.get("status") not in LIVE_STATUSES:
-                continue
-            amt = o.get("karuhun_amount")
-            if amt:
-                amounts.add(int(amt))
+            with DATA_LOCK:
+                with open(KARUHUN_RECONCILE_FILE) as _f:
+                    _stored = json.load(_f)
         except Exception:
-            continue
-    try:
-        alerted = _load_json(KARUHUN_RECONCILE_FILE, [])
-        if not isinstance(alerted, list):
-            alerted = []
-    except Exception:
-        alerted = []
-    alerted_set = set(alerted)
+            _stored = None
+    if isinstance(_stored, dict):
+        handled = set(_stored.get("txids") or [])
+    elif isinstance(_stored, list):
+        handled = set(_stored)
+    elif _reconcile_missing:
+        # Pulihkan dari .bak (baca langsung; _load_json butuh default
+        # bertipe sama dengan isi file).
+        try:
+            with DATA_LOCK:
+                with open(KARUHUN_RECONCILE_FILE + ".bak") as _f:
+                    _bak = json.load(_f)
+            if isinstance(_bak, dict):
+                handled = set(_bak.get("txids") or [])
+                _reconcile_missing = False
+                log("karuhun reconcile: file utama hilang, pulih dari .bak (%s tx)" % len(handled))
+                _restore_changed = True
+            elif isinstance(_bak, list):
+                handled = set(_bak)
+                _reconcile_missing = False
+                log("karuhun reconcile: file utama hilang, pulih dari .bak (%s tx)" % len(handled))
+                _restore_changed = True
+        except Exception:
+            pass
+    if _stored is None and os.path.exists(KARUHUN_RECONCILE_FILE):
+        # File ada tapi rusak/kosong: JANGAN seed diam-diam (T16).
+        # Log keras; pencocokan nominal+waktu di bawah memastikan
+        # transaksi yang memang milik order tidak ikut di-alert.
+        log("PERINGATAN karuhun reconcile: file %s rusak/kosong, tidak di-seed; "
+            "transaksi yatim akan di-alert" % KARUHUN_RECONCILE_FILE)
     now = int(time.time())
-    # Jalankan pertama kali (file belum ada): tandai semua transaksi hari
-    # ini sebagai sudah dilihat TANPA mengabari, supaya tidak banjir
-    # peringatan untuk pembayaran lama yang sudah ditangani (misal
-    # D5E885 yang sudah dibuat manual, 432B74 yang sudah di-refund, dan
-    # transaksi tes Rp1.001). Mulai dari sini, hanya pembayaran BARU yang
-    # yatim yang diperingati.
-    if not os.path.exists(KARUHUN_RECONCILE_FILE):
+    # Jalankan pertama kali (file belum ada dan tidak ada .bak): tandai
+    # semua transaksi hari ini sebagai sudah dilihat TANPA mengabari,
+    # supaya tidak banjir peringatan untuk pembayaran lama yang sudah
+    # ditangani (misal D5E885 yang sudah dibuat manual, 432B74 yang
+    # sudah di-refund, dan transaksi tes Rp1.001). Mulai dari sini,
+    # hanya pembayaran BARU yang yatim yang diperingati.
+    if _reconcile_missing:
         seeded = []
         for tx in txs:
             if (tx.get("status") or "") != "success":
@@ -1488,58 +1835,128 @@ def karuhun_reconcile_once():
             if tid:
                 seeded.append(tid)
         try:
-            _save_json(KARUHUN_RECONCILE_FILE, seeded)
+            _save_json(KARUHUN_RECONCILE_FILE, {"version": 1, "txids": seeded})
+            _save_json(KARUHUN_RECONCILE_FILE + ".bak", {"version": 1, "txids": seeded})
         except Exception as e:
             log("karuhun reconcile gagal simpan baseline: %s" % e)
         log("karuhun reconcile baseline: %s transaksi lama ditandai sudah dilihat" % len(seeded))
         return
-    changed = False
+    # Cari pemilik transaksi yatim berdasarkan nominal + jendela waktu
+    # pembayaran (order dibuat .. QRIS kedaluwarsa + grace).
+    def _find_owner_candidates(amt, ts):
+        cands = []
+        for o in orders:
+            try:
+                if not o.get("karuhun_amount"):
+                    continue
+                if int(o["karuhun_amount"]) != int(amt):
+                    continue
+                if o.get("karuhun_transaction_id"):
+                    continue  # sudah punya transaksi sendiri
+                _created = int(o.get("created_at") or 0)
+                _exp = int(o.get("karuhun_expired_at") or (_created + KARUHUN_QRIS_TTL))
+                if ts and not (_created - 60 <= ts <= _exp + PAYMENT_GRACE_SECONDS):
+                    continue
+                cands.append(o)
+            except Exception:
+                continue
+        return cands
+
+    _RECOVERABLE = ("awaiting_karuhun", "awaiting_admin", "cancelled",
+                    "expired_karuhun", "failed_api", "placing_order",
+                    "awaiting_payment_choice", "awaiting_proof")
+    # Kalau handled dipulihkan dari .bak, tulis ulang file utama supaya
+    # tidak hilang lagi.
+    changed = _restore_changed
+    _n_tx = 0
+    _n_recovered = 0
+    _n_alerted = 0
     for tx in txs:
         if (tx.get("status") or "") != "success":
             continue
         tid = tx.get("transactionId") or ""
-        if not tid or tid in alerted_set:
+        if not tid or tid in known_txids or tid in handled:
             continue
         try:
             amt = int(tx.get("amount") or 0)
         except Exception:
             continue
-        try:
-            ts = int(tx.get("timestamp") or 0)
-        except Exception:
-            ts = 0
+        ts = _normalize_epoch_ts(tx.get("timestamp") or 0)
         if ts and now - ts < 300:
             continue
-        if amt in amounts:
-            continue
-        # Pembayaran sukses tanpa order yang cocok: kabari admin sekali.
-        # Waktu Karuhun dalam UTC, ubah ke WIB (tambah 7 jam).
+        _n_tx += 1
+        cands = _find_owner_candidates(amt, ts)
+        if len(cands) == 1:
+            o = cands[0]
+            if o.get("status") == "done":
+                # Ini pembayaran milik order yang sudah selesai (txid
+                # belum tersimpan karena order dibuat sebelum perbaikan
+                # ini). Tautkan saja, jangan alert dan jangan penuhi
+                # ulang.
+                o["karuhun_transaction_id"] = tid
+                save_one_order(o)
+                known_txids.add(tid)
+                handled.add(tid)
+                changed = True
+                log("karuhun reconcile: tx %s ternyata milik order done %s, ditautkan" % (tid, o["order_id"]))
+                continue
+            if o.get("status") in _RECOVERABLE:
+                # Pembayaran yatim yang pemiliknya ketemu: pulihkan
+                # otomatis supaya dipenuhi, bukan cuma di-alert.
+                o["karuhun_transaction_id"] = tid
+                o["status"] = "awaiting_admin"
+                o["auto_paid"] = True
+                o["paid_source"] = "karuhun"
+                save_one_order(o)
+                handled.add(tid)
+                changed = True
+                _n_recovered += 1
+                log("karuhun reconcile: pembayaran yatim Rp%s (%s) dipulihkan ke order %s" % (amt, tid, o["order_id"]))
+                if ADMIN_CHAT_ID:
+                    send_message(ADMIN_CHAT_ID,
+                                 "♻️ Pembayaran Karuhun yatim Rp%s ditemukan dan dipulihkan ke order %s "
+                                 "(ID transaksi: %s). Bot akan buatkan akun otomatis." % (
+                                     rp(amt), o["order_id"], tid))
+                fulfill_paid_order(o["order_id"], "karuhun")
+                continue
+        # Tidak ada / lebih dari satu kandidat, atau status tidak bisa
+        # dipulihkan: kabari admin sekali (simpan handled HANYA kalau
+        # kirim berhasil, supaya gagal kirim tidak menghilangkan alert).
         if ts:
             tstr = time.strftime("%Y-%m-%d %H:%M:%S WIB", time.gmtime(ts + 7 * 3600))
         else:
             tstr = tx.get("time") or ""
         issuer = tx.get("issuer") or ""
+        _owner_txt = ""
+        if len(cands) > 1:
+            _owner_txt = "\nKandidat order (ambigu, nominal + waktu sama): %s" % (
+                ", ".join(c.get("order_id") or "?" for c in cands))
         if ADMIN_CHAT_ID:
-            send_message(ADMIN_CHAT_ID,
+            _sent = send_message(ADMIN_CHAT_ID,
                          "⚠️ Pembayaran Karuhun tanpa order!\n\n"
                          "Nominal: %s\n"
                          "Waktu: %s\n"
                          "Via: %s\n"
-                         "ID transaksi: %s\n\n"
-                         "Tidak ada order bot dengan nominal ini. "
+                         "ID transaksi: %s%s\n\n"
+                         "Tidak ada order bot yang cocok dengan pembayaran ini. "
                          "Kemungkinan ordernya hilang dari data bot "
                          "seperti insiden D5E885. Cek DANA dan buat "
                          "akunnya manual, atau refund pembeli." % (
-                             rp(amt), tstr, issuer, tid))
-        alerted.append(tid)
-        alerted_set.add(tid)
-        changed = True
-        log("karuhun reconcile: pembayaran yatim Rp%s (%s)" % (amt, tid))
+                             rp(amt), tstr, issuer, tid, _owner_txt))
+            if _sent.get("ok"):
+                handled.add(tid)
+                changed = True
+                _n_alerted += 1
+                log("karuhun reconcile: pembayaran yatim Rp%s (%s)" % (amt, tid))
+            else:
+                log("karuhun reconcile: gagal kirim alert yatim %s, coba lagi siklus berikut" % tid)
     if changed:
         try:
-            _save_json(KARUHUN_RECONCILE_FILE, alerted)
+            _save_json(KARUHUN_RECONCILE_FILE, {"version": 1, "txids": sorted(handled)})
+            _save_json(KARUHUN_RECONCILE_FILE + ".bak", {"version": 1, "txids": sorted(handled)})
         except Exception as e:
             log("karuhun reconcile gagal simpan daftar: %s" % e)
+    log("karuhun reconcile: %s tx diperiksa, %s dipulihkan, %s di-alert" % (_n_tx, _n_recovered, _n_alerted))
 
 
 def karuhun_reconcile_loop():
@@ -1613,6 +2030,12 @@ def _2328_request(method, path, body=None, timeout=30):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             payload = json.loads(r.read().decode() or "{}")
+        # Sama seperti karuhun_request (T17): HTTP 200 dengan
+        # {"success": false} bukan sukses.
+        if isinstance(payload, dict) and payload.get("success") is False:
+            return {"ok": False, "error": "2328: %s" % (
+                payload.get("message") or payload.get("error")
+                or "success=false")}
         return {"ok": True, "json": payload}
     except urllib.error.HTTPError as e:
         try:
@@ -1816,22 +2239,20 @@ def pay2328_get_payment(order_id):
 def pay2328_poll_once():
     """Satu putaran polling order awaiting_2328: bayar -> penuhi,
     kedaluwarsa/batal -> tandai + kabari pembeli, AML lock -> kabari
-    admin (jangan penuhi). Dipisah dari loop supaya bisa dites."""
+    admin (jangan penuhi). Dipisah dari loop supaya bisa dites.
+    URUTAN (audit 2 Des 2026, K10): cek bayar DULU, baru kedaluwarsa;
+    grace 5 menit; kalau info tidak bisa dibaca (unknown), jangan
+    kedaluwarsakan. Muat fresh per iterasi (K12)."""
     orders = load_orders()
     now = int(time.time())
     for o in list(orders):
         if o.get("status") != "awaiting_2328":
             continue
-        exp = o.get("pay2328_expired_at") or (o.get("created_at") or 0) + 3600
-        if now >= exp:
-            o["status"] = "expired_2328"
-            save_one_order(o)
-            fade_qris(o["buyer_chat_id"], o)
-            send_message(o["buyer_chat_id"],
-                         "Pembayaran crypto pesanan %s sudah kedaluwarsa (1 jam). "
-                         "Buat pesanan baru lewat /start." % o["order_id"],
-                         reply_markup=main_menu_keyboard())
+        fresh = find_order(load_orders(), o["order_id"])
+        if not fresh or fresh.get("status") != "awaiting_2328":
             continue
+        o = fresh
+        exp = o.get("pay2328_expired_at") or (o.get("created_at") or 0) + 3600
         info = pay2328_get_payment(o["order_id"])
         if not info:
             log("2328 poll %s gagal" % o["order_id"])
@@ -1842,7 +2263,8 @@ def pay2328_poll_once():
             fulfill_paid_order(o["order_id"], "2328")
             # Muat ulang daftar segar (lihat karuhun_poll_once, temuan K3).
             orders = load_orders()
-        elif st == "cancel":
+            continue
+        if st == "cancel":
             o["status"] = "expired_2328"
             save_one_order(o)
             fade_qris(o["buyer_chat_id"], o)
@@ -1850,7 +2272,8 @@ def pay2328_poll_once():
                          "Pembayaran crypto pesanan %s dibatalkan/kedaluwarsa. "
                          "Buat pesanan baru lewat /start." % o["order_id"],
                          reply_markup=main_menu_keyboard())
-        elif st == "aml_lock":
+            continue
+        if st == "aml_lock":
             if not o.get("pay2328_aml_notified"):
                 o["pay2328_aml_notified"] = True
                 save_one_order(o)
@@ -1858,6 +2281,20 @@ def pay2328_poll_once():
                     send_message(ADMIN_CHAT_ID,
                                  "⚠️ Order %s kena AML lock di 2328, "
                                  "jangan dipenuhi otomatis." % o["order_id"])
+            continue
+        # Belum bayar: kedaluwarsa hanya kalau sudah lewat masa berlaku
+        # + grace (pembayaran yang mendarat di detik terakhir tetap
+        # diterima).
+        if now >= exp + PAYMENT_GRACE_SECONDS:
+            o["status"] = "expired_2328"
+            save_one_order(o)
+            fade_qris(o["buyer_chat_id"], o)
+            send_message(o["buyer_chat_id"],
+                         "Pembayaran crypto pesanan %s sudah kedaluwarsa (1 jam). "
+                         "Buat pesanan baru lewat /start." % o["order_id"],
+                         reply_markup=main_menu_keyboard())
+            continue
+        # Dalam grace period: jangan kedaluwarsakan dulu.
 
 
 def pay2328_poll_loop():
@@ -1919,7 +2356,13 @@ def save_orders(orders):
     Order tidak pernah dihapus dari daftar (hanya status yang berubah),
     jadi aman untuk mempertahankan order yang ada di disk tapi tidak
     ada di `orders`, sambil tetap memakai versi terbaru dari `orders`
-    untuk order yang sama."""
+    untuk order yang sama.
+    VERSI (audit 2 Des 2026, K8): tiap order punya `_v` monotonik
+    (dinaikkan save_one_order). Saat merge, salinan disk yang versinya
+    LEBIH BARU tidak boleh ditimpa salinan masuk yang lebih lama —
+    itu yang bikin status baru (done/cancelled) kembali jadi
+    awaiting_karuhun gara-gara snapshot basi. Kalau versi masuk < versi
+    disk, pertahankan disk."""
     with DATA_LOCK:
         try:
             current = _load_json(ORDERS_FILE, [])
@@ -1931,6 +2374,10 @@ def save_orders(orders):
                 by_id[o["order_id"]] = o
         for o in orders:
             if isinstance(o, dict) and o.get("order_id"):
+                _disk = by_id.get(o["order_id"])
+                if _disk is not None and int(o.get("_v") or 0) < int(_disk.get("_v") or 0):
+                    # Salinan masuk lebih lama dari disk: jangan timpa.
+                    continue
                 by_id[o["order_id"]] = o
         merged = []
         seen = set()
@@ -1958,15 +2405,19 @@ def save_one_order(order):
     (misal countdown/expiry), supaya snapshot lama yang dipegang loop
     tidak menimpa status order lain yang sudah berubah (misal order yang
     baru saja dipenuhi jadi done lalu kembali ke awaiting_karuhun —
-    audit 1 Des 2026, temuan K3)."""
+    audit 1 Des 2026, temuan K3). Versi `_v` dinaikkan dari versi disk
+    supaya save_orders() berikutnya tidak menimpa tulisan ini dengan
+    salinan lama (audit 2 Des 2026, K8)."""
     if not isinstance(order, dict) or not order.get("order_id"):
         return
     orders = load_orders()
     for i, o in enumerate(orders):
         if o.get("order_id") == order["order_id"]:
+            order["_v"] = int(o.get("_v") or 0) + 1
             orders[i] = order
             break
     else:
+        order["_v"] = int(order.get("_v") or 0) + 1
         orders.append(order)
     save_orders(orders)
 
@@ -2225,9 +2676,10 @@ def stock_sync_loop():
 # kurang, API key salah) TIDAK di-retry, admin yang urus.
 AUTO_RETRY_INTERVAL = 900
 AUTO_RETRY_MAX = 5  # Sendy 2 Des 2026: retry maks 5x saja, kalau masih gagal kabari admin untuk refund manual.
-AUTO_RETRYABLE_MARKERS = ("http_5", "provision_incomplete",
+AUTO_RETRYABLE_MARKERS = ("http_5", "http_429", "provision_incomplete",
                           "still_processing", "validation_error",
-                          "domain tidak tersedia")
+                          "domain tidak tersedia", "network", "timeout",
+                          "connection", "catalog_unreadable")
 
 
 def _is_retryable_failure(order):
@@ -2265,9 +2717,16 @@ def _find_unclaimed_mm_order(order, orders):
     for o in orders:
         if o.get("trx_id"):
             claimed.add(o.get("trx_id"))
-    created = int(order.get("created_at") or 0)
-    lo = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(created))
-    hi = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(created + 900))
+    # Jendela adopsi (audit 2 Des 2026, K4): jangkarkan ke waktu create MM
+    # TERAKHIR (mm_last_create_at), bukan created_at order bot. Order bot
+    # bisa dibuat berjam-jam sebelum retry membuat order MM-nya, jadi
+    # jendela created_at+900 detik sudah lewat dan order MM yang sah
+    # tidak pernah diadopsi — retry malah membuat order baru (duplikat).
+    # Fallback ke created_at kalau mm_last_create_at belum tersimpan
+    # (order dari sebelum perbaikan ini).
+    anchor = int(order.get("mm_last_create_at") or order.get("created_at") or 0)
+    lo = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(anchor))
+    hi = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(anchor + 900))
     best = None
     for m in mm_orders:
         if m.get("trx_id") in claimed:
@@ -2290,14 +2749,61 @@ def _find_unclaimed_mm_order(order, orders):
 def _poll_mm_order_once(trx_id):
     """Sekali GET /orders/{trx}. Balik (status, data): 'done' kalau
     success/partial + ada akun, 'processing' kalau masih diproses,
-    'failed' kalau status lain / gagal dibaca."""
+    'failed' kalau MM jelas-jelas bilang gagal, dan 'unknown' kalau
+    statusnya TIDAK BISA DIBACA (jaringan/timeout/5xx saat GET).
+    'unknown' BUKAN 'failed' (audit 2 Des 2026, T7): pemanggil tidak
+    boleh membuang trx dan membuat order baru hanya karena GET-nya
+    gagal dibaca — itu yang bikin modal terpotong dua kali."""
     r = mm_get_order(trx_id)
     d = (r.get("json") or {}).get("data") or {}
     if r.get("ok") and d.get("status") in ("success", "partial") and (d.get("accounts") or []):
         return "done", d
     if r.get("ok") and d.get("status") == "processing":
         return "processing", d
-    return "failed", d
+    if r.get("ok"):
+        return "failed", d
+    return "unknown", d
+
+
+def _mm_recent_order(product, quantity, since_epoch):
+    """Cari order MM yang baru dibuat (produk + jumlah sama, dibuat
+    setelah since_epoch, status processing/success/partial). Dipakai
+    mm_create_order saat respons 202 tidak membawa trx_id: sebelum
+    re-POST buta, pastikan dulu tidak ada order yang sudah terbuat di
+    server (audit 2 Des 2026, K9). Balik dict order MM atau None."""
+    try:
+        res = mm_request("GET", "/orders", timeout=30)
+        _d = (res.get("json") or {}).get("data") or {}
+        mm_orders = _d.get("orders") if isinstance(_d, dict) else _d
+        if not isinstance(mm_orders, list):
+            return None
+    except Exception as e:
+        log("cek order MM baru gagal: %s" % e)
+        return None
+    lo = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(since_epoch))
+    best = None
+    for m in mm_orders:
+        if m.get("product") != product:
+            continue
+        if int(m.get("quantity") or 0) != int(quantity or 0):
+            continue
+        if (m.get("status") or "") not in ("processing", "success", "partial"):
+            continue
+        mc = str(m.get("created_at") or "")
+        if mc < lo:
+            continue
+        if best is None or mc < str(best.get("created_at") or ""):
+            best = m
+    return best
+
+
+def _record_mm_create(order, key, when_epoch=None):
+    """Catat kunci idempotency aktif + waktu create MM terakhir di order
+    (audit 2 Des 2026, K4). Retry berikutnya memakai kunci tersimpan
+    (bukan selalu order_id), dan jendela adopsi _find_unclaimed_mm_order
+    berjangkar ke waktu create ini, bukan created_at order bot."""
+    order["mm_idempotency_key"] = key
+    order["mm_last_create_at"] = int(when_epoch or time.time())
 
 
 def retry_failed_order(order_id):
@@ -2331,7 +2837,7 @@ def retry_failed_order(order_id):
     order["auto_retry_count"] = count
     order["status"] = "placing_order"
     order["placing_since"] = int(time.time())
-    save_orders(orders)
+    save_one_order(order)
     log("auto-retry %s: percobaan ke-%s" % (order_id, count))
     # Notifikasi ke admin setiap percobaan retry, supaya Sendy tahu bot
     # sedang coba lagi (Sendy 1 Des 2026 20:09 WIB). Cantumkan juga nomor
@@ -2356,7 +2862,7 @@ def retry_failed_order(order_id):
         if existing:
             adopted_trx = existing.get("trx_id")
             order["trx_id"] = adopted_trx
-            save_orders(orders)
+            save_one_order(order)
             log("auto-retry %s: adopsi order MM %s (jangan buat baru)" % (order_id, adopted_trx))
     if adopted_trx:
         # Tunggu order MM yang sudah ada sampai selesai (maks ~5 menit).
@@ -2370,31 +2876,46 @@ def retry_failed_order(order_id):
                 order["trx_id"] = None
                 adopted_trx = None
                 break
+            if st == "unknown":
+                # GET status gagal dibaca (jaringan/timeout): BUKAN
+                # berarti MM gagal (audit 2 Des 2026, T7). Jangan buang
+                # trx dan jangan buat order baru; tunggu lalu cek lagi.
+                log("auto-retry %s: status %s tidak bisa dibaca, coba lagi" % (order_id, adopted_trx))
             time.sleep(20)
         if adopted_trx and data is None:
             # Masih processing: jangan buat baru, coba lagi siklus berikut
             # (trx sudah tersimpan, siklus berikut poll trx yang sama).
             order["status"] = "failed_api"
-            save_orders(orders)
+            save_one_order(order)
             log("auto-retry %s: order MM %s belum selesai, coba lagi nanti" % (order_id, adopted_trx))
             return False
         res = {"ok": bool(data), "json": {"data": data or {}}}
     if not adopted_trx:
-        # KUNCI IDEMPOTENCY SAMA dengan fulfill pertama (order_id saja).
-        # Fulfill pertama memakai key = order_id; retry HARUS memakai key
-        # yang sama, supaya kalau percobaan pertama sudah membuat order MM
-        # tapi bot belum sempat membaca akunnya (timeout 524), retry
-        # mengembalikan order MM YANG SAMA, bukan membuat order baru.
-        # Dulu retry memakai key "<order_id>-auto" yang berbeda, sehingga
-        # MM menganggapnya order baru dan modal terpotong 2x (insiden
-        # 1D31AC: 6KDCO + AKBEH; audit 1 Des 2026, temuan K2). Jangan ubah
-        # kunci ini per percobaan dan jangan bedakan dari fulfill pertama.
+        # KUNCI IDEMPOTENCY (audit 2 Des 2026, K4): pakai kunci yang
+        # tersimpan dari create sebelumnya (default: order_id, sama
+        # dengan fulfill pertama), supaya kalau percobaan pertama sudah
+        # membuat order MM tapi bot belum sempat membaca akunnya
+        # (timeout 524), retry mengembalikan order MM YANG SAMA, bukan
+        # membuat order baru. Dulu retry memakai key "<order_id>-auto"
+        # yang berbeda, sehingga MM menganggapnya order baru dan modal
+        # terpotong 2x (insiden 1D31AC; audit 1 Des 2026, temuan K2).
+        # Kunci baru HANYA dibuat kalau create mengembalikan order MM
+        # yang SUDAH GAGAL (kunci lama menunjuk ke order mati itu).
+        # Kunci aktif + waktu create dicatat di order supaya retry
+        # berikutnya memakai kunci yang sama dan jendela adopsi
+        # berjangkar ke waktu create yang benar.
+        _base_key = order.get("mm_idempotency_key") or order_id
+        _created_at = int(time.time())
         res = mm_create_order(order["product"], order["quantity"],
-                              order_id,
+                              _base_key,
                               domain=None,
                               password=order.get("req_password") or None,
                               email_style="berurut" if order.get("tipe") == "urut" else "acak")
         data = (res.get("json") or {}).get("data") or {}
+        _record_mm_create(order, _base_key, _created_at)
+        if data.get("trx_id"):
+            order["trx_id"] = data["trx_id"]
+        save_one_order(order)
         # Kalau create dengan kunci yang sama mengembalikan order yang
         # SUDAH GAGAL, berarti MM memutar ulang order lama yang gagal
         # (kunci idempotency yang sama menunjuk ke order itu), bukan
@@ -2409,12 +2930,24 @@ def retry_failed_order(order_id):
             _fresh_key = "%s-r%s" % (order_id, count)
             log("auto-retry %s: kunci lama kembalikan order gagal %s, coba kunci baru %s" % (
                 order_id, data.get("trx_id"), _fresh_key))
+            _created_at = int(time.time())
             res = mm_create_order(order["product"], order["quantity"],
                                   _fresh_key,
                                   domain=None,
                                   password=order.get("req_password") or None,
                                   email_style="berurut" if order.get("tipe") == "urut" else "acak")
             data = (res.get("json") or {}).get("data") or {}
+            _record_mm_create(order, _fresh_key, _created_at)
+            if data.get("trx_id"):
+                order["trx_id"] = data["trx_id"]
+            save_one_order(order)
+        # Kalau create gagal di tengah (still_processing dsb) tapi MM
+        # sudah sempat membuat order (trx_id di error), simpan trx-nya
+        # supaya siklus berikut mengadopsi, bukan membuat order baru.
+        _err = (res.get("json") or {}).get("error") or res.get("error") or {}
+        if isinstance(_err, dict) and _err.get("trx_id"):
+            order["trx_id"] = _err["trx_id"]
+            save_one_order(order)
     if res.get("ok") and data.get("status") in ("success", "partial") and (data.get("accounts") or []):
         order["trx_id"] = data.get("trx_id")
         order["accounts"] = data.get("accounts") or []
@@ -2427,7 +2960,7 @@ def retry_failed_order(order_id):
         order["refunded"] = data.get("refunded")
         order["status"] = "done"
         order["api_error"] = ""
-        save_orders(orders)
+        save_one_order(order)
         created = order.get("accounts_created") or len(order.get("accounts") or [])
         bonus = order.get("bonus_accounts") or 0
         jumlah = "%s dipesan -> %s akun (bonus %s)" % (order["quantity"], created, bonus) if bonus else "%s akun" % created
@@ -2444,14 +2977,14 @@ def retry_failed_order(order_id):
         _ok = send_message(ADMIN_CHAT_ID, admin_text)
         order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
                                        if _ok.get("ok") else None)
-        save_orders(orders)
+        save_one_order(order)
         if not deliver_accounts(order):
             order["status"] = "delivery_failed"
-            save_orders(orders)
+            save_one_order(order)
             log("auto-retry %s: akun gagal terkirim, status delivery_failed" % order_id)
             return True
         fade_order_admin_msgs(order)
-        save_orders(orders)
+        save_one_order(order)
         log("auto-retry %s: BERHASIL, %s akun terkirim" % (order_id, created))
         return True
     # Gagal lagi: catat error MM (kalau ada) lalu kembalikan ke failed_api.
@@ -2460,8 +2993,22 @@ def retry_failed_order(order_id):
         order["api_error"] = "%s %s" % (mm_err.get("code", ""), mm_err.get("message", ""))
     else:
         order["api_error"] = str((res.get("json") or {}).get("error") or res.get("error"))
+    if (mm_err.get("code") or "") == "insufficient_balance":
+        # Saldo habis SETELAH cek saldo lolos (saldo berubah di antara
+        # cek dan create, atau order lain memakai saldo). Jangan jadikan
+        # failed_api dan jangan retry buta sampai saldo cukup (audit
+        # 2 Des 2026, T6): parkir di failed_balance, kabari admin
+        # segera, dan biarkan paid_waiting_retry melanjutkan begitu
+        # saldo cukup.
+        order["status"] = "failed_balance"
+        save_one_order(order)
+        send_message(ADMIN_CHAT_ID,
+                     "⛔ Order %s gagal: saldo reseller kurang (402) saat buat order ke supplier. "
+                     "Topup dulu di portal, bot lanjut otomatis begitu saldo cukup. Jangan refund dulu." % order_id)
+        log("auto-retry %s: saldo kurang (402), status failed_balance" % order_id)
+        return False
     order["status"] = "failed_api"
-    save_orders(orders)
+    save_one_order(order)
     log("auto-retry %s: gagal lagi (%s), hitungan %s/%s" % (
         order_id, order["api_error"][:80], count, AUTO_RETRY_MAX))
     if count >= AUTO_RETRY_MAX:
@@ -2516,7 +3063,11 @@ def paid_waiting_retry_once():
     tentu masuk dan harus dikonfirmasi admin dulu. Kalau saldo masih
     kurang, order tetap menunggu tanpa spam admin/pembeli (pesan
     peringatan hanya dikirim sekali saat pertama kali masuk
-    awaiting_admin)."""
+    awaiting_admin).
+    Juga: order failed_balance (saldo kurang saat create, audit 2 Des
+    2026, T6) dicoba lagi begitu saldo cukup — cek saldo (snapshot
+    3 menit, fallback live) sekali per putaran, lalu ubah yang sudah
+    cukup jadi awaiting_admin + auto_paid dan penuhi."""
     orders = load_orders()
     for o in list(orders):
         if o.get("status") != "awaiting_admin":
@@ -2525,6 +3076,26 @@ def paid_waiting_retry_once():
             continue
         log("paid waiting retry %s (saldo dicek di fulfill)" % o["order_id"])
         fulfill_paid_order(o["order_id"], o.get("paid_source") or "karuhun")
+    # failed_balance: lanjutkan begitu saldo cukup.
+    _bal_orders = [o for o in load_orders() if o.get("status") == "failed_balance"]
+    if _bal_orders:
+        _bal = load_balance_snapshot()
+        if _bal is None:
+            _acc = mm_get_account()
+            if _acc.get("ok"):
+                _bal = ((_acc.get("json") or {}).get("data") or {}).get("balance")
+        if _bal is not None:
+            for o in _bal_orders:
+                _need = o.get("modal_total") or 0
+                if _bal >= _need:
+                    log("paid waiting retry %s: saldo cukup (%s), lanjutkan dari failed_balance" % (
+                        o["order_id"], rp(_bal)))
+                    o["status"] = "awaiting_admin"
+                    o["auto_paid"] = True
+                    if not o.get("paid_source"):
+                        o["paid_source"] = "karuhun" if o.get("karuhun_amount") else "admin"
+                    save_one_order(o)
+                    fulfill_paid_order(o["order_id"], o.get("paid_source") or "karuhun")
 
 
 def paid_waiting_retry_loop():
@@ -2648,7 +3219,14 @@ def find_pending_order(orders, chat_id):
     """Cari pesanan aktif pembeli. Order placing_order yang sudah lebih
     dari PLACING_ORDER_TIMEOUT detik dianggap macet (misal bot restart
     saat proses): status diubah jadi failed_api supaya pembeli tidak
-    terkunci selamanya dan bisa order lagi."""
+    terkunci selamanya dan bisa order lagi. TAPI jangan ubah buta
+    berdasarkan jam saja (audit 2 Des 2026, K3): cek dulu status MM-nya
+    sekali. Hanya ubah ke failed_api kalau MM bilang failed / tidak
+    ditemukan. Kalau MM bilang processing/success, biarkan placing_order
+    dan refresh placing_since (fulfill mungkin masih jalan). Order tanpa
+    trx_id yang thread fulfill-nya masih berjalan (FULFILL_IN_PROGRESS)
+    JANGAN pernah diubah — thread itu mungkin masih di dalam
+    mm_create_order dan belum sempat membaca trx-nya."""
     changed = False
     now = int(time.time())
     for o in orders:
@@ -2656,6 +3234,43 @@ def find_pending_order(orders, chat_id):
                 and o.get("status") == "placing_order"):
             since = o.get("placing_since") or o.get("created_at") or 0
             if now - since > PLACING_ORDER_TIMEOUT:
+                _trx = o.get("trx_id")
+                if not _trx and o.get("order_id") in FULFILL_IN_PROGRESS:
+                    # Thread fulfill masih di dalam mm_create_order dan
+                    # belum punya trx: jangan sentuh, refresh waktunya
+                    # supaya tidak dicek lagi sebelum timeout berikut.
+                    o["placing_since"] = now
+                    changed = True
+                    continue
+                if _trx:
+                    _st, _d = _poll_mm_order_once(_trx)
+                    if _st == "processing":
+                        # MM masih proses: jangan ubah jadi failed_api
+                        # (itu yang bikin retry membuat order MM kedua).
+                        # Refresh waktunya saja.
+                        o["placing_since"] = now
+                        changed = True
+                        log("find_pending %s: MM %s masih processing, biarkan placing_order" % (
+                            o.get("order_id"), _trx))
+                        continue
+                    if _st == "done":
+                        # MM sudah sukses tapi bot belum sempat kirim
+                        # akun (fulfill mati di tengah). Ubah ke
+                        # failed_api supaya retry mengadopsi trx yang
+                        # sudah sukses ini dan mengirim akunnya — TIDAK
+                        # membuat order baru.
+                        o["status"] = "failed_api"
+                        o["api_error"] = "placing_order timeout, MM %s sudah sukses, adopsi trx" % _trx
+                        changed = True
+                        continue
+                    if _st == "unknown":
+                        # Status MM tidak bisa dibaca: jangan ubah
+                        # berdasarkan dugaan. Refresh waktu, cek lagi
+                        # di interaksi berikut.
+                        o["placing_since"] = now
+                        changed = True
+                        continue
+                    # _st == "failed": MM jelas gagal -> aman diubah.
                 o["status"] = "failed_api"
                 o["api_error"] = "timeout placing_order, cek manual ke MM"
                 changed = True
@@ -2951,6 +3566,7 @@ STATUS_LABEL = {
     "rejected": "❌ DITOLAK",
     "failed_stock": "❌ GAGAL (STOK HABIS)",
     "failed_api": "❌ GAGAL",
+    "failed_balance": "⏳ MENUNGGU SALDO",
     "delivery_failed": "⚠️ GAGAL KIRIM AKUN",
 }
 
@@ -2971,6 +3587,7 @@ HISTORY_STATUS = {
     "expired_2328": "✕ Crypto kedaluwarsa",
     "failed_stock": "✕ Gagal (stok habis)",
     "failed_api": "✕ Gagal",
+    "failed_balance": "⏳ Menunggu saldo",
     "delivery_failed": "⚠️ Gagal kirim akun",
 }
 
@@ -4481,8 +5098,47 @@ def fade_order_admin_msgs(order):
 def fulfill_paid_order(order_id, source):
     """Proses order yang sudah dibayar (source "admin" = konfirmasi manual
     admin, "ipaymu"/"karuhun" = pembayaran QRIS terdeteksi polling).
+    KLAIM ATOMIK (audit 2 Des 2026, K1): sebelum memproses, klaim order
+    di bawah DATA_LOCK — muat fresh, pastikan status masih menunggu
+    bayar, tolak kalau ada fulfill lain yang sedang berjalan
+    (FULFILL_IN_PROGRESS), lalu set placing_order + placing_since dan
+    simpan. Baru setelah klaim dilepas lock-nya, panggil worker
+    (_fulfill_paid_order_inner) yang memanggil MM (bisa sampai 600
+    detik). Tanpa klaim ini, dua thread (poll Karuhun, poll 2328,
+    admin confirm, paid_waiting_retry) bisa memproses order yang sama
+    bersamaan dan modal terpotong dua kali / akun terkirim dua kali.
+    Klaim dibersihkan di finally supaya tidak nyangkut kalau worker
+    melempar."""
+    with DATA_LOCK:
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order:
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID, "Order %s tidak ditemukan." % order_id)
+            return False
+        if order.get("status") not in ("awaiting_admin", "awaiting_ipaymu",
+                                       "awaiting_karuhun", "awaiting_2328"):
+            return False
+        if order_id in FULFILL_IN_PROGRESS:
+            log("fulfill %s ditolak: sudah ada fulfill yang berjalan" % order_id)
+            return False
+        FULFILL_IN_PROGRESS.add(order_id)
+        order["status"] = "placing_order"
+        order["placing_since"] = int(time.time())
+        order["fulfill_claimed_by"] = source
+        save_one_order(order)
+    try:
+        return _fulfill_paid_order_inner(order_id, source)
+    finally:
+        with _FULFILL_LOCK:
+            FULFILL_IN_PROGRESS.discard(order_id)
+
+
+def _fulfill_paid_order_inner(order_id, source):
+    """Worker fulfill (dipanggil fulfill_paid_order setelah klaim atomik).
     Cek saldo + stok, buat order ke MM, kirim akun. Balik True kalau
-    akun terkirim."""
+    akun terkirim. JANGAN panggil langsung dari luar: tanpa klaim,
+    dua thread bisa memproses order yang sama bersamaan (K1)."""
     orders = load_orders()
     order = find_order(orders, order_id)
     if not order:
@@ -4532,7 +5188,7 @@ def fulfill_paid_order(order_id, source):
                      "Via: %s" % (_no, order_id, _buyer_label, order.get("product_name"),
                                    order.get("quantity"), rp(_paid_total), _via))
         order["new_order_notified"] = True
-        save_orders(orders)
+        save_one_order(order)
     # Cek saldo reseller DULU sebelum potong: kalau saldo kurang, jangan
     # proses order. Pesanan tetap awaiting_admin supaya bisa dikonfirmasi
     # ulang setelah admin topup.
@@ -4555,7 +5211,7 @@ def fulfill_paid_order(order_id, source):
                 order["status"] = "awaiting_admin"
                 order["auto_paid"] = True
                 order["paid_source"] = source
-                save_orders(orders)
+                save_one_order(order)
                 if not already_waiting:
                     send_message(ADMIN_CHAT_ID, "⛔ Order %s SUDAH DIBAYAR via QRIS tapi saldo reseller kurang: %s, butuh %s.\n"
                                  "Topup dulu di portal, bot akan proses otomatis begitu saldo cukup. Jangan refund dulu." % (
@@ -4582,13 +5238,24 @@ def fulfill_paid_order(order_id, source):
     # yang baru dibaca di atas (bukan snapshot yang bisa basi sampai
     # 3 menit), supaya order yang sudah dibayar tidak salah dibatalkan
     # sebagai failed_stock sesaat setelah admin topup (audit, temuan T1).
+    # Bedakan "katalog tidak bisa dibaca" dari "stok habis" (audit
+    # 2 Des 2026, T12): kalau get_products gagal (None), JANGAN jadikan
+    # failed_stock — gangguan MM sesaat akan membunuh permanen order
+    # berbayar. Kembalikan ke failed_api (retryable) supaya siklus
+    # retry mencoba lagi begitu katalog bisa dibaca.
     products = get_products(force=True)
-    product = find_product(products, order["product"]) if products else None
+    if products is None:
+        log("fulfill %s: katalog tidak bisa dibaca, coba lagi nanti" % order_id)
+        order["status"] = "failed_api"
+        order["api_error"] = "catalog_unreadable: katalog MM tidak bisa dibaca"
+        save_one_order(order)
+        return
+    product = find_product(products, order["product"])
     if product is not None:
         product["stock"] = effective_stock(product, balance)
     if not product or not product.get("available") or (product.get("stock") or 0) < order["quantity"]:
         order["status"] = "failed_stock"
-        save_orders(orders)
+        save_one_order(order)
         send_message(ADMIN_CHAT_ID, "Stok %s habis saat konfirmasi. Order %s dibatalkan, saldo TIDAK terpotong. Refund pembeli secara manual." % (
             order["product_name"], order_id))
         send_message(order["buyer_chat_id"], "Maaf, stok %s baru saja habis. Pesanan %s dibatalkan." % (
@@ -4596,7 +5263,7 @@ def fulfill_paid_order(order_id, source):
         return
     order["status"] = "placing_order"
     order["placing_since"] = int(time.time())
-    save_orders(orders)
+    save_one_order(order)
     if source in ("ipaymu", "karuhun"):
         send_message(order["buyer_chat_id"], "Pembayaran QRIS %s terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
     else:
@@ -4612,7 +5279,7 @@ def fulfill_paid_order(order_id, source):
         _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke supplier (timeout 300 detik, via %s)..." % (order_id, source))
         order["processing_message_id"] = ((_proc.get("result") or {}).get("message_id")
                                           if _proc.get("ok") else None)
-        save_orders(orders)
+        save_one_order(order)
     domain = order.get("domain") if order.get("domain") not in (None, "", "otomatis") else None
     req_password = order.get("req_password") or None
     email_style = "berurut" if order.get("tipe") == "urut" else "acak"
@@ -4623,16 +5290,33 @@ def fulfill_paid_order(order_id, source):
         err = payload.get("error") or res.get("error") or {}
         code = err.get("code", "unknown")
         msg = err.get("message", "")
+        # Simpan trx kalau MM sempat membuat order tapi responsnya
+        # error (misal still_processing dengan trx_id, K9), supaya
+        # retry mengadopsi trx itu, bukan membuat order baru.
+        if isinstance(err, dict) and err.get("trx_id"):
+            order["trx_id"] = err["trx_id"]
+        if code == "insufficient_balance":
+            # Saldo habis SETELAH cek saldo lolos (saldo berubah di
+            # antara cek dan create, atau order lain memakai saldo).
+            # Jangan jadikan failed_api dan jangan retry buta sampai
+            # saldo cukup (audit 2 Des 2026, T6): parkir di
+            # failed_balance, kabari admin segera, dan biarkan
+            # paid_waiting_retry melanjutkan begitu saldo cukup.
+            order["status"] = "failed_balance"
+            order["api_error"] = "%s %s" % (code, msg)
+            save_one_order(order)
+            send_message(ADMIN_CHAT_ID,
+                         "⛔ Order %s gagal: saldo reseller kurang (402) saat buat order ke supplier. "
+                         "Topup dulu di portal (min Rp10.000, biaya 6% + Rp1.000), bot lanjut otomatis begitu saldo cukup. Jangan refund dulu." % order_id)
+            send_message(order["buyer_chat_id"],
+                         "Saldo supplier sedang habis, pesanan %s ditahan. Admin akan topup dulu, kamu akan dikabari." % order_id)
+            fade_order_admin_msgs(order)
+            save_one_order(order)
+            return
         order["status"] = "failed_api"
         order["api_error"] = "%s %s" % (code, msg)
-        save_orders(orders)
-        if code == "insufficient_balance":
-            admin_note = "Saldo reseller kurang (402). Topup dulu di portal (min Rp10.000, biaya 6% + Rp1.000), lalu buat order baru setelah topup. 402 saldo TIDAK terpotong."
-            if source == "ipaymu":
-                buyer_note = "Saldo supplier habis, pesanan %s gagal." % order_id
-            else:
-                buyer_note = "Saldo supplier sedang habis, pesanan %s ditahan. Admin akan topup dulu, kamu akan dikabari." % order_id
-        elif code == "invalid_api_key":
+        save_one_order(order)
+        if code == "invalid_api_key":
             admin_note = "API key salah / sudah diganti (401). Ganti key di portal, salin key LENGKAP yang tampil sekali (bukan yang tersensor di Profil), isi .env, restart bot."
             buyer_note = "Pesanan %s gagal karena kunci supplier bermasalah. Admin sedang perbaiki." % order_id
         elif code == "out_of_stock":
@@ -4661,22 +5345,78 @@ def fulfill_paid_order(order_id, source):
         send_message(order["buyer_chat_id"], buyer_note)
         # Proses selesai (gagal): hapus pesan "Memproses" biar tidak numpuk.
         fade_order_admin_msgs(order)
-        save_orders(orders)
+        save_one_order(order)
         return
     data = (res.get("json") or {}).get("data") or {}
-    order["trx_id"] = data.get("trx_id")
-    order["accounts"] = data.get("accounts") or []
-    order["accounts_created"] = data.get("accounts_created")
-    order["bonus_accounts"] = data.get("bonus_accounts")
-    order["password"] = data.get("password")
-    order["domain_final"] = data.get("domain")
-    order["expires_at"] = data.get("expires_at")
-    order["charged"] = data.get("charged")
-    order["refunded"] = data.get("refunded")
     status = data.get("status")
-    order["status"] = "done" if status in ("success", "partial") else "failed_api"
-    save_orders(orders)
-    # Notifikasi admin mengikuti format bot MM (PESANAN API BERHASIL).
+    # Kalau MM masih memproses (status "processing"), JANGAN langsung
+    # umumkan berhasil dan JANGAN buang ke delivery_failed (audit
+    # 2 Des 2026, K2): poll trx-nya sampai selesai. Kalau akhirnya
+    # gagal -> failed_api (retry). Kalau masih processing setelah
+    # ~5 menit -> failed_api + still_processing, trx tetap tersimpan
+    # supaya retry mengadopsi trx yang sama.
+    if status == "processing" and data.get("trx_id"):
+        _tid = data["trx_id"]
+        order["trx_id"] = _tid
+        _record_mm_create(order, order.get("mm_idempotency_key") or order_id)
+        save_one_order(order)
+        _resolved = None
+        for _ in range(15):
+            _st, _d = _poll_mm_order_once(_tid)
+            if _st == "done":
+                data = _d
+                status = _d.get("status")
+                _resolved = "done"
+                break
+            if _st == "failed":
+                data = _d
+                status = _d.get("status")
+                _resolved = "failed"
+                break
+            # processing / unknown: tunggu, jangan buang trx.
+            time.sleep(20)
+        if _resolved is None:
+            order["status"] = "failed_api"
+            order["api_error"] = "still_processing: order %s masih diproses MM, coba lagi siklus berikut" % _tid
+            save_one_order(order)
+            log("fulfill %s: MM %s masih processing, serahkan ke retry" % (order_id, _tid))
+            return
+    if status in ("success", "partial") and (data.get("accounts") or []):
+        order["trx_id"] = data.get("trx_id")
+        order["accounts"] = data.get("accounts") or []
+        order["accounts_created"] = data.get("accounts_created")
+        order["bonus_accounts"] = data.get("bonus_accounts")
+        order["password"] = data.get("password")
+        order["domain_final"] = data.get("domain")
+        order["expires_at"] = data.get("expires_at")
+        order["charged"] = data.get("charged")
+        order["refunded"] = data.get("refunded")
+        order["status"] = "done"
+        save_one_order(order)
+    else:
+        # MM bilang gagal (atau status tidak dikenal): JANGAN kirim
+        # "PESANAN API BERHASIL" (audit 2 Des 2026, K2). Masuk
+        # failed_api supaya retry otomatis mencoba lagi.
+        _merr = data.get("error") or {}
+        order["trx_id"] = data.get("trx_id") or order.get("trx_id")
+        order["status"] = "failed_api"
+        order["api_error"] = "%s %s" % (_merr.get("code", status or "failed"),
+                                        _merr.get("message", ""))
+        save_one_order(order)
+        log("fulfill %s: MM status %s, masuk failed_api (%s)" % (
+            order_id, status, order["api_error"][:80]))
+        send_message(ADMIN_CHAT_ID,
+                     "Order %s gagal di supplier (status MM: %s). Bot coba lagi otomatis "
+                     "(maks %sx, tiap 15 menit). Jangan refund dulu, cek GET /orders kalau ragu." % (
+                         order_id, status, AUTO_RETRY_MAX))
+        send_message(order["buyer_chat_id"],
+                     "Pesanan %s gagal diproses supplier, bot sedang coba lagi otomatis. "
+                     "Mohon tunggu, akun akan dikirim begitu berhasil." % order_id)
+        fade_order_admin_msgs(order)
+        save_one_order(order)
+        return
+    # SUKSES terkonfirmasi (status success/partial + akun ada): baru
+    # sekarang kirim "PESANAN API BERHASIL" ke admin (format bot MM).
     created = order.get("accounts_created") or len(order.get("accounts") or [])
     bonus = order.get("bonus_accounts") or 0
     if bonus:
@@ -4720,15 +5460,15 @@ def fulfill_paid_order(order_id, source):
     _ok = send_message(ADMIN_CHAT_ID, admin_text)
     order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
                                    if _ok.get("ok") else None)
-    save_orders(orders)
+    save_one_order(order)
     if not deliver_accounts(order):
         order["status"] = "delivery_failed"
-        save_orders(orders)
+        save_one_order(order)
         log("fulfill %s: akun gagal terkirim, status delivery_failed" % order_id)
         return False
     # Order selesai: pudarkan pesan admin per-order biar chat tidak numpuk.
     fade_order_admin_msgs(order)
-    save_orders(orders)
+    save_one_order(order)
     return True
 
 
@@ -4758,13 +5498,15 @@ def fade_admin_notify(order, done_text, button_message_id=None):
 
 def admin_confirm(order_id, admin_chat_id, button_message_id=None):
     """Konfirmasi manual admin (tombol di pesan bukti bayar). Guard status
-    di sini, eksekusi di fulfill_paid_order."""
+    di sini, eksekusi di fulfill_paid_order. Hanya awaiting_admin yang
+    bisa dikonfirmasi (audit 2 Des 2026, K1): placing_order berarti
+    sudah ada fulfill yang berjalan, jadi tolak supaya tidak dobel."""
     orders = load_orders()
     order = find_order(orders, order_id)
     if not order:
         send_message(admin_chat_id, "Order %s tidak ditemukan." % order_id)
         return
-    if order["status"] not in ("awaiting_admin", "placing_order"):
+    if order["status"] != "awaiting_admin":
         send_message(admin_chat_id, "Order %s sudah %s, tidak bisa dikonfirmasi lagi." % (
             order_id, order["status"]))
         return
@@ -4776,13 +5518,26 @@ def admin_confirm(order_id, admin_chat_id, button_message_id=None):
 
 
 def admin_reject(order_id, admin_chat_id, button_message_id=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order:
-        send_message(admin_chat_id, "Order %s tidak ditemukan." % order_id)
-        return
-    order["status"] = "rejected"
-    save_orders(orders)
+    """Tolak order (tombol di pesan bukti bayar). Guard status (audit
+    2 Des 2026, K5): hanya order Manual yang masih awaiting_admin dan
+    BELUM dibayar (tanpa auto_paid) yang boleh ditolak. Order yang
+    sudah placing_order/done, atau sudah dibayar otomatis (auto_paid),
+    TIDAK boleh ditolak — modal sudah terpotong / akun sedang dibuat.
+    Muat fresh di bawah lock supaya tidak menimpa status yang baru
+    berubah."""
+    with DATA_LOCK:
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order:
+            send_message(admin_chat_id, "Order %s tidak ditemukan." % order_id)
+            return
+        if order.get("status") != "awaiting_admin" or order.get("auto_paid"):
+            send_message(admin_chat_id,
+                         "Order %s sudah %s, tidak bisa ditolak lagi." % (
+                             order_id, order.get("status")))
+            return
+        order["status"] = "rejected"
+        save_one_order(order)
     fade_admin_notify(order, "❌ Order %s ditolak." % order_id,
                       button_message_id=button_message_id)
     send_message(admin_chat_id, "Order %s ditolak. Refund pembeli secara manual kalau sudah transfer." % order_id)
@@ -5457,14 +6212,24 @@ def main():
                 time.sleep(5)
                 continue
             for upd in res.get("result") or []:
-                offset = upd.get("update_id", offset) + 1
+                # Satu update error tidak boleh membuang sisa batch
+                # (audit 2 Des 2026, K7): tiap update diproses dalam
+                # try/except sendiri, dan offset dimajukan + disimpan
+                # PER UPDATE setelah handler sukses. Update yang gagal
+                # di-log dengan update_id-nya (lalu dilewati supaya
+                # loop tidak macet di update beracun yang sama).
+                _uid = upd.get("update_id")
+                try:
+                    if "callback_query" in upd:
+                        handle_callback(upd["callback_query"])
+                    elif "message" in upd:
+                        handle_message(upd["message"])
+                except Exception as e:
+                    log("update %s gagal diproses: %s" % (_uid, e))
+                offset = (_uid if _uid is not None else offset) + 1
                 # Simpan offset SETELAH handler selesai, bukan sebelum:
                 # kalau proses mati di tengah handler, update itu tidak
                 # hilang dan akan diproses ulang (audit, catatan N1).
-                if "callback_query" in upd:
-                    handle_callback(upd["callback_query"])
-                elif "message" in upd:
-                    handle_message(upd["message"])
                 save_offset(offset)
         except KeyboardInterrupt:
             break
