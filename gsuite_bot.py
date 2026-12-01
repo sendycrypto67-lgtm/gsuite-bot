@@ -7528,17 +7528,31 @@ _lock_fp = [None]
 
 
 def _acquire_single_instance():
-    """Kunci file PID (flock non-blocking). Balik True kalau berhasil,
-    False kalau ada proses bot lain yang sedang jalan."""
+    """Kunci file PID. Balik True kalau berhasil, False kalau ada
+    proses bot lain yang sedang jalan. Unix pakai fcntl.flock,
+    Windows pakai msvcrt.locking (fcntl TIDAK ADA di Windows —
+    tanpa fallback ini bot tidak bisa jalan di RDP sama sekali,
+    karena ImportError ditelan except dan main() mengira ada bot
+    lain yang sedang jalan)."""
     try:
-        import fcntl
         fp = open(_PID_FILE, "w")
-        fcntl.flock(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fp.write(str(os.getpid()))
         fp.flush()
+        try:
+            import fcntl
+            fcntl.flock(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except ImportError:
+            # Windows: kunci 1 byte pertama secara non-blocking.
+            import msvcrt
+            fp.seek(0)
+            msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
         _lock_fp[0] = fp
         return True
-    except Exception:
+    except Exception as e:
+        try:
+            log("single-instance guard gagal: %s" % e)
+        except Exception:
+            pass
         return False
 
 
