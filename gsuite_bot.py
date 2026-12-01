@@ -3144,7 +3144,7 @@ def pay2328_reconcile_loop():
 def _load_json(path, default):
     with DATA_LOCK:
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
                 return data if isinstance(data, type(default)) else default
         except Exception:
@@ -3156,10 +3156,15 @@ def _save_json(path, data):
     Perbaikan (audit 2 Des 2026, S14): fsync file tmp SEBELUM
     os.replace (tanpa fsync, crash/power-loss bisa merobek file), fsync
     direktori bila didukung, dan nama tmp UNIK per proses (nama bersama
-    path + ".tmp" bisa bentrok kalau dua proses bot jalan bersamaan)."""
+    path + ".tmp" bisa bentrok kalau dua proses bot jalan bersamaan).
+    Perbaikan (2 Des 2026): buka file eksplisit encoding UTF-8.
+    Tanpa ini, di Windows open() memakai charmap dan json.dump dengan
+    ensure_ascii=False melempar UnicodeEncodeError begitu ada karakter
+    non-ASCII (nama pengguna dsb), sehingga tiap update gagal diproses
+    dan bot diam total."""
     with DATA_LOCK:
         tmp = "%s.tmp.%s.%s" % (path, os.getpid(), secrets.token_hex(4))
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
             f.flush()
             try:
@@ -6867,7 +6872,7 @@ def deliver_accounts(order):
         # boleh langsung jadi delivery_failed.
         for _attempt in range(3):
             try:
-                with open(fpath, "w") as f:
+                with open(fpath, "w", encoding="utf-8") as f:
                     f.write("\n".join(lines))
                 result = send_document(chat_id, fpath,
                                        caption="Daftar akun pesanan %s" % order["order_id"])
