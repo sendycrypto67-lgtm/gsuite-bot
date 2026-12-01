@@ -2030,6 +2030,15 @@ def retry_failed_order(order_id):
     order["placing_since"] = int(time.time())
     save_orders(orders)
     log("auto-retry %s: percobaan ke-%s" % (order_id, count))
+    # Notifikasi ke admin setiap percobaan retry, supaya Sendy tahu bot
+    # sedang coba lagi (Sendy 1 Des 2026 20:09 WIB). Cantumkan juga nomor
+    # urut harian supaya dia tahu ini orderan ke-berapa hari ini
+    # (Sendy 1 Des 2026 20:11 WIB).
+    _dno = order.get("daily_no")
+    if _dno:
+        send_message(ADMIN_CHAT_ID, "🔄 Auto-retry order %s (♻️🔁Nomor order : #%s, percobaan ke-%s dari %s)..." % (order_id, _dno, count, AUTO_RETRY_MAX))
+    else:
+        send_message(ADMIN_CHAT_ID, "🔄 Auto-retry order %s (percobaan ke-%s dari %s)..." % (order_id, count, AUTO_RETRY_MAX))
     # ANTI-DUPLIKAT (Sendy 1 Des 2026 19:45 WIB): percobaan pertama bisa
     # sudah membuat order MM tapi bot tidak sempat membaca trx-nya
     # (timeout 524). Cek dulu order MM yang sudah ada (pakai trx yang
@@ -4109,13 +4118,14 @@ def fulfill_paid_order(order_id, source):
     # fulfill dipanggil ulang (misal saldo kurang lalu topup).
     if not order.get("new_order_notified"):
         _no = next_daily_order_no()
+        order["daily_no"] = _no
         _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         _via = {"karuhun": "Karuhun (DANA)", "ipaymu": "iPaymu",
                 "admin": "Manual (konfirmasi admin)", "2328": "Crypto 2328"}.get(source, source)
         send_message(ADMIN_CHAT_ID, "📥 ORDER BARU DITERIMA\n\n"
-                     "Total order today : #%s\n"
+                     "🔔Nomor order : #%s\n"
                      "ID Order: %s\n"
                      "Pembeli: %s\n"
                      "Produk: %s\n"
