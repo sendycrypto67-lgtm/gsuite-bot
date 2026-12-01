@@ -4031,17 +4031,14 @@ def send_emails_only(chat_id, order_id):
 
 
 def fade_order_admin_msgs(order):
-    """Hapus pesan admin per-order yang sudah selesai (Memproses + PESANAN API
-    BERHASIL) supaya chat admin tidak numpuk. Sendy 30 Nov 2026 19:03 WIB:
-    pesan order yang menumpuk bikin bingung. Detail order tetap tersimpan di
-    orders.json dan bisa dilihat lewat /admin."""
-    if not order or not ADMIN_CHAT_ID:
-        return
-    for key in ("processing_message_id", "success_message_id"):
-        mid = order.get(key)
-        if mid:
-            delete_message(ADMIN_CHAT_ID, mid)
-            order[key] = None
+    """DULU: hapus pesan admin per-order yang sudah selesai (Memproses +
+    PESANAN API BERHASIL) supaya chat admin tidak numpuk (Sendy 30 Nov
+    2026 19:03 WIB). SEKARANG DINONAKTIFKAN: Sendy 1 Des 2026 19:57 WIB
+    minta jejak order tetap tersimpan sebagai riwayat (order baru ->
+    diproses -> berhasil, seperti MM), jadi pesan-pesan itu TIDAK dihapus
+    lagi. Fungsi dibiarkan sebagai no-op supaya mudah diaktifkan lagi
+    kalau dia berubah pikiran."""
+    return
 
 
 def fulfill_paid_order(order_id, source):
@@ -4064,6 +4061,27 @@ def fulfill_paid_order(order_id, source):
     if not MM_API_KEY:
         send_message(ADMIN_CHAT_ID, "MM_API_KEY belum diisi di .env. Isi dulu, restart bot, lalu konfirmasi ulang order %s." % order_id)
         return
+    # Notifikasi ORDER BARU (persisten, tidak dihapus) saat pembayaran
+    # terdeteksi, supaya admin punya riwayat order. Sendy 1 Des 2026
+    # 19:57 WIB: mau jejak order baru -> diproses -> berhasil seperti MM.
+    # Dikirim sekali saja per order (flag new_order_notified), walau
+    # fulfill dipanggil ulang (misal saldo kurang lalu topup).
+    if not order.get("new_order_notified"):
+        _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
+        _buyer = order.get("buyer_username")
+        _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
+        _via = {"karuhun": "Karuhun (DANA)", "ipaymu": "iPaymu",
+                "admin": "Manual (konfirmasi admin)", "2328": "Crypto 2328"}.get(source, source)
+        send_message(ADMIN_CHAT_ID, "📥 ORDER BARU DITERIMA\n\n"
+                     "ID Order: %s\n"
+                     "Pembeli: %s\n"
+                     "Produk: %s\n"
+                     "Jumlah: %s akun\n"
+                     "Total dibayar: %s\n"
+                     "Via: %s" % (order_id, _buyer_label, order.get("product_name"),
+                                   order.get("quantity"), rp(_paid_total), _via))
+        order["new_order_notified"] = True
+        save_orders(orders)
     # Cek saldo reseller DULU sebelum potong: kalau saldo kurang, jangan
     # proses order. Pesanan tetap awaiting_admin supaya bisa dikonfirmasi
     # ulang setelah admin topup.
@@ -4130,10 +4148,15 @@ def fulfill_paid_order(order_id, source):
     # QRIS sekali pakai: begitu pembayaran diterima, hapus/pudarkan foto
     # QRIS-nya seperti bot MM, supaya tidak bisa di-scan lagi.
     fade_qris(order["buyer_chat_id"], order)
-    _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke supplier (timeout 300 detik, via %s)..." % (order_id, source))
-    order["processing_message_id"] = ((_proc.get("result") or {}).get("message_id")
-                                      if _proc.get("ok") else None)
-    save_orders(orders)
+    _proc = None
+    if not order.get("processing_message_id"):
+        # Kirim sekali saja per order: pesan Memproses sekarang persisten
+        # (tidak dihapus lagi), jadi pengiriman ulang tiap percobaan akan
+        # menumpuk duplikat di chat admin.
+        _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke supplier (timeout 300 detik, via %s)..." % (order_id, source))
+        order["processing_message_id"] = ((_proc.get("result") or {}).get("message_id")
+                                          if _proc.get("ok") else None)
+        save_orders(orders)
     domain = order.get("domain") if order.get("domain") not in (None, "", "otomatis") else None
     req_password = order.get("req_password") or None
     email_style = "berurut" if order.get("tipe") == "urut" else "acak"
