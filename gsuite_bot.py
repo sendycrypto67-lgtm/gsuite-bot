@@ -1776,8 +1776,15 @@ def retry_failed_order(order_id):
     order["placing_since"] = int(time.time())
     save_orders(orders)
     log("auto-retry %s: percobaan ke-%s" % (order_id, count))
+    # KUNCI IDEMPOTENCY STABIL per order (tanpa hitungan percobaan).
+    # Kalau percobaan sebelumnya sudah membuat order MM tapi bot belum
+    # sempat membaca akunnya (MM masih "processing" / timeout), percobaan
+    # berikutnya dengan kunci yang sama mengembalikan order MM YANG SAMA,
+    # bukan membuat order baru. Kunci baru tiap percobaan (= duplikat)
+    # pernah bikin order 12B62F terpotong 2x Rp45.000 (EZCJZ + 0NO2H,
+    # Sendy 1 Des 2026 12:40 WIB). Jangan ubah kunci ini per percobaan.
     res = mm_create_order(order["product"], order["quantity"],
-                          "%s-auto%d" % (order_id, count),
+                          "%s-auto" % order_id,
                           domain=None,
                           password=order.get("req_password") or None,
                           email_style="berurut" if order.get("tipe") == "urut" else "acak")
