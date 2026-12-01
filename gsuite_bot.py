@@ -4645,10 +4645,16 @@ def write_heartbeat():
     # Heartbeat harus selalu maju, supaya watchdog bisa membedakan bot
     # mati dan bot sibuk. Tulis atomik lewat _save_json (audit 2 Des 2026,
     # S14) dan dijaga interval minimal 10 detik supaya tidak membanjiri.
+    # Interval diukur dengan MONOTONIC (2 Des 2026): penjaga berbasis
+    # time.time() menekan tulisan heartbeat berjam-jam kalau jam sistem
+    # dilompatkan mundur (RDP pernah +7 jam lalu dibetulkan), sehingga
+    # heartbeat tampak basi padahal bot hidup. Isi file tetap epoch
+    # dinding (ts) supaya pemantau bisa membandingkannya dengan jam nyata.
     now = time.time()
-    if now - _last_hb[0] < 10:
+    mono = time.monotonic()
+    if mono - _last_hb[0] < 10:
         return
-    _last_hb[0] = now
+    _last_hb[0] = mono
     try:
         _save_json(HEARTBEAT_FILE,
                    {"ts": int(now), "pid": os.getpid(),
