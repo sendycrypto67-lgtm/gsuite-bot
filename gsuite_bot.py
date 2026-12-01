@@ -1180,7 +1180,11 @@ def cancel_pending_order(chat_id, button_message_id=None):
         if fst == "failed_api":
             send_message(chat_id,
                          "Pesanan %s sedang dicoba lagi otomatis oleh bot. "
-                         "Kalau mau dibatalkan, hubungi admin." % order["order_id"])
+                         "Permintaan batal kamu sudah diteruskan ke admin." % order["order_id"])
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID,
+                             "⚠️ Pembeli meminta batal order %s (status failed_api, sedang auto-retry). "
+                             "Kalau mau batalkan, pakai /resetorder %s." % (order["order_id"], order["order_id"]))
             return fresh
         if fst not in ("awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun",
                        "awaiting_2328", "awaiting_admin", "awaiting_payment_choice"):
@@ -6633,7 +6637,7 @@ def _fulfill_paid_order_inner(order_id, source):
                 send_message(ADMIN_CHAT_ID, "⛔ Saldo reseller kurang: %s, butuh %s untuk order %s.\n"
                              "Topup dulu di portal, lalu konfirmasi ulang. Pesanan TIDAK diproses, saldo tidak terpotong." % (
                                  rp(balance), rp(need), order_id))
-                send_message(order["buyer_chat_id"], "Pesanan %s ditahan dulu, saldo supplier sedang kurang. Admin akan topup, kamu akan dikabari." % order_id)
+                send_message(order["buyer_chat_id"], "Pesanan %s tetap diproses, saldo supplier sedang kurang. Admin akan topup, kamu akan dikabari." % order_id)
             return
     else:
         err = ((acc.get("json") or {}).get("error") or {})
@@ -6684,7 +6688,7 @@ def _fulfill_paid_order_inner(order_id, source):
                          "Order DIPARKIR (bukan dibatalkan) — bot coba lagi otomatis begitu stok kembali. "
                          "Jangan refund dulu." % (order["product_name"], order_id))
             send_message(order["buyer_chat_id"], "Maaf, stok %s sedang habis. "
-                         "Pesanan %s ditahan dulu — bot akan buatkan akun otomatis begitu stok kembali. "
+                         "Pesanan %s tetap diproses — bot akan buatkan akun otomatis begitu stok kembali. "
                          "Kalau tidak mau menunggu, ketuk /batal." % (
                              order["product_name"], order_id))
         return
@@ -6737,7 +6741,7 @@ def _fulfill_paid_order_inner(order_id, source):
                          "⛔ Order %s gagal: saldo reseller kurang (402) saat buat order ke supplier. "
                          "Topup dulu di portal (min Rp10.000, biaya 6% + Rp1.000), bot lanjut otomatis begitu saldo cukup. Jangan refund dulu." % order_id)
             send_message(order["buyer_chat_id"],
-                         "Saldo supplier sedang habis, pesanan %s ditahan. Admin akan topup dulu, kamu akan dikabari." % order_id)
+                         "Saldo supplier sedang habis, pesanan %s tetap diproses. Admin akan topup dulu, kamu akan dikabari." % order_id)
             fade_order_admin_msgs(order)
             save_one_order(order)
             return
