@@ -86,6 +86,7 @@ Tes tanpa token:
   python3 gsuite_bot.py --set-commands    # atur menu hamburger /start /info /admin
 """
 import base64
+import calendar
 import hashlib
 import hmac
 import html
@@ -113,6 +114,11 @@ KARUHUN_RECONCILE_INTERVAL = 600
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
 STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
 BALANCE_FILE = os.path.join(BASE_DIR, "balance_snapshot.json")
+# Peringatan saldo rendah (Sendy 2 Des 2026): ambang Rp30.000.
+# Penanda "sudah diperingatkan" disimpan persisten supaya restart bot
+# tidak mengulang pesan yang sama untuk penurunan saldo yang sama.
+LOW_BALANCE_WARN = 30000
+LOW_BALANCE_FILE = os.path.join(BASE_DIR, "low_balance_warned.json")
 PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
 FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
@@ -3201,8 +3207,56 @@ def load_users():
     return _load_json(USERS_FILE, {})
 
 
+# Rekam admin alert "penyimpanan users.json ditolak" (pengaman 2 Des 2026):
+# terakhir dikirim, throttle 1 jam supaya load rusak yang berulang
+# tidak membanjiri admin tiap ada pesan masuk.
+_USERS_SAVE_REFUSED_AT = [0]
+
+
 def save_users(users):
-    _save_json(USERS_FILE, users)
+    """Simpan users.json. Kembalikan True kalau tersimpan, False kalau ditolak.
+    PENGAMAN (2 Des 2026, insiden users.json): JANGAN pernah menimpa
+    daftar pengguna yang ada dengan daftar yang LEBIH SEDIKIT — itu
+    hanya bisa terjadi kalau load gagal / snapshot basi. Kasus nyata:
+    load_users() mengembalikan {} lalu track_user() menyimpan 1 pengguna
+    dan 66 pengguna hilang. Termasuk kasus ekstrem dict kosong {}.
+    Kalau ditolak, log + kabari admin (throttle 1 jam) supaya ketahuan,
+    dan kembalikan False. track_user() yang ditolak akan memuat ulang
+    data disk yang benar pada pesan berikutnya (self-healing).
+    Sebelum menimpa, putar cadangan .bak supaya data lama bisa pulih.
+    track_user() tetap bekerja normal kalau datanya tidak berkurang."""
+    if not isinstance(users, dict):
+        log("save_users: ditolak, data bukan dict (%s)" % type(users).__name__)
+        return False
+    _refused = False
+    _n_new = len(users)
+    _n_disk = -1
+    with DATA_LOCK:
+        try:
+            _current = _load_json(USERS_FILE, {})
+        except Exception:
+            _current = {}
+        if isinstance(_current, dict):
+            _n_disk = len(_current)
+        if isinstance(_current, dict) and _n_new < _n_disk:
+            _refused = True
+        else:
+            # Cadangan dulu (sebelum menimpa): .bak = data lama yang
+            # masih bagus, .bak.1/.bak.2 = cadangan sebelumnya.
+            _rotate_backup(USERS_FILE)
+            _save_json(USERS_FILE, users)
+    if _refused:
+        log("save_users: DITOLAK menyimpan %s pengguna (disk punya %s). "
+            "Kemungkinan load basi/rusak; daftar pengguna dipertahankan."
+            % (_n_new, _n_disk))
+        if ADMIN_CHAT_ID and time.time() - _USERS_SAVE_REFUSED_AT[0] > 3600:
+            _USERS_SAVE_REFUSED_AT[0] = time.time()
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ Penyimpanan users.json DITOLAK demi keamanan data: "
+                         "bot mencoba menyimpan %s pengguna padahal di disk ada %s. "
+                         "Daftar pengguna TIDAK berubah. Cek bot/log." % (_n_new, _n_disk))
+        return False
+    return True
 
 
 def track_user(chat_id, username="", first_name=""):
@@ -3291,6 +3345,53 @@ def save_balance_snapshot(balance):
                               "ts": int(time.time())})
 
 
+def _low_balance_flag():
+    """Penanda sudah diperingatkan saldo rendah (persisten di file,
+    supaya restart bot tidak mengulang pesan untuk penurunan yang sama).
+    True kalau sudah diperingatkan untuk penurunan saldo saat ini."""
+    try:
+        d = _load_json(LOW_BALANCE_FILE, {})
+        return bool(d.get("warned"))
+    except Exception:
+        return False
+
+
+def _set_low_balance_flag(warned):
+    try:
+        _save_json(LOW_BALANCE_FILE, {"warned": bool(warned), "at": int(time.time())})
+    except Exception:
+        pass
+
+
+def _check_low_balance(balance):
+    """Peringatan proaktif saldo supplier rendah (Sendy 2 Des 2026).
+    Dipanggil hanya dari pembacaan saldo LIVE yang sukses (bukan dari
+    snapshot basi). Kalau saldo turun di bawah LOW_BALANCE_WARN, kabari
+    admin SEKALI; kalau saldo kembali naik di atas ambang, reset penanda
+    supaya penurunan berikutnya diperingatkan lagi. Tidak mengubah
+    logika stok/saldo yang sudah ada."""
+    if balance is None:
+        return
+    try:
+        bal = float(balance)
+    except Exception:
+        return
+    if bal < LOW_BALANCE_WARN:
+        if not _low_balance_flag():
+            _set_low_balance_flag(True)
+            msg = ("⚠️ Saldo supplier tinggal %s (di bawah %s). "
+                   "Segera topup supaya pembeli tidak keblokir." % (
+                       rp(bal), rp(LOW_BALANCE_WARN)))
+            log(msg)
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID, msg)
+    else:
+        # Saldo sudah di atas ambang: reset penanda supaya penurunan
+        # berikutnya diperingatkan lagi.
+        if _low_balance_flag():
+            _set_low_balance_flag(False)
+
+
 def refresh_balance_snapshot():
     """Baca saldo reseller live dari API, simpan ke snapshot.
     Kalau gagal, snapshot lama dipertahankan (jangan timpa dengan data rusak).
@@ -3303,6 +3404,7 @@ def refresh_balance_snapshot():
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance")
         if isinstance(balance, (int, float)):
             save_balance_snapshot(balance)
+            _check_low_balance(balance)
             return balance
     snap = _load_json(BALANCE_FILE, {}) or {}
     _at = snap.get("at") or snap.get("ts") or 0
@@ -3495,6 +3597,130 @@ def stock_sync_loop():
         except Exception as e:
             log("stock sync error %s" % e)
         time.sleep(STOCK_SYNC_INTERVAL)
+
+
+# ---------------- Ringkasan jualan harian (Sendy 2 Des 2026) ----------------
+# Tiap pagi jam 07.00 WIB, bot kirim SATU pesan singkat ke admin berisi
+# ringkasan kemarin: order selesai, pemasukan, saldo + stok saat ini.
+# Hanya ke admin, bukan ke pembeli. Tetap kirim walau 0 order supaya
+# admin tahu bot hidup. Dijalankan thread latar sendiri (bukan cron
+# sistem): tidur sampai 07.00 WIB berikutnya, kirim, ulangi tiap hari.
+DAILY_SUMMARY_HOUR_WIB = 7
+
+
+def _wib_day_bounds(epoch=None):
+    """Batas epoch [awal, akhir) untuk tanggal WIB yang memuat `epoch`
+    (default sekarang). Dipakai ringkasan harian supaya 'kemarin'
+    dihitung menurut kalender WIB, bukan UTC/jam server."""
+    now = time.time() if epoch is None else epoch
+    t = time.gmtime(now + WIB_OFFSET)
+    start = calendar.timegm((t.tm_year, t.tm_mon, t.tm_mday,
+                             0, 0, 0, 0, 0, 0)) - WIB_OFFSET
+    return start, start + 86400
+
+
+def _seconds_until_next_0700_wib(now=None):
+    """Detik sampai jam 07.00 WIB berikutnya. Kalau sekarang sudah
+    lewat 07.00 WIB, targetnya besok 07.00 (bukan langsung kirim)."""
+    now = time.time() if now is None else now
+    t = time.gmtime(now + WIB_OFFSET)
+    target = calendar.timegm((t.tm_year, t.tm_mon, t.tm_mday,
+                              DAILY_SUMMARY_HOUR_WIB, 0, 0, 0, 0, 0)) - WIB_OFFSET
+    if target <= now:
+        target += 86400
+    return target - now
+
+
+def _yesterday_label(start_yesterday_wib):
+    """Label tanggal kemarin gaya '2 Des' (nama bulan Indonesia pendek)."""
+    t = time.gmtime(start_yesterday_wib + WIB_OFFSET)
+    return "%d %s" % (t.tm_mday, BULAN_ID[t.tm_mon - 1][:3])
+
+
+def build_daily_summary_text(done_count, revenue, yesterday_label, balance, products):
+    """Bangun teks ringkasan harian untuk admin. Dipisah dari pengiriman
+    supaya bisa dites tanpa Telegram. `done_count` = jumlah order done
+    kemarin, `revenue` = total pemasukan kemarin (Rp), `balance` = saldo
+    MM saat ini (None kalau tidak diketahui), `products` = daftar produk
+    live (atau None kalau katalog tidak bisa dibaca). Stok memakai angka
+    EFEKTIF yang sama dengan yang tampil ke pembeli."""
+    if balance is None:
+        bal_txt = "tidak diketahui"
+    else:
+        bal_txt = rp(balance)
+    stock_parts = []
+    for pid, label in (("regular_1d", "1 Hari"), ("regular_3d", "3 Hari"),
+                       ("regular_7d", "7 Hari"), ("hotmail", "Hotmail")):
+        p = find_product(products, pid) if products else None
+        if p is None:
+            stock_parts.append("%s -" % label)
+        else:
+            stock_parts.append("%s %s" % (label, fmt_n(effective_stock(p, balance))))
+    return ("📊 Ringkasan kemarin (%s): %s order selesai, pemasukan %s. "
+            "Saldo supplier %s. Stok: %s." % (
+                yesterday_label, fmt_n(done_count), rp(revenue),
+                bal_txt, ", ".join(stock_parts)))
+
+
+def send_daily_summary(now=None):
+    """Kirim ringkasan harian ke admin (07.00 WIB). Hitung order done
+    kemarin (WIB) dari orders.json, saldo + stok live. `now` epoch
+    untuk tes; default sekarang."""
+    try:
+        orders = load_orders()
+    except Exception:
+        orders = []
+    start_today, _ = _wib_day_bounds(now)
+    start_y, end_y = start_today - 86400, start_today
+    label = _yesterday_label(start_y)
+    done_y = []
+    for o in orders:
+        if not isinstance(o, dict) or o.get("status") != "done":
+            continue
+        try:
+            cat = int(o.get("created_at") or 0)
+        except Exception:
+            continue
+        if start_y <= cat < end_y:
+            done_y.append(o)
+    revenue = 0
+    for o in done_y:
+        amt = o.get("pay_total")
+        if amt is None:
+            amt = o.get("karuhun_amount")
+        try:
+            revenue += int(amt or 0)
+        except Exception:
+            pass
+    try:
+        balance = refresh_balance_snapshot()
+    except Exception:
+        balance = load_balance_snapshot()
+    try:
+        products = get_products(force=True)
+    except Exception:
+        products = None
+    text = build_daily_summary_text(len(done_y), revenue, label, balance, products)
+    log("ringkasan harian: %s" % text)
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID, text)
+
+
+def daily_summary_loop():
+    """Thread latar: kirim ringkasan harian ke admin tiap 07.00 WIB.
+    Tidur sampai 07.00 WIB berikutnya (bertahap 60 detik supaya tidak
+    oversleep kalau jam sistem berubah), kirim, ulangi tiap hari."""
+    while True:
+        try:
+            wait = _seconds_until_next_0700_wib()
+            while wait > 0:
+                step = min(wait, 60)
+                time.sleep(step)
+                wait -= step
+            send_daily_summary()
+        except Exception as e:
+            log("daily summary error %s" % e)
+            time.sleep(60)
 
 
 # ---------------- Auto-retry order gagal ----------------
@@ -7920,6 +8146,8 @@ def main():
         pass
     threading.Thread(target=stock_sync_loop, daemon=True).start()
     log("stock sync jalan tiap %s detik" % STOCK_SYNC_INTERVAL)
+    threading.Thread(target=daily_summary_loop, daemon=True).start()
+    log("ringkasan harian jalan tiap 07.00 WIB")
     threading.Thread(target=failed_order_retry_loop, daemon=True).start()
     log("auto-retry order gagal jalan tiap %s detik (maks %sx)" % (
         AUTO_RETRY_INTERVAL, AUTO_RETRY_MAX))
