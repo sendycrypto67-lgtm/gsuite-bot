@@ -304,9 +304,18 @@ def _rotate_log_if_needed():
 
 def log(msg):
     line = wib_str("%Y-%m-%d %H:%M:%S") + " " + str(msg)
-    print(line, flush=True)
+    # print() ke stdout di Windows memakai encoding konsol (charmap)
+    # yang gagal untuk karakter Unicode (emoji, katakana, dsb) dan
+    # melempar UnicodeEncodeError; kegagalan mencatat TIDAK BOLEH
+    # menggagalkan pemrosesan pesan (insiden 2 Des 2026: bot diam
+    # total karena tiap update gagal di log()). Jadi print dibungkus
+    # try/except, dan file log dibuka eksplisit UTF-8.
     try:
-        with open(LOG_FILE, "a") as f:
+        print(line, flush=True)
+    except Exception:
+        pass
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(line + "\n")
         _rotate_log_if_needed()
     except Exception:
@@ -8530,6 +8539,17 @@ def _heartbeat_loop():
 
 
 def main():
+    # Paksa stdout/stderr ke UTF-8 sedini mungkin (insiden 2 Des 2026:
+    # di Windows stdout default charmap dan print() karakter Unicode
+    # melempar UnicodeEncodeError yang mematikan pemrosesan update).
+    # Ini pertahanan lapis kedua; log() sendiri sudah anti-gagal.
+    try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     if len(sys.argv) > 1 and sys.argv[1] == "--test-products":
         products = get_products(force=True)
         if not products:
