@@ -721,6 +721,11 @@ def get_products(force=False):
         log("get_products error %s" % e)
         return None
     products = (payload or {}).get("data", {}).get("products") or []
+    # Simpan stok ASLI supplier dulu (raw_stock) sebelum dibatasi saldo.
+    # Restock/broadcast pakai raw_stock supaya topup/order (saldo naik turun)
+    # tidak memicu broadcast "STOK GSUITE READY" berkali-kali (Sendy 1 Des 2026).
+    for p in products:
+        p["raw_stock"] = p.get("stock") or 0
     # Stok yang ditampilkan dibatasi saldo reseller (Sendy 1 Des 2026):
     # pembeli tidak boleh lihat stok besar padahal saldo kecil.
     # Saldo diambil dari snapshot (di-refresh tiap 3 menit oleh sync stok);
@@ -1602,7 +1607,10 @@ def sync_stock_once():
     ketahuan saat itu dilaporkan ke admin saja, supaya restart/perbaikan
     bot tidak memicu broadcast "STOK GSUITE READY" ke semua pembeli
     (keputusan Sendy 29 Nov 2026). Restock beneran saat bot sedang jalan
-    tetap di-broadcast seperti biasa."""
+    tetap di-broadcast seperti biasa.
+    Perbandingan pakai stok ASLI supplier (raw_stock), BUKAN stok yang
+    sudah dibatasi saldo, supaya topup/order tidak memicu broadcast
+    berkali-kali (Sendy 1 Des 2026)."""
     global _FIRST_SYNC
     # Refresh saldo DULU supaya stok yang ditampilkan sudah pakai saldo terbaru
     # (topup Sendy langsung tercermin, maks 3 menit).
@@ -1610,7 +1618,7 @@ def sync_stock_once():
     products = get_products(force=True)
     if not products:
         return
-    snap = {p.get("id"): {"stock": p.get("stock") or 0,
+    snap = {p.get("id"): {"stock": p.get("raw_stock", p.get("stock")) or 0,
                           "available": bool(p.get("available")),
                           "name": p.get("name") or p.get("id")}
             for p in products if p.get("id")}
