@@ -1719,8 +1719,7 @@ def stock_sync_loop():
 # kurang, API key salah) TIDAK di-retry, admin yang urus.
 AUTO_RETRY_INTERVAL = 900
 AUTO_RETRY_MAX = 8
-AUTO_RETRYABLE_MARKERS = ("http_502", "http_522", "http_500", "http_503",
-                          "http_504", "provision_incomplete",
+AUTO_RETRYABLE_MARKERS = ("http_5", "provision_incomplete",
                           "still_processing", "validation_error",
                           "domain tidak tersedia")
 
