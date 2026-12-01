@@ -105,6 +105,7 @@ import urllib.parse
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.path.join(BASE_DIR, ".env")
 ORDERS_FILE = os.path.join(BASE_DIR, "orders.json")
+DAILY_COUNT_FILE = os.path.join(BASE_DIR, "daily_order_count.json")
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
 STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
 BALANCE_FILE = os.path.join(BASE_DIR, "balance_snapshot.json")
@@ -4030,6 +4031,46 @@ def send_emails_only(chat_id, order_id):
         send_message(chat_id, page)
 
 
+def next_daily_order_no():
+    """Nomor urut order harian (WIB), reset tiap 00:00. Disimpan di
+    daily_order_count.json; kalau file hilang/rusak, dihitung ulang dari
+    orders.json (order yang sudah dapat notifikasi ORDER BARU hari ini).
+    Sendy 1 Des 2026 20:02 WIB: ID transaksi saja susah dihitung kalau
+    transaksi banyak, dia mau tahu ini orderan ke-berapa hari ini dan
+    berapa total orderan hari itu. Hanya order yang sudah dibayar
+    (dapat notifikasi ORDER BARU) yang dihitung, bukan yang dibatalkan
+    sebelum bayar."""
+    today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7 * 3600))
+    data = {}
+    try:
+        with open(DAILY_COUNT_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    if data.get("date") == today:
+        n = int(data.get("count") or 0) + 1
+    else:
+        # Hari baru (atau file hilang): hitung dari orders.json.
+        n = 1
+        try:
+            for o in load_orders():
+                if not o.get("new_order_notified"):
+                    continue
+                ts = o.get("created_at") or 0
+                d = time.strftime("%Y-%m-%d", time.gmtime(ts + 7 * 3600))
+                if d == today:
+                    n += 1
+        except Exception:
+            pass
+    data = {"date": today, "count": n}
+    try:
+        with open(DAILY_COUNT_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except Exception as e:
+        log("gagal simpan daily_order_count: %s" % e)
+    return n
+
+
 def fade_order_admin_msgs(order):
     """DULU: hapus pesan admin per-order yang sudah selesai (Memproses +
     PESANAN API BERHASIL) supaya chat admin tidak numpuk (Sendy 30 Nov
@@ -4067,18 +4108,20 @@ def fulfill_paid_order(order_id, source):
     # Dikirim sekali saja per order (flag new_order_notified), walau
     # fulfill dipanggil ulang (misal saldo kurang lalu topup).
     if not order.get("new_order_notified"):
+        _no = next_daily_order_no()
         _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         _via = {"karuhun": "Karuhun (DANA)", "ipaymu": "iPaymu",
                 "admin": "Manual (konfirmasi admin)", "2328": "Crypto 2328"}.get(source, source)
         send_message(ADMIN_CHAT_ID, "📥 ORDER BARU DITERIMA\n\n"
+                     "Total order today : #%s\n"
                      "ID Order: %s\n"
                      "Pembeli: %s\n"
                      "Produk: %s\n"
                      "Jumlah: %s akun\n"
                      "Total dibayar: %s\n"
-                     "Via: %s" % (order_id, _buyer_label, order.get("product_name"),
+                     "Via: %s" % (_no, order_id, _buyer_label, order.get("product_name"),
                                    order.get("quantity"), rp(_paid_total), _via))
         order["new_order_notified"] = True
         save_orders(orders)
