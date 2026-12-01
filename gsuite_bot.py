@@ -21,7 +21,7 @@ MM_EXPLORATION_20261129.md):
   - Hamburger (menu garis tiga): /start, /info, /admin.
     /admin hanya untuk admin (Sendy); selain admin dijawab "Akses Ditolak".
   - Order: pilih produk (GSuite / Hotmail) -> ringkasan pesanan dengan
-    tombol jumlah (20/50/100/200/300/500, default 50, min 20 akun) atau
+    tombol jumlah (10/20/50/100/200/300/500, default 50, min 10 akun) atau
     ketik jumlah manual, durasi (1 / 3 / 7 hari; 35 hari hanya kalau
     workspace YouTube B), tipe (Urut / Random), Domain Otomatis,
     Password acak otomatis, total live (jumlah x harga jual) -> Bayar
@@ -131,13 +131,16 @@ SELL_PRICE_PER_ACCOUNT = {
     "hotmail": 1050,        # jual 1050/akun (modal 800, untung 250, 31,2%)
 }
 # Jumlah akun yang ditawarkan saat Order (ikut bot MM GSuite):
-# GSuite: 20/50/100/200/300/500 (default 50, min 20). Hotmail: 200/500 (min 200).
+# GSuite: 10/20/50/100/200/300/500 (default 50, min 10). Hotmail: 200/500 (min 200).
 # Jumlah ketik manual ditolak kalau di bawah minimum (lihat handle_input_state).
-GSUITE_QUANTITIES = [20, 50, 100, 200, 300, 500]
+# Min GSuite 10 ikut API MM (min_quantity 10, kelipatan 10) — Sendy,
+# 1 Des 2026: aktifkan 10 pcs supaya tes lebih murah dan semua pembeli
+# bisa beli minimal 10 pcs.
+GSUITE_QUANTITIES = [10, 20, 50, 100, 200, 300, 500]
 HOTMAIL_QUANTITIES = [200, 500]
 DEFAULT_GSUITE_QTY = 50
 DEFAULT_HOTMAIL_QTY = 200
-MIN_GSUITE_QTY = 20
+MIN_GSUITE_QTY = 10
 MIN_HOTMAIL_QTY = 200
 
 
@@ -3615,9 +3618,9 @@ def create_order_and_show_qris(chat_id, username):
     if not product:
         send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
         return
-    # Minimum ikut bot MM GSuite: Regular 20 akun, Hotmail 200 akun.
-    # Dicek lagi di sini sebagai pertahanan terakhir, selain validasi
-    # saat pilih jumlah dan saat ketik manual.
+    # Minimum ikut API MM: Regular 10 akun (min_quantity 10, kelipatan
+    # 10), Hotmail 200 akun. Dicek lagi di sini sebagai pertahanan
+    # terakhir, selain validasi saat pilih jumlah dan saat ketik manual.
     min_qty = MIN_HOTMAIL_QTY if product_id == "hotmail" else MIN_GSUITE_QTY
     if quantity < min_qty:
         send_message(chat_id, "Minimal pembelian %s adalah %s akun (kamu minta %s).\n"
