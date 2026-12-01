@@ -1,6 +1,7 @@
 """Logic tests for the remaining-fixes pass (audit 2 Des 2026, T1-T25 + S1-S23).
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_remaining_fixes.py
 """
+import calendar
 import json
 import os
 import sys
@@ -279,6 +280,197 @@ check("Cancel failed_api: admin notified of cancel request",
 check("Cancel failed_api: order not cancelled",
       b.find_order(_orig_load(), "GSB-CXL").get("status") != "cancelled",
       "got %s" % b.find_order(_orig_load(), "GSB-CXL").get("status"))
+
+# ---------- FITUR 2: pengaman users.json (2 Des 2026) ----------
+# Insiden nyata: load_users() mengembalikan {} lalu track_user()
+# menyimpan 1 pengguna dan 66 pengguna hilang. save_users() sekarang
+# MENOLAK simpanan yang jumlah penggunanya LEBIH SEDIKIT dari disk
+# (termasuk dict kosong), log + kabari admin (throttle 1 jam), dan
+# memutar cadangan .bak sebelum menimpa.
+b.ADMIN_CHAT_ID = 581445854
+b.USERS_FILE = os.path.join(tmpdir, "users_guard.json")
+b._USERS_SAVE_REFUSED_AT[0] = 0
+sent_u = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_u.append((cid, text)) or {"ok": True}
+_base_users = {"111": {"username": "a", "first_name": "A", "first_seen": 1, "last_seen": 2, "count": 5},
+               "222": {"username": "b", "first_name": "B", "first_seen": 1, "last_seen": 2, "count": 3},
+               "333": {"username": "c", "first_name": "C", "first_seen": 1, "last_seen": 2, "count": 1}}
+b._save_json(b.USERS_FILE, dict(_base_users))
+check("F2 save kosong ditolak kalau disk berisi data",
+      b.save_users({}) is False)
+check("F2 file tidak berubah setelah save kosong ditolak",
+      b.load_users() == _base_users)
+check("F2 admin dikabari saat save ditolak",
+      any(cid == 581445854 and "DITOLAK" in t for cid, t in sent_u),
+      "sent=%s" % [t[:40] for _, t in sent_u])
+_n_admin_after_first = len(sent_u)
+check("F2 save 1 pengguna ditolak (lebih sedikit dari disk)",
+      b.save_users({"111": _base_users["111"]}) is False)
+check("F2 file tetap utuh setelah save 1 pengguna ditolak",
+      b.load_users() == _base_users)
+check("F2 admin tidak di-spam (throttle 1 jam)",
+      len(sent_u) == _n_admin_after_first, "sent=%s" % len(sent_u))
+_grown = dict(_base_users)
+_grown["444"] = {"username": "d", "first_name": "D", "first_seen": 1, "last_seen": 2, "count": 1}
+check("F2 save normal (bertambah) jalan", b.save_users(_grown) is True)
+check("F2 file ter-update setelah save normal", b.load_users() == _grown)
+check("F2 .bak dibuat berisi data lama sebelum ditimpa",
+      os.path.exists(b.USERS_FILE + ".bak")
+      and json.load(open(b.USERS_FILE + ".bak")) == _base_users,
+      "bak=%s" % (os.path.exists(b.USERS_FILE + ".bak")))
+# File belum ada (bot pertama nyala): save 1 pengguna harus jalan.
+b.USERS_FILE = os.path.join(tmpdir, "users_fresh.json")
+if os.path.exists(b.USERS_FILE):
+    os.remove(b.USERS_FILE)
+check("F2 save pertama kali (file belum ada) jalan",
+      b.save_users({"999": {"username": "z", "first_name": "Z",
+                            "first_seen": 1, "last_seen": 2, "count": 1}}) is True)
+check("F2 file baru berisi 1 pengguna",
+      len(b.load_users()) == 1)
+# track_user tetap bekerja normal kalau datanya tidak kosong.
+b.USERS_FILE = os.path.join(tmpdir, "users_guard.json")
+b._save_json(b.USERS_FILE, dict(_base_users))
+sent_u.clear()
+check("F2 track_user pengguna baru ok", b.track_user(444, "d", "D") is True)
+_u = b.load_users()
+check("F2 track_user menambah pengguna (3 -> 4)",
+      len(_u) == 4 and "444" in _u, "got %s" % len(_u))
+check("F2 track_user lama tetap ada", "111" in _u and "222" in _u and "333" in _u)
+check("F2 track_user hitung bertambah",
+      _u["444"].get("count") == 1 and _u["111"].get("count") == 5)
+
+# ---------- FITUR 3: peringatan saldo rendah (2 Des 2026) ----------
+# Saldo live < Rp30.000 -> kabari admin SEKALI; reset kalau saldo
+# kembali naik di atas ambang. Penanda persisten di file.
+b.LOW_BALANCE_FILE = os.path.join(tmpdir, "low_balance_warned.json")
+if os.path.exists(b.LOW_BALANCE_FILE):
+    os.remove(b.LOW_BALANCE_FILE)
+sent_lb = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_lb.append((cid, text)) or {"ok": True}
+b._check_low_balance(20000)
+check("F3 saldo rendah -> admin diperingatkan sekali",
+      len(sent_lb) == 1 and "Rp20.000" in sent_lb[0][1] and "topup" in sent_lb[0][1],
+      "sent=%s" % [t[:50] for _, t in sent_lb])
+check("F3 penanda sudah-diperingatkan tersimpan", b._low_balance_flag() is True)
+b._check_low_balance(15000)
+check("F3 saldo tetap rendah -> tidak diulang (no spam)",
+      len(sent_lb) == 1, "sent=%s" % len(sent_lb))
+b._check_low_balance(50000)
+check("F3 saldo pulih di atas ambang -> penanda di-reset",
+      b._low_balance_flag() is False)
+check("F3 saldo pulih -> tidak ada pesan baru", len(sent_lb) == 1)
+b._check_low_balance(25000)
+check("F3 saldo turun lagi -> diperingatkan lagi",
+      len(sent_lb) == 2 and "Rp25.000" in sent_lb[1][1])
+b._check_low_balance(None)
+check("F3 saldo None -> tidak crash, tidak ada pesan", len(sent_lb) == 2)
+# Jalur refresh_balance_snapshot (pembacaan live): saldo rendah memicu.
+b.BALANCE_FILE = os.path.join(tmpdir, "balance_f3.json")
+b.LOW_BALANCE_FILE = os.path.join(tmpdir, "low_balance_warned2.json")
+if os.path.exists(b.LOW_BALANCE_FILE):
+    os.remove(b.LOW_BALANCE_FILE)
+sent_lb.clear()
+b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 12000}}}
+b.refresh_balance_snapshot()
+check("F3 refresh live saldo rendah -> admin diperingatkan",
+      len(sent_lb) == 1 and "Rp12.000" in sent_lb[0][1],
+      "sent=%s" % [t[:50] for _, t in sent_lb])
+b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 80000}}}
+b.refresh_balance_snapshot()
+check("F3 refresh live saldo pulih -> penanda di-reset",
+      b._low_balance_flag() is False)
+
+# ---------- FITUR 4: ringkasan jualan harian (2 Des 2026) ----------
+# WIB murni (UTC+7). 2 Des 2026 06:00 WIB = 1 Des 23:00 UTC.
+_now_0600 = calendar.timegm((2026, 12, 1, 23, 0, 0))
+check("F4 06:00 WIB -> 3600 detik ke 07:00",
+      b._seconds_until_next_0700_wib(_now_0600) == 3600,
+      "got %s" % b._seconds_until_next_0700_wib(_now_0600))
+_now_0800 = calendar.timegm((2026, 12, 2, 1, 0, 0))  # 2 Des 08:00 WIB
+check("F4 08:00 WIB -> 23 jam ke besok 07:00",
+      b._seconds_until_next_0700_wib(_now_0800) == 23 * 3600,
+      "got %s" % b._seconds_until_next_0700_wib(_now_0800))
+_now_0700 = calendar.timegm((2026, 12, 2, 0, 0, 0))  # 2 Des 07:00 WIB tepat
+check("F4 tepat 07:00 WIB -> besok (86400 detik)",
+      b._seconds_until_next_0700_wib(_now_0700) == 86400,
+      "got %s" % b._seconds_until_next_0700_wib(_now_0700))
+_now_065930 = calendar.timegm((2026, 12, 1, 23, 59, 30))  # 06:59:30 WIB
+check("F4 06:59:30 WIB -> 30 detik",
+      b._seconds_until_next_0700_wib(_now_065930) == 30,
+      "got %s" % b._seconds_until_next_0700_wib(_now_065930))
+# Batas hari WIB: 2 Des 12:00 WIB -> [2 Des 00:00, 3 Des 00:00) WIB.
+_midday = calendar.timegm((2026, 12, 2, 5, 0, 0))  # 2 Des 12:00 WIB
+_s, _e = b._wib_day_bounds(_midday)
+check("F4 batas hari WIB benar",
+      _s == calendar.timegm((2026, 12, 1, 17, 0, 0))
+      and _e == calendar.timegm((2026, 12, 2, 17, 0, 0)),
+      "got %s..%s" % (_s, _e))
+check("F4 label kemarin '2 Des'",
+      b._yesterday_label(calendar.timegm((2026, 12, 1, 17, 0, 0))) == "2 Des",
+      "got %r" % b._yesterday_label(calendar.timegm((2026, 12, 1, 17, 0, 0))))
+# Builder teks (tanpa Telegram).
+_prods = [{"id": "regular_1d", "stock": 917, "raw_stock": 917, "available": True,
+           "price_per_account": 150},
+          {"id": "regular_3d", "stock": 0, "raw_stock": 0, "available": True,
+           "price_per_account": 350},
+          {"id": "regular_7d", "stock": 0, "raw_stock": 0, "available": True,
+           "price_per_account": 550},
+          {"id": "hotmail", "stock": 275, "raw_stock": 275, "available": True,
+           "price_per_account": 800}]
+_txt = b.build_daily_summary_text(3, 12630, "2 Des", 1000000, _prods)
+check("F4 teks berisi jumlah + pemasukan",
+      "3 order selesai" in _txt and "Rp12.630" in _txt, "got %r" % _txt)
+check("F4 teks berisi saldo + stok efektif",
+      "Rp1.000.000" in _txt and "1 Hari 917" in _txt and "3 Hari 0" in _txt
+      and "7 Hari 0" in _txt and "Hotmail 275" in _txt, "got %r" % _txt)
+check("F4 teks berisi label tanggal", "(2 Des)" in _txt, "got %r" % _txt)
+_txt0 = b.build_daily_summary_text(0, 0, "2 Des", 1000000, _prods)
+check("F4 0 order tetap ada ringkasan", "0 order selesai" in _txt0)
+_txt_nb = b.build_daily_summary_text(1, 4210, "2 Des", None, _prods)
+check("F4 saldo tidak diketahui ditampilkan",
+      "tidak diketahui" in _txt_nb, "got %r" % _txt_nb)
+_txt_np = b.build_daily_summary_text(1, 4210, "2 Des", 1000000, None)
+check("F4 katalog kosong -> stok tampil '-'",
+      "1 Hari -" in _txt_np, "got %r" % _txt_np)
+# Stok efektif: saldo kecil membatasi stok tampil (sama seperti pembeli).
+_txt_cap = b.build_daily_summary_text(1, 4210, "2 Des", 76000, _prods)
+check("F4 stok dibatasi saldo (76000//150=506)",
+      "1 Hari 506" in _txt_cap and "Hotmail 95" in _txt_cap, "got %r" % _txt_cap)
+# send_daily_summary ujung-ke-ujung (stub data + Telegram).
+# "Sekarang" = 3 Des 08:00 WIB -> kemarin = 2 Des WIB
+# (2 Des 00:00..24:00 WIB = 1 Des 17:00 UTC .. 2 Des 17:00 UTC).
+_now_sum = calendar.timegm((2026, 12, 3, 1, 0, 0))  # 3 Des 08:00 WIB
+b.ORDERS_FILE = os.path.join(tmpdir, "orders_sum.json")
+_o_y = {"order_id": "GSB-Y1", "status": "done", "buyer_chat_id": 1,
+        "created_at": calendar.timegm((2026, 12, 2, 3, 0, 0)),  # 2 Des 10:00 WIB
+        "pay_total": 4210, "karuhun_amount": 4211}
+_o_today = {"order_id": "GSB-T1", "status": "done", "buyer_chat_id": 2,
+            "created_at": calendar.timegm((2026, 12, 3, 0, 0, 0)),  # 3 Des 07:00 WIB
+            "pay_total": 2105, "karuhun_amount": 2106}
+_o_cx = {"order_id": "GSB-C1", "status": "cancelled", "buyer_chat_id": 3,
+         "created_at": calendar.timegm((2026, 12, 2, 3, 0, 0)),
+         "pay_total": 4210, "karuhun_amount": 4210}
+b._save_json(b.ORDERS_FILE, [_o_y, _o_today, _o_cx])
+sent_s = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_s.append((cid, text)) or {"ok": True}
+b.refresh_balance_snapshot = lambda: 1000000
+b.get_products = lambda force=False: _prods
+b.send_daily_summary(now=_now_sum)
+check("F4 summary terkirim ke admin",
+      len(sent_s) == 1 and sent_s[0][0] == 581445854, "sent=%s" % sent_s)
+_msg = sent_s[0][1] if sent_s else ""
+check("F4 hanya order done kemarin dihitung (1 order, Rp4.210)",
+      "1 order selesai" in _msg and "Rp4.210" in _msg, "got %r" % _msg)
+check("F4 label kemarin benar", "(2 Des)" in _msg, "got %r" % _msg)
+check("F4 stok + saldo di summary",
+      "Rp1.000.000" in _msg and "1 Hari 917" in _msg, "got %r" % _msg)
+# 0 order kemarin tetap kirim ringkasan.
+b._save_json(b.ORDERS_FILE, [_o_today, _o_cx])
+sent_s.clear()
+b.send_daily_summary(now=_now_sum)
+check("F4 0 order kemarin tetap kirim",
+      len(sent_s) == 1 and "0 order selesai" in sent_s[0][1],
+      "sent=%s" % [t[:60] for _, t in sent_s])
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
