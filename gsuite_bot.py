@@ -107,6 +107,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.path.join(BASE_DIR, ".env")
 ORDERS_FILE = os.path.join(BASE_DIR, "orders.json")
 DAILY_COUNT_FILE = os.path.join(BASE_DIR, "daily_order_count.json")
+DAILY_CREATE_COUNT_FILE = os.path.join(BASE_DIR, "daily_create_count.json")
 KARUHUN_RECONCILE_FILE = os.path.join(BASE_DIR, "karuhun_reconcile_alerted.json")
 KARUHUN_RECONCILE_INTERVAL = 600
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
@@ -486,12 +487,40 @@ def gateway_payment_state(payload):
     dari gateway cepat ketahuan, bukan diam-diam dianggap belum bayar."""
     if not isinstance(payload, dict):
         return "unknown", None
-    txid = (payload.get("transactionId") or payload.get("transaction_id")
-            or payload.get("trxId") or payload.get("trx_id"))
-    paid_flag = payload.get("paid")
+    # Bentuk balasan Karuhun (POST /v1/payment/check) menaruh
+    # transactionId di dalam objek "transaction", bukan langsung di
+    # tingkat atas — dan kadang di dalam "data" juga. Sebelumnya helper
+    # ini hanya membaca kunci langsung, jadi txid selalu None walau
+    # pembayaran terdeteksi (order 56B234, 2 Des 2026:
+    # karuhun_transaction_id kosong, reconcile jadi tidak bisa
+    # mengaitkan tx ke order). Cari di semua tingkat: atas, "data",
+    # "transaction", dan "data"."transaction".
+    _dicts = [payload]
+    _inner = payload.get("data")
+    if isinstance(_inner, dict):
+        _dicts.append(_inner)
+    for _d in list(_dicts):
+        _tx = _d.get("transaction")
+        if isinstance(_tx, dict):
+            _dicts.append(_tx)
+    txid = None
+    for _d in _dicts:
+        txid = (_d.get("transactionId") or _d.get("transaction_id")
+                or _d.get("trxId") or _d.get("trx_id"))
+        if txid:
+            break
+    paid_flag = None
+    for _d in _dicts:
+        if _d.get("paid") is not None:
+            paid_flag = _d.get("paid")
+            break
     for key in ("status", "Status", "payment_status", "PaymentStatus",
                 "TrxStatus", "trxStatus", "StatusDesc", "statusDesc"):
-        v = payload.get(key)
+        v = None
+        for _d in _dicts:
+            if _d.get(key) is not None:
+                v = _d.get(key)
+                break
         if v is None:
             continue
         s = str(v).strip().lower()
@@ -1527,8 +1556,13 @@ def _ipaymu_buyer_identity(order_id):
     Sekarang tiap order dapat email/telp unik yang diturunkan dari
     order_id, supaya tidak terdeteksi sebagai identitas sama yang
     dipakai berulang. Nama tetap username Telegram pembeli."""
-    suffix = (order_id or "GSB-XXXXXX").rsplit("-", 1)[-1].lower()
-    suffix = "".join(c for c in suffix if c.isalnum()) or "xxxxxx"
+    parts = (order_id or "GSB-XXXXXX").split("-")
+    # Format baru GSB-TANGGAL-JAM-HEX_ACAK-KODE (2 Des 2026): ambil
+    # segmen HEX (yang mengandung _), bukan segmen terakhir (kode
+    # unik harian 001 dst berulang tiap hari, tidak unik). Format lama
+    # tidak punya segmen _, jadi pakai segmen terakhir seperti dulu.
+    hexpart = next((p for p in parts if "_" in p), None) or parts[-1]
+    suffix = "".join(c for c in hexpart if c.isalnum()).lower() or "xxxxxx"
     email = "buyer-%s@gmail.com" % suffix
     digits = int(hashlib.sha256((order_id or "").encode()).hexdigest()[:8], 16) % 100000000
     phone = "0813%08d" % digits
@@ -3073,6 +3107,21 @@ def save_orders(orders):
                 if _disk is not None and int(o.get("_v") or 0) < int(_disk.get("_v") or 0):
                     # Salinan masuk lebih lama dari disk: jangan timpa.
                     continue
+                # AKAR (2 Des 2026, insiden 56B234): naikkan _v kalau isi
+                # order berubah dari disk. Sebelumnya hanya
+                # save_one_order yang menaikkan _v; save_orders penuh
+                # (mis. show_karuhun_qris) tidak pernah menaikkan _v,
+                # jadi simpanan basi dengan _v sama bisa menimpa status
+                # baru (awaiting_karuhun kembali jadi
+                # awaiting_payment_choice) dan pembayaran tidak
+                # terdeteksi. Sekarang SEMUA jalur simpan terlindungi.
+                if _disk is None:
+                    o["_v"] = int(o.get("_v") or 0) + 1
+                else:
+                    _o_cmp = {k: v for k, v in o.items() if k != "_v"}
+                    _d_cmp = {k: v for k, v in _disk.items() if k != "_v"}
+                    if _o_cmp != _d_cmp:
+                        o["_v"] = max(int(o.get("_v") or 0), int(_disk.get("_v") or 0)) + 1
                 by_id[o["order_id"]] = o
         merged = []
         seen = set()
@@ -3979,8 +4028,63 @@ def write_heartbeat():
         pass
 
 
+def next_daily_create_seq():
+    """Kode unik urutan PEMBUATAN order harian (WIB), reset tiap 00:00.
+    Dipakai sebagai ujung nomor order (GSB-...-NNN), seperti kode unik
+    Karuhun yang membedakan tiap pembayaran (Sendy, 2 Des 2026
+    02:44 WIB). Berbeda dari next_daily_order_no yang hanya menghitung
+    order yang sudah DIBAYAR: ini menghitung SEMUA order yang DIBUAT
+    hari ini (termasuk yang dibatalkan sebelum bayar), supaya tiap
+    nomor order unik. Disimpan di daily_create_count.json; kalau file
+    hilang/rusak, dihitung ulang dari orders.json. Baca-tambah-tulis
+    dibungkus DATA_LOCK supaya dua order yang dibuat bersamaan tidak
+    dapat nomor yang sama."""
+    with DATA_LOCK:
+        today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7 * 3600))
+        data = {}
+        try:
+            with open(DAILY_CREATE_COUNT_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+        if data.get("date") == today:
+            n = int(data.get("count") or 0) + 1
+        else:
+            n = 1
+            try:
+                for o in load_orders():
+                    ts = o.get("created_at") or 0
+                    d = time.strftime("%Y-%m-%d", time.gmtime(ts + 7 * 3600))
+                    if d == today:
+                        n += 1
+            except Exception:
+                pass
+        data = {"date": today, "count": n}
+        try:
+            _save_json(DAILY_CREATE_COUNT_FILE, data)
+        except Exception as e:
+            log("gagal simpan daily_create_count: %s" % e)
+        return n
+
+
 def new_order_id():
-    return "GSB-%s-%s" % (wib_str("%Y%m%d"), secrets.token_hex(3).upper())
+    """Nomor order: GSB-TANGGAL-JAM-HEX_ACAK-KODE_UNIK_HARIAN.
+    Contoh: GSB-20261202-024500-9F3A_7C1E-001.
+    Format baru (Sendy, 2 Des 2026 02:41-02:44 WIB): tambah jam
+    (HHMMSS WIB) supaya order beda detik tidak pernah sama, 8 huruf
+    acak (token_hex(4)) dengan simbol _ di tengah, dan kode unik
+    harian (001, 002, ...) di belakang seperti kode unik Karuhun —
+    reset tiap 00:00 WIB. Simbol _ dipilih karena AMAN di semua
+    tempat ID ini dipakai (kunci idempotensi MM, nama file
+    gsuite_<id>.txt di Windows, callback Telegram, deskripsi
+    Karuhun); simbol lain (# @ ! / spasi) bisa ditolak MM / merusak
+    nama file / diartikan hashtag. Format lama (GSB-TANGGAL-6HEX)
+    tetap bisa dibaca kode lain yang mem-parsing ID (order lama
+    tidak berubah)."""
+    _hex = secrets.token_hex(4).upper()
+    return "GSB-%s-%s-%s_%s-%03d" % (
+        wib_str("%Y%m%d"), wib_str("%H%M%S"),
+        _hex[:4], _hex[4:], next_daily_create_seq())
 
 
 PLACING_ORDER_TIMEOUT = 3600  # detik; order placing lebih lama dari ini dianggap macet.
