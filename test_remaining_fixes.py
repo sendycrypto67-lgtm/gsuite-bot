@@ -232,7 +232,9 @@ check("S2 stock-out -> awaiting_admin (not failed_stock)",
 check("S2 stock-out sets auto_paid + stock_waiting",
       _o2.get("auto_paid") and _o2.get("stock_waiting"))
 check("S2 buyer told to wait (not cancelled)",
-      any("ditahan dulu" in t for _, t in sent), "sent=%s" % [t[:60] for _, t in sent])
+      any("tetap diproses" in t for _, t in sent), "sent=%s" % [t[:60] for _, t in sent])
+check("S2 buyer message has no banned word 'ditahan'",
+      not any("ditahan" in t for _, t in sent), "sent=%s" % [t[:60] for _, t in sent])
 # stock returns -> fulfill proceeds past the gate (no longer parked)
 b.get_products = lambda force=False: [{"id": "regular_1d", "name": "Regular 1 Hari",
                                         "stock": 100, "raw_stock": 100, "available": True,
@@ -243,6 +245,40 @@ _o3 = b.find_order(b.load_orders(), "GSB-S2")
 check("S2 stock back -> no longer stock_waiting, proceeds to failed_api",
       _o3.get("status") == "failed_api" and not _o3.get("stock_waiting"),
       "got %s waiting=%s" % (_o3.get("status"), _o3.get("stock_waiting")))
+
+# ---------- Cancel failed_api (race): no banned 'hubungi admin' wording ----------
+# Jalur ini hanya tercapai saat status order berubah jadi failed_api di
+# antara cek awal dan muat ulang fresh (balapan dengan retry). Pesan ke
+# pembeli TIDAK boleh berisi 'hubungi admin' (tidak ada kanal kontak di
+# bot); permintaan batal diteruskan ke admin supaya bisa ditindaklanjuti.
+sent_cx = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_cx.append((cid, text)) or {"ok": True}
+_o4 = {"order_id": "GSB-CXL", "status": "awaiting_karuhun", "buyer_chat_id": 456,
+       "buyer_username": "u2", "product": "regular_1d", "product_name": "Regular 1 Hari",
+       "quantity": 10, "modal_total": 1500, "created_at": int(time.time())}
+b.ORDERS_FILE = os.path.join(tmpdir, "orders4.json")
+b._save_json(b.ORDERS_FILE, [_o4])
+_calls = {"n": 0}
+_orig_load = b.load_orders
+def _load_race():
+    _calls["n"] += 1
+    _orders = _orig_load()
+    if _calls["n"] >= 2:
+        for _o in _orders:
+            if _o.get("order_id") == "GSB-CXL":
+                _o["status"] = "failed_api"
+    return _orders
+b.load_orders = _load_race
+b._karuhun_check_any_paid = lambda order, timeout=10: ("unpaid", None)
+b.cancel_pending_order(456)
+b.load_orders = _orig_load
+check("Cancel failed_api: buyer message has no 'hubungi admin'",
+      not any("hubungi admin" in t for _, t in sent_cx), "sent=%s" % [t[:60] for _, t in sent_cx])
+check("Cancel failed_api: admin notified of cancel request",
+      any(cid == 581445854 for cid, t in sent_cx), "sent=%s" % [(c, t[:40]) for c, t in sent_cx])
+check("Cancel failed_api: order not cancelled",
+      b.find_order(_orig_load(), "GSB-CXL").get("status") != "cancelled",
+      "got %s" % b.find_order(_orig_load(), "GSB-CXL").get("status"))
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
