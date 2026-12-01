@@ -1457,6 +1457,26 @@ def karuhun_reconcile_once():
         alerted = []
     alerted_set = set(alerted)
     now = int(time.time())
+    # Jalankan pertama kali (file belum ada): tandai semua transaksi hari
+    # ini sebagai sudah dilihat TANPA mengabari, supaya tidak banjir
+    # peringatan untuk pembayaran lama yang sudah ditangani (misal
+    # D5E885 yang sudah dibuat manual, 432B74 yang sudah di-refund, dan
+    # transaksi tes Rp1.001). Mulai dari sini, hanya pembayaran BARU yang
+    # yatim yang diperingati.
+    if not os.path.exists(KARUHUN_RECONCILE_FILE):
+        seeded = []
+        for tx in txs:
+            if (tx.get("status") or "") != "success":
+                continue
+            tid = tx.get("transactionId") or ""
+            if tid:
+                seeded.append(tid)
+        try:
+            _save_json(KARUHUN_RECONCILE_FILE, seeded)
+        except Exception as e:
+            log("karuhun reconcile gagal simpan baseline: %s" % e)
+        log("karuhun reconcile baseline: %s transaksi lama ditandai sudah dilihat" % len(seeded))
+        return
     changed = False
     for tx in txs:
         if (tx.get("status") or "") != "success":
@@ -1477,12 +1497,16 @@ def karuhun_reconcile_once():
         if amt in amounts:
             continue
         # Pembayaran sukses tanpa order yang cocok: kabari admin sekali.
-        tstr = tx.get("time") or ""
+        # Waktu Karuhun dalam UTC, ubah ke WIB (tambah 7 jam).
+        if ts:
+            tstr = time.strftime("%Y-%m-%d %H:%M:%S WIB", time.gmtime(ts + 7 * 3600))
+        else:
+            tstr = tx.get("time") or ""
         issuer = tx.get("issuer") or ""
         if ADMIN_CHAT_ID:
             send_message(ADMIN_CHAT_ID,
                          "⚠️ Pembayaran Karuhun tanpa order!\n\n"
-                         "Nominal: Rp%s\n"
+                         "Nominal: %s\n"
                          "Waktu: %s\n"
                          "Via: %s\n"
                          "ID transaksi: %s\n\n"
