@@ -3124,11 +3124,31 @@ def show_dynamic_qris(chat_id, order, orders):
     tidak ada. Balik True kalau QR terkirim (status jadi
     awaiting_karuhun / awaiting_ipaymu), False kalau gagal (status
     kembali ke awaiting_payment_choice, pemanggil tawarkan manual)."""
+    # Cek stok LIVE sesaat sebelum QRIS dibuat (Sendy 1 Des 2026):
+    # pembeli yang lolos cek saat tekan Bayar bisa kena stok habis /
+    # maintenance mendadak sebelum QRIS dibuat. Kalau stok live sudah
+    # tidak cukup, JANGAN buat QRIS supaya pembeli tidak bisa bayar
+    # dan tidak perlu refund. Cek ini mencakup Karuhun dan iPaymu.
+    order_id = order["order_id"]
+    product_id = order.get("product")
+    quantity = order.get("quantity") or 0
+    product_name = order.get("product_name") or "GSuite"
+    products = get_products(force=True)
+    product = find_product(products, product_id) if products else None
+    if not product:
+        send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
+        order["status"] = "awaiting_payment_choice"
+        save_orders(orders)
+        return False
+    if not product.get("available") or (product.get("stock") or 0) < quantity:
+        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).\n"
+                     "Coba paket lain atau cek /stok lagi nanti." % (
+                         product.get("name") or product_name, product.get("stock"), quantity))
+        order["status"] = "cancelled"
+        save_orders(orders)
+        return False
     if KARUHUN_ENABLED:
         return show_karuhun_qris(chat_id, order, orders)
-    order_id = order["order_id"]
-    product_name = order.get("product_name") or "GSuite"
-    quantity = order.get("quantity") or 0
     pay_total = order.get("pay_total") or order.get("sell_total") or 0
     # Hapus pesan pilihan cara bayar supaya tombolnya tidak bisa ditekan lagi.
     choice_id = order.get("qris_buttons_message_id")
@@ -4536,6 +4556,11 @@ def handle_callback(query):
             return
         if show_dynamic_qris(chat_id, order, orders):
             return
+        # Kalau order dibatalkan karena stok habis (cek live di
+        # show_dynamic_qris), pembeli sudah dikabari HABIS di sana;
+        # jangan kirim pesan generik lagi supaya tidak membingungkan.
+        if order.get("status") == "cancelled":
+            return
         if not MANUAL_QRIS_ENABLED:
             kb = inline_keyboard([
                 [("❌ Batalkan", "batalkan", "danger")],
@@ -4568,6 +4593,11 @@ def handle_callback(query):
         order["status"] = "awaiting_payment_choice"
         save_orders(orders)
         if show_dynamic_qris(chat_id, order, orders):
+            return
+        # Kalau order dibatalkan karena stok habis, pembeli sudah
+        # dikabari HABIS di show_dynamic_qris; jangan kirim pesan
+        # generik lagi.
+        if order.get("status") == "cancelled":
             return
         send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan coba lagi nanti atau batalkan.")
         return
