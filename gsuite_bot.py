@@ -2224,7 +2224,7 @@ def stock_sync_loop():
 # (server 5xx / provisioning gagal). Error permanen (stok habis, saldo
 # kurang, API key salah) TIDAK di-retry, admin yang urus.
 AUTO_RETRY_INTERVAL = 900
-AUTO_RETRY_MAX = 8
+AUTO_RETRY_MAX = 5  # Sendy 2 Des 2026: retry maks 5x saja, kalau masih gagal kabari admin untuk refund manual.
 AUTO_RETRYABLE_MARKERS = ("http_5", "provision_incomplete",
                           "still_processing", "validation_error",
                           "domain tidak tersedia")
@@ -2395,6 +2395,26 @@ def retry_failed_order(order_id):
                               password=order.get("req_password") or None,
                               email_style="berurut" if order.get("tipe") == "urut" else "acak")
         data = (res.get("json") or {}).get("data") or {}
+        # Kalau create dengan kunci yang sama mengembalikan order yang
+        # SUDAH GAGAL, berarti MM memutar ulang order lama yang gagal
+        # (kunci idempotency yang sama menunjuk ke order itu), bukan
+        # membuat order baru. Coba sekali lagi dengan kunci BARU supaya
+        # MM benar-benar membuat order baru. Ini yang bikin retry order
+        # 7305E5 gagal 3x dengan error yang sama (Sendy 2 Des 2026):
+        # kunci order_id menunjuk ke order gagal RS-MX4XZ2WB-0MS7N,
+        # jadi tiap retry hanya memutar ulang order mati itu. Kunci baru
+        # hanya dipakai setelah kunci lama terbukti mengembalikan order
+        # gagal, jadi tidak ada risiko duplikat order yang masih jalan.
+        if res.get("ok") and (data.get("status") or "") == "failed":
+            _fresh_key = "%s-r%s" % (order_id, count)
+            log("auto-retry %s: kunci lama kembalikan order gagal %s, coba kunci baru %s" % (
+                order_id, data.get("trx_id"), _fresh_key))
+            res = mm_create_order(order["product"], order["quantity"],
+                                  _fresh_key,
+                                  domain=None,
+                                  password=order.get("req_password") or None,
+                                  email_style="berurut" if order.get("tipe") == "urut" else "acak")
+            data = (res.get("json") or {}).get("data") or {}
     if res.get("ok") and data.get("status") in ("success", "partial") and (data.get("accounts") or []):
         order["trx_id"] = data.get("trx_id")
         order["accounts"] = data.get("accounts") or []
@@ -2445,10 +2465,23 @@ def retry_failed_order(order_id):
     log("auto-retry %s: gagal lagi (%s), hitungan %s/%s" % (
         order_id, order["api_error"][:80], count, AUTO_RETRY_MAX))
     if count >= AUTO_RETRY_MAX:
+        _buyer = order.get("buyer_username")
+        _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
+        _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
+        _prov = (KARUHUN_PROVIDER or "").lower()
+        if order.get("karuhun_amount"):
+            _via_refund = "ShopeePay" if _prov.startswith("shopee") else ("DANA" if "dana" in _prov else "Karuhun")
+        elif order.get("manual_total"):
+            _via_refund = "Manual"
+        else:
+            _via_refund = "-"
         send_message(ADMIN_CHAT_ID,
                      "⛔ Auto-retry order %s sudah %s kali gagal (error terakhir: %s). "
-                     "Bot berhenti mencoba. Refund pembeli manual atau retry manual." % (
-                         order_id, count, order["api_error"][:100]))
+                     "Bot berhenti mencoba.\n"
+                     "Pembeli: %s\nTotal dibayar: %s (via %s)\n"
+                     "Silakan refund pembeli manual lewat %s." % (
+                         order_id, count, order["api_error"][:100],
+                         _buyer_label, rp(_paid_total), _via_refund, _via_refund))
     return False
 
 
