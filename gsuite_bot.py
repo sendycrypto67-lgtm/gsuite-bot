@@ -229,6 +229,7 @@ def load_env():
     for k in ("BOT_TOKEN", "MM_API_KEY", "ADMIN_CHAT_ID", "QRIS_STATIC_TEXT",
               "IPAYMU_VA", "IPAYMU_API_KEY", "IPAYMU_PRODUCTION",
               "IPAYMU_ENABLED",
+              "KARUHUN_API_KEY", "KARUHUN_PROVIDER", "MANUAL_QRIS_ENABLED",
               "2328_PROJECT_ID", "2328_API_KEY", "2328_IDR_PER_USD"):
         if os.environ.get(k):
             cfg[k] = os.environ[k]
@@ -271,6 +272,34 @@ except Exception:
 IPAYMU_BASE = ("https://my.ipaymu.com/api/v2" if IPAYMU_PRODUCTION
                else "https://sandbox.ipaymu.com/api/v2")
 IPAYMU_STORE_URL = "https://sendycrypto67-lgtm.github.io/sendy-store/"
+
+# Karuhun QRIS dinamis (pengganti iPaymu, 1 Des 2026): gateway QRIS
+# via API https://kqris.web.id, provider DANA (custom:dana-1) lewat
+# Android Notification Forwarder di HP Sendy. Uang pembeli langsung
+# masuk DANA Bisnis, Karuhun hanya membuat QRIS dinamis + mencocokkan
+# pembayaran. Fee Rp100 per QRIS diambil dari saldo Karuhun (bukan
+# dari pembeli), Rp0 kalau langganan aktif. TIDAK ada fee persen
+# seperti iPaymu 2,3%, jadi harga Otomatis = target (harga + 7%
+# modal), sama seperti Manual, ditambah kode unik kecil dari Karuhun.
+# API key dari bot @karuhunqris_bot, masuk .env (mode 600), sama
+# seperti kunci iPaymu. Tanpa key, pilihan Otomatis tetap dijeda.
+KARUHUN_API_KEY = CFG.get("KARUHUN_API_KEY", "")
+KARUHUN_PROVIDER = CFG.get("KARUHUN_PROVIDER", "custom:dana-1") or "custom:dana-1"
+KARUHUN_ENABLED = bool(KARUHUN_API_KEY)
+KARUHUN_BASE = "https://kqris.web.id"
+# QRIS Karuhun berlaku 15 menit (900 detik) per transaksi.
+KARUHUN_QRIS_TTL = 900
+# Saklar QRIS Manual (Sendy, 1 Des 2026): setelah Karuhun terbukti
+# jalan, Manual dimatikan total (MANUAL_QRIS_ENABLED=false di .env)
+# supaya semua pembayaran otomatis. Default true (Manual tetap ada
+# sebagai cadangan selama masa uji Karuhun).
+MANUAL_QRIS_ENABLED = (CFG.get("MANUAL_QRIS_ENABLED", "true").lower()
+                       not in ("false", "0", "no", "off"))
+
+
+def is_dynamic_enabled():
+    """True kalau ada QRIS dinamis yang nyala (iPaymu atau Karuhun)."""
+    return bool(IPAYMU_ENABLED or KARUHUN_ENABLED)
 
 # 2328.io pembayaran crypto (USDT/USDC): Project UUID + Payment API
 # Key dari dashboard 2328 (Project Details). Tanpa keduanya, pilihan
@@ -1133,6 +1162,136 @@ def ipaymu_poll_loop():
             log("ipaymu poll error %s" % e)
 
 
+# ---------------- Karuhun QRIS (pengganti iPaymu, 1 Des 2026) ----------------
+# API: https://kqris.web.id. Auth: API key di header x-api-key.
+# Endpoint: POST /v1/transaction (buat QRIS dinamis), POST
+# /v1/payment/check (cek bayar). QRIS berlaku 15 menit, nominal yang
+# dibayar pembeli = requested + kode unik harian (kecil, masuk ke
+# DANA merchant, bukan fee). Verifikasi DANA lewat Notification
+# Forwarder di HP Sendy (harus tetap jalan). Cloudflare kqris.web.id
+# menolak User-Agent default Python-urllib (error 1010), jadi semua
+# request memakai UA browser.
+
+def karuhun_request(method, path, body=None, timeout=30):
+    """Panggil API Karuhun. Balik {"ok": bool, "json": dict} atau
+    {"ok": False, "error": str}. Tidak pernah melempar."""
+    if not KARUHUN_ENABLED:
+        return {"ok": False, "error": "Karuhun belum dikonfigurasi di .env"}
+    url = KARUHUN_BASE + path
+    data = None
+    if body is not None:
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("x-api-key", KARUHUN_API_KEY)
+    req.add_header(
+        "User-Agent",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            payload = json.loads(r.read().decode() or "{}")
+        return {"ok": True, "json": payload}
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read().decode() or "{}")
+        except Exception:
+            payload = {}
+        return {"ok": False, "error": "karuhun HTTP %s: %s" % (e.code, payload)}
+    except Exception as e:
+        return {"ok": False, "error": "karuhun request gagal: %s" % e}
+
+
+def karuhun_create_transaction(order):
+    """Buat QRIS dinamis Karuhun untuk satu order. Nominal yang diminta
+    = manual_total (target = harga + 7% modal); Karuhun menambahkan
+    kode unik kecil, jadi yang dibayar pembeli = target + kode unik.
+    Balik hasil karuhun_request apa adanya. QRIS berlaku 15 menit."""
+    body = {
+        "amount": order.get("manual_total") or order.get("sell_total") or 0,
+        "provider": KARUHUN_PROVIDER,
+        "description": "Order %s" % order.get("order_id"),
+    }
+    return karuhun_request("POST", "/v1/transaction", body)
+
+
+def karuhun_check_payment(token):
+    """Cek status satu transaksi Karuhun (sekali cek, tanpa tunggu).
+    Balik {"ok": bool, "json": dict}."""
+    return karuhun_request("POST", "/v1/payment/check",
+                           {"token": token, "wait": False})
+
+
+def karuhun_qr_image_local(qr_str, order_id):
+    """Buat gambar QR dari qris_string Karuhun langsung di server
+    (pakai pustaka segno), sama polanya dengan ipaymu_qr_image_local.
+    Balik path lokal atau None kalau segno belum terpasang."""
+    if not qr_str:
+        return None
+    try:
+        import segno
+    except ImportError:
+        log("segno belum terpasang, gambar QR Karuhun tidak bisa dibuat")
+        return None
+    try:
+        path = os.path.join(tempfile.gettempdir(),
+                            "karuhun_qr_%s.png" % order_id)
+        segno.make(qr_str, error="m").save(path, scale=8, border=2)
+        return path
+    except Exception as e:
+        log("karuhun buat QR lokal %s gagal: %s" % (order_id, e))
+        return None
+
+
+def karuhun_poll_once():
+    """Satu putaran polling order awaiting_karuhun: bayar -> penuhi,
+    kedaluwarsa -> tandai expired + tawarkan QRIS baru. Dipisah dari
+    loop supaya bisa dites tanpa thread."""
+    orders = load_orders()
+    now = int(time.time())
+    for o in list(orders):
+        if o.get("status") != "awaiting_karuhun":
+            continue
+        exp = o.get("karuhun_expired_at") or (o.get("created_at") or 0) + KARUHUN_QRIS_TTL
+        if now >= exp:
+            o["status"] = "expired_karuhun"
+            save_orders(orders)
+            fade_qris(o["buyer_chat_id"], o)
+            kb = inline_keyboard([
+                [("🔄 Buat QRIS Baru", "karuhun:regen:%s" % o["order_id"], "success")],
+                [("❌ Batalkan", "batalkan", "danger")],
+            ])
+            send_message(o["buyer_chat_id"],
+                         "QRIS pesanan %s sudah kedaluwarsa (15 menit). "
+                         "Tekan tombol di bawah untuk buat QRIS baru, atau batalkan." % o["order_id"],
+                         reply_markup=kb)
+            continue
+        token = o.get("karuhun_token")
+        if not token:
+            continue
+        res = karuhun_check_payment(token)
+        if not res.get("ok"):
+            log("karuhun poll %s gagal: %s" % (o["order_id"], res.get("error")))
+            continue
+        payload = res.get("json") or {}
+        if payload.get("paid") and payload.get("status") == "success":
+            log("karuhun poll %s terbayar, penuhi order" % o["order_id"])
+            fulfill_paid_order(o["order_id"], "karuhun")
+
+
+def karuhun_poll_loop():
+    """Thread polling: cek tiap 30 detik order awaiting_karuhun. Jalan
+    hanya kalau Karuhun dikonfigurasi."""
+    if not KARUHUN_ENABLED:
+        return
+    while True:
+        try:
+            time.sleep(30)
+            karuhun_poll_once()
+        except Exception as e:
+            log("karuhun poll error %s" % e)
+
+
 # ---------------- 2328.io (pembayaran crypto USDT/USDC) ----------------
 # API: https://api.2328.io/api/v1. Signing: compact JSON (tanpa spasi,
 # ensure_ascii=False) -> base64 -> HMAC-SHA256 hex dengan API key.
@@ -1976,7 +2135,7 @@ def find_pending_order(orders, chat_id):
         save_orders(orders)
     for o in orders:
         if o.get("buyer_chat_id") == chat_id and o.get("status") in (
-                "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
+                "awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun", "awaiting_2328", "awaiting_admin", "placing_order",
                 "awaiting_payment_choice"):
             return o
     return None
@@ -2253,10 +2412,12 @@ STATUS_LABEL = {
     "awaiting_proof": "⏳ MENUNGGU BAYAR",
     "awaiting_payment_choice": "⏳ PILIH PEMBAYARAN",
     "awaiting_ipaymu": "⏳ MENUNGGU BAYAR (QRIS)",
+    "awaiting_karuhun": "⏳ MENUNGGU BAYAR (QRIS)",
     "awaiting_2328": "⏳ MENUNGGU BAYAR (CRYPTO)",
     "awaiting_admin": "⏳ MENUNGGU KONFIRMASI",
     "placing_order": "⏳ DIPROSES",
     "expired_ipaymu": "❌ QRIS KEDALUWARSA",
+    "expired_karuhun": "❌ QRIS KEDALUWARSA",
     "expired_2328": "❌ CRYPTO KEDALUWARSA",
     "cancelled": "❌ DIBATALKAN",
     "rejected": "❌ DITOLAK",
@@ -2272,10 +2433,12 @@ HISTORY_STATUS = {
     "awaiting_proof": "⏳ Menunggu bayar",
     "awaiting_payment_choice": "⏳ Pilih pembayaran",
     "awaiting_ipaymu": "⏳ Menunggu bayar (QRIS)",
+    "awaiting_karuhun": "⏳ Menunggu bayar (QRIS)",
     "awaiting_2328": "⏳ Menunggu bayar (Crypto)",
     "awaiting_admin": "⏳ Menunggu konfirmasi",
     "placing_order": "⏳ Diproses",
     "expired_ipaymu": "✕ QRIS kedaluwarsa",
+    "expired_karuhun": "✕ QRIS kedaluwarsa",
     "expired_2328": "✕ Crypto kedaluwarsa",
     "failed_stock": "✕ Gagal (stok habis)",
     "failed_api": "✕ Gagal",
@@ -2385,14 +2548,16 @@ def show_admin_panel(chat_id):
     hot = find_product(products, "hotmail")
     orders = load_orders()
     pending = [o for o in orders if o.get("status") in (
-        "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun", "awaiting_2328", "awaiting_admin", "placing_order",
         "awaiting_payment_choice")]
     n_users = len(load_users())
     paused = load_paused()
     # Kalau dinamis mati, pembeli langsung ke QRIS statis tanpa lewat
     # layar pilih bayar, jadi jeda harian tidak berlaku: Manual buka
     # seharian sebagai satu-satunya cara bayar.
-    if not IPAYMU_ENABLED:
+    if not MANUAL_QRIS_ENABLED:
+        manual_status = "❌ dimatikan — semua pembayaran otomatis"
+    elif not is_dynamic_enabled():
         manual_status = "✅ aktif — dinamis mati, Manual satu-satunya"
     elif is_manual_qris_paused():
         manual_status = "⏸ dijeda — tiap hari 07:00–15:00 WIB"
@@ -2487,18 +2652,21 @@ def admin_status(chat_id):
         bal = "gagal cek"
     orders = load_orders()
     pending = [o for o in orders if o.get("status") in (
-        "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun", "awaiting_2328", "awaiting_admin", "placing_order",
         "awaiting_payment_choice")]
     send_message(chat_id, "📊 Status Bot\n"
                  "\n"
                  "Uptime: %s\n"
                  "Versi kode: %s\n"
                  "QRIS dinamis: %s\n"
+                 "QRIS Manual: %s\n"
                  "Crypto 2328: %s\n"
                  "Saldo reseller: %s\n"
                  "Pesanan pending: %s" % (
                      format_uptime(), admin_git_version(),
-                     "aktif" if IPAYMU_ENABLED else "mati",
+                     ("Karuhun aktif" if KARUHUN_ENABLED else
+                      "iPaymu aktif" if IPAYMU_ENABLED else "mati"),
+                     "aktif" if MANUAL_QRIS_ENABLED else "mati",
                      "aktif" if PAY2328_ENABLED else "mati",
                      bal, len(pending)))
 
@@ -2525,7 +2693,7 @@ def admin_pending(chat_id):
     tengah jalan sebelum bayar)."""
     orders = load_orders()
     pending = [o for o in orders if o.get("status") in (
-        "awaiting_proof", "awaiting_ipaymu", "awaiting_2328", "awaiting_admin", "placing_order",
+        "awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun", "awaiting_2328", "awaiting_admin", "placing_order",
         "awaiting_payment_choice")]
     if not pending:
         send_message(chat_id, "📋 Pesanan Pending\n\nTidak ada pesanan pending.")
@@ -2810,8 +2978,11 @@ MANUAL_QRIS_PAUSE_END_HOUR = 15    # WIB
 def is_manual_qris_paused(epoch=None):
     """True kalau QRIS Manual sedang dijeda (jam WIB 07:00-15:00).
     Jeda harian HANYA berlaku kalau QRIS dinamis nyala; kalau dinamis
-    mati, Manual buka seharian sebagai satu-satunya cara bayar."""
-    if not IPAYMU_ENABLED:
+    mati, Manual buka seharian sebagai satu-satunya cara bayar.
+    Dinamis = iPaymu atau Karuhun."""
+    if not MANUAL_QRIS_ENABLED:
+        return True
+    if not is_dynamic_enabled():
         return False
     t = time.gmtime((time.time() if epoch is None else epoch) + WIB_OFFSET)
     return MANUAL_QRIS_PAUSE_START_HOUR <= t.tm_hour < MANUAL_QRIS_PAUSE_END_HOUR
@@ -2834,12 +3005,12 @@ def show_payment_choice(chat_id, order, orders):
                        "Bayar dari dompet crypto (BNB, Polygon, Arbitrum, Base), "
                        "akun langsung dibuat otomatis setelah bayar.")
     manual_block = ""
-    if not is_manual_qris_paused():
+    if MANUAL_QRIS_ENABLED and not is_manual_qris_paused():
         manual_block = ("\n"
                         "\n"
                         "◈ QRIS Manual — %s\n"
                         "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % rp(manual_total))
-    if IPAYMU_ENABLED:
+    if is_dynamic_enabled():
         auto_block = ("✦ QRIS Otomatis — %s\n"
                       "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti." % rp(pay_total))
         auto_row = [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")]
@@ -2856,7 +3027,7 @@ def show_payment_choice(chat_id, order, orders):
                 order_id, order.get("product_name"), order.get("quantity"),
                 auto_block, manual_block, crypto_line))
     rows = [auto_row]
-    if not is_manual_qris_paused():
+    if MANUAL_QRIS_ENABLED and not is_manual_qris_paused():
         rows.append([("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")])
     if PAY2328_ENABLED:
         rows.append([("🪙 Crypto USDT/USDC", "pay:crypto:%s" % order_id, "primary")])
@@ -2869,10 +3040,14 @@ def show_payment_choice(chat_id, order, orders):
 
 
 def show_dynamic_qris(chat_id, order, orders):
-    """QRIS Otomatis (dinamis): buat pembayaran iPaymu, kirim QR-nya,
-    bot cek otomatis lewat polling. Balik True kalau QR terkirim
-    (status jadi awaiting_ipaymu), False kalau gagal (status kembali
-    ke awaiting_payment_choice, pemanggil tawarkan manual)."""
+    """QRIS Otomatis (dinamis): buat pembayaran, kirim QR-nya, bot cek
+    otomatis lewat polling. Provider dipilih otomatis: Karuhun kalau
+    dikonfigurasi (pengganti iPaymu, 1 Des 2026), iPaymu kalau Karuhun
+    tidak ada. Balik True kalau QR terkirim (status jadi
+    awaiting_karuhun / awaiting_ipaymu), False kalau gagal (status
+    kembali ke awaiting_payment_choice, pemanggil tawarkan manual)."""
+    if KARUHUN_ENABLED:
+        return show_karuhun_qris(chat_id, order, orders)
     order_id = order["order_id"]
     product_name = order.get("product_name") or "GSuite"
     quantity = order.get("quantity") or 0
@@ -2978,6 +3153,112 @@ def show_dynamic_qris(chat_id, order, orders):
     if ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID,
                      "⚠️ QRIS dinamis order %s dibuat tapi gambarnya tidak bisa dikirim. "
+                     "Pembeli ditawari QRIS Manual." % order_id)
+    return False
+
+
+def show_karuhun_qris(chat_id, order, orders):
+    """QRIS Otomatis via Karuhun (1 Des 2026): buat transaksi Karuhun,
+    kirim QR dinamisnya, bot cek otomatis lewat polling. Nominal yang
+    dibayar pembeli = target + kode unik Karuhun (tampil di Total
+    Bayar). QRIS berlaku 15 menit; kalau kedaluwarsa, pembeli bisa
+    buat QRIS baru lewat tombol regen. Balik True kalau QR terkirim
+    (status jadi awaiting_karuhun), False kalau gagal."""
+    order_id = order["order_id"]
+    product_name = order.get("product_name") or "GSuite"
+    quantity = order.get("quantity") or 0
+    # Hapus pesan pilihan cara bayar supaya tombolnya tidak bisa ditekan lagi.
+    choice_id = order.get("qris_buttons_message_id")
+    if choice_id:
+        delete_message(chat_id, choice_id)
+        order["qris_buttons_message_id"] = None
+    created = karuhun_create_transaction(order)
+    if not created.get("ok"):
+        log("karuhun create %s gagal: %s" % (order_id, created.get("error")))
+        order["status"] = "awaiting_payment_choice"
+        order["karuhun_token"] = None
+        save_orders(orders)
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ QRIS dinamis (Karuhun) gagal untuk order %s (%s). %s" % (
+                             order_id, created.get("error"),
+                             "Pembeli ditawari QRIS Manual."
+                             if MANUAL_QRIS_ENABLED and not is_manual_qris_paused()
+                             else "QRIS Manual sedang tidak tersedia."))
+        return False
+    data = (created.get("json") or {}).get("data") or {}
+    token = data.get("token") or data.get("id")
+    qr_str = data.get("qris_string")
+    qr_url = data.get("qris_url")
+    pay_url = data.get("payment_link")
+    # Nominal PASTI yang harus dibayar pembeli = target + kode unik.
+    pay_amount = data.get("amount") or order.get("manual_total") or order.get("sell_total") or 0
+    order["status"] = "awaiting_karuhun"
+    order["karuhun_token"] = token
+    order["karuhun_amount"] = pay_amount
+    order["karuhun_expired_at"] = int(time.time()) + KARUHUN_QRIS_TTL
+    save_orders(orders)
+    caption = ("💳 Pembayaran QRIS (otomatis)\n"
+               "\n"
+               "Pesanan: %s\n"
+               "Produk: %s - %s akun\n"
+               "\n"
+               "Scan kode QRIS di bawah ini. QRIS berlaku 15 menit.\n"
+               "Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.\n"
+               "Bayar dengan nominal yang TEPAT seperti di bawah (termasuk kode uniknya).\n"
+               "\n"
+               "Ketik /batal untuk membatalkan pesanan ini." % (
+                   html.escape(order_id), html.escape(product_name), quantity))
+    amount_text = ("💰 Total Bayar (Rp):\n"
+                   "<pre>%s</pre>" % pay_amount)
+    text = caption + "\n\n" + amount_text
+    kb = inline_keyboard([
+        [("❌ Batalkan", "batalkan")],
+    ])
+    amt_kb = inline_keyboard([
+        [("📋 Salin Nominal", str(pay_amount), "copy")],
+    ])
+    qr_path = karuhun_qr_image_local(qr_str, order_id)
+    if not qr_path and qr_url:
+        qr_path = ipaymu_download_qr(qr_url, order_id)
+    sent_qr = False
+    via_photo = False
+    if qr_path:
+        qris_res = send_photo(chat_id, qr_path, caption=caption, parse_mode="HTML")
+        try:
+            os.remove(qr_path)
+        except OSError:
+            pass
+        if qris_res.get("ok"):
+            sent_qr = True
+            via_photo = True
+            amt_res = send_message(chat_id, amount_text, reply_markup=amt_kb,
+                                   parse_mode="HTML")
+            order["total_message_id"] = ((amt_res.get("result") or {}).get("message_id")
+                                         if amt_res.get("ok") else None)
+    if not sent_qr and pay_url:
+        qris_res = send_message(
+            chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
+            reply_markup=kb, parse_mode="HTML")
+        if qris_res.get("ok"):
+            sent_qr = True
+    if sent_qr:
+        order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+        if via_photo:
+            btn_res = send_message(chat_id, "Tekan Batalkan kalau tidak jadi bayar.",
+                                   reply_markup=kb)
+            order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+        else:
+            order["qris_buttons_message_id"] = order["qris_message_id"]
+        save_orders(orders)
+        return True
+    order["status"] = "awaiting_payment_choice"
+    order["karuhun_token"] = None
+    save_orders(orders)
+    log("karuhun QR %s tidak bisa dikirim" % order_id)
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "⚠️ QRIS dinamis (Karuhun) order %s dibuat tapi gambarnya tidak bisa dikirim. "
                      "Pembeli ditawari QRIS Manual." % order_id)
     return False
 
@@ -3315,17 +3596,15 @@ def create_order_and_show_qris(chat_id, username):
     # saja (tanpa fee iPaymu, tapi tetap mengandung biaya topup).
     topup_cost = modal_total * 7 // 100
     net_target = sell_total + topup_cost
-    # Harga Otomatis SELALU di-gross-up (fee iPaymu), walau dinamis
-    # sedang dijeda. Sebelumnya gross-up cuma dihitung kalau
-    # IPAYMU_ENABLED, jadi saat dijeda pay_total = net_target dan
-    # Otomatis tampil Rp4.210 sama persis dengan Manual (Sendy
-    # 1 Des 2026 12:55 WIB). Padahal Otomatis memang lebih mahal
-    # karena ada fee iPaymu (20 akun: Otomatis Rp4.310, Manual
-    # Rp4.210). Tombol Otomatis tetap tidak bisa dipakai saat dijeda;
-    # yang berubah hanya harga yang ditampilkan, supaya pembeli
-    # lihat bedanya. Jalur Manual pakai manual_total, tidak kena
-    # perubahan ini.
-    pay_total, pay_fee = ipaymu_gross_up(net_target)
+    # Harga Otomatis: kalau Karuhun yang dipakai (pengganti iPaymu,
+    # 1 Des 2026), TIDAK ada gross-up — Karuhun tidak memotong fee
+    # persen, jadi pay_total = net_target (sama seperti Manual),
+    # ditambah kode unik kecil oleh Karuhun saat QRIS dibuat. Kalau
+    # iPaymu yang dipakai, gross-up tetap berlaku (fee 2,3%/2,5%).
+    if KARUHUN_ENABLED and not IPAYMU_ENABLED:
+        pay_total, pay_fee = net_target, 0
+    else:
+        pay_total, pay_fee = ipaymu_gross_up(net_target)
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
@@ -3363,6 +3642,9 @@ def handle_proof(chat_id, message):
     if not order:
         return False
     if order["status"] == "awaiting_ipaymu":
+        send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % order["order_id"])
+        return True
+    if order["status"] == "awaiting_karuhun":
         send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % order["order_id"])
         return True
     if order["status"] == "awaiting_2328":
@@ -3569,8 +3851,9 @@ def fade_order_admin_msgs(order):
 
 def fulfill_paid_order(order_id, source):
     """Proses order yang sudah dibayar (source "admin" = konfirmasi manual
-    admin, "ipaymu" = pembayaran QRIS terdeteksi polling). Cek saldo +
-    stok, buat order ke MM, kirim akun. Balik True kalau akun terkirim."""
+    admin, "ipaymu"/"karuhun" = pembayaran QRIS terdeteksi polling).
+    Cek saldo + stok, buat order ke MM, kirim akun. Balik True kalau
+    akun terkirim."""
     orders = load_orders()
     order = find_order(orders, order_id)
     if not order:
@@ -3578,7 +3861,7 @@ def fulfill_paid_order(order_id, source):
             send_message(ADMIN_CHAT_ID, "Order %s tidak ditemukan." % order_id)
         return False
     if order["status"] not in ("awaiting_admin", "placing_order", "awaiting_ipaymu",
-                               "awaiting_2328"):
+                               "awaiting_karuhun", "awaiting_2328"):
         if ADMIN_CHAT_ID:
             send_message(ADMIN_CHAT_ID, "Order %s sudah %s, tidak bisa diproses lagi." % (
                 order_id, order["status"]))
@@ -3594,7 +3877,7 @@ def fulfill_paid_order(order_id, source):
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
         need = order.get("modal_total") or 0
         if balance < need:
-            if source == "ipaymu":
+            if source in ("ipaymu", "karuhun"):
                 # Uang sudah masuk via QRIS: jangan biarkan poller mengulang
                 # tiap 30 detik. Pindah ke awaiting_admin supaya admin bisa
                 # konfirmasi manual setelah topup; jangan refund dulu.
@@ -3612,7 +3895,7 @@ def fulfill_paid_order(order_id, source):
             return
     else:
         err = ((acc.get("json") or {}).get("error") or {})
-        if source == "ipaymu":
+        if source in ("ipaymu", "karuhun"):
             # Poller coba lagi 30 detik lagi tanpa spam pembeli/admin.
             log("fulfill %s: gagal cek saldo (%s %s), coba lagi nanti" % (
                 order_id, err.get("code"), err.get("message")))
@@ -3634,7 +3917,7 @@ def fulfill_paid_order(order_id, source):
     order["status"] = "placing_order"
     order["placing_since"] = int(time.time())
     save_orders(orders)
-    if source == "ipaymu":
+    if source in ("ipaymu", "karuhun"):
         send_message(order["buyer_chat_id"], "Pembayaran QRIS %s terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
     else:
         send_message(order["buyer_chat_id"], "Pembayaran %s dikonfirmasi admin. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
@@ -4159,7 +4442,12 @@ def handle_callback(query):
             return
         if show_dynamic_qris(chat_id, order, orders):
             return
-        if is_manual_qris_paused():
+        if not MANUAL_QRIS_ENABLED:
+            kb = inline_keyboard([
+                [("❌ Batalkan", "batalkan", "danger")],
+            ])
+            send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. QRIS Manual sudah tidak tersedia. Silakan coba lagi nanti atau batalkan.", reply_markup=kb)
+        elif is_manual_qris_paused():
             kb = inline_keyboard([
                 [("❌ Batalkan", "batalkan", "danger")],
             ])
@@ -4171,6 +4459,24 @@ def handle_callback(query):
             ])
             send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan pakai QRIS Manual, atau batalkan.", reply_markup=kb)
         return
+    if data.startswith("karuhun:regen:"):
+        order_id = data.split(":", 2)[2]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "expired_karuhun":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dibuat QRIS baru.")
+            return
+        if not KARUHUN_ENABLED:
+            send_message(chat_id, "QRIS Otomatis sedang tidak bisa dipakai.")
+            return
+        order["status"] = "awaiting_payment_choice"
+        save_orders(orders)
+        if show_dynamic_qris(chat_id, order, orders):
+            return
+        send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan coba lagi nanti atau batalkan.")
+        return
     if data.startswith("pay:manual:"):
         order_id = data.split(":", 2)[2]
         orders = load_orders()
@@ -4179,6 +4485,9 @@ def handle_callback(query):
             return
         if order.get("status") != "awaiting_payment_choice":
             send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        if not MANUAL_QRIS_ENABLED:
+            send_message(chat_id, "QRIS Manual sudah tidak tersedia. Silakan pakai QRIS Otomatis.")
             return
         if is_manual_qris_paused():
             send_message(chat_id, "QRIS Manual dijeda setiap hari jam 07:00–15:00 WIB, aktif lagi jam 15:00 WIB. Silakan pakai QRIS Otomatis.")
@@ -4270,6 +4579,9 @@ def handle_callback(query):
         if _o and _o.get("status") == "awaiting_ipaymu":
             send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % _o["order_id"])
             return
+        if _o and _o.get("status") == "awaiting_karuhun":
+            send_message(chat_id, "Pembayaran QRIS pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % _o["order_id"])
+            return
         if _o and _o.get("status") == "awaiting_2328":
             send_message(chat_id, "Pembayaran crypto pesanan %s dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat." % _o["order_id"])
             return
@@ -4323,6 +4635,10 @@ def main():
         print("IPAYMU_API_KEY: %s" % ("ADA" if IPAYMU_API_KEY else "KOSONG"))
         print("IPAYMU: %s (%s)" % ("AKTIF" if IPAYMU_ENABLED else "NONAKTIF",
                                     "production" if IPAYMU_PRODUCTION else "sandbox"))
+        print("KARUHUN_API_KEY: %s" % ("ADA" if KARUHUN_API_KEY else "KOSONG"))
+        print("KARUHUN_PROVIDER: %s" % KARUHUN_PROVIDER)
+        print("KARUHUN: %s" % ("AKTIF" if KARUHUN_ENABLED else "NONAKTIF"))
+        print("MANUAL_QRIS: %s" % ("AKTIF" if MANUAL_QRIS_ENABLED else "NONAKTIF"))
         print("2328_PROJECT_ID: %s" % ("ADA" if PAY2328_PROJECT_ID else "KOSONG"))
         print("2328_API_KEY: %s" % ("ADA" if PAY2328_API_KEY else "KOSONG"))
         print("2328: %s" % ("AKTIF" if PAY2328_ENABLED else "NONAKTIF"))
@@ -4371,6 +4687,9 @@ def main():
         threading.Thread(target=ipaymu_poll_loop, daemon=True).start()
         log("ipaymu poll jalan tiap 30 detik (%s)" % (
             "production" if IPAYMU_PRODUCTION else "sandbox"))
+    if KARUHUN_ENABLED:
+        threading.Thread(target=karuhun_poll_loop, daemon=True).start()
+        log("karuhun poll jalan tiap 30 detik (provider %s)" % KARUHUN_PROVIDER)
     if PAY2328_ENABLED:
         threading.Thread(target=pay2328_poll_loop, daemon=True).start()
         log("2328 poll jalan tiap 30 detik")
