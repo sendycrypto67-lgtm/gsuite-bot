@@ -4460,8 +4460,19 @@ def fulfill_paid_order(order_id, source):
         _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
-        _via = {"karuhun": "Karuhun (DANA)", "ipaymu": "iPaymu",
-                "admin": "Manual (konfirmasi admin)", "2328": "Crypto 2328"}.get(source, source)
+        if source == "karuhun":
+            _prov = (KARUHUN_PROVIDER or "").lower()
+            if _prov.startswith("shopee"):
+                _via = "Karuhun (ShopeePay)"
+            elif _prov.startswith("gopay"):
+                _via = "Karuhun (GoPay)"
+            elif "dana" in _prov:
+                _via = "Karuhun (DANA)"
+            else:
+                _via = "Karuhun"
+        else:
+            _via = {"ipaymu": "iPaymu",
+                    "admin": "Manual (konfirmasi admin)", "2328": "Crypto 2328"}.get(source, source)
         send_message(ADMIN_CHAT_ID, "📥 ORDER BARU DITERIMA\n\n"
                      "🔔Nomor order : #%s\n"
                      "ID Order: %s\n"
