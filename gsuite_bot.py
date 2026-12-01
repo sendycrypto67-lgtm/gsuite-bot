@@ -4975,7 +4975,7 @@ def show_saldo(chat_id, message=None):
 SK_PAGES = [
     ("Ringkasan",
      "! TIDAK ADA GARANSI untuk semua paket GSuite & YouTube.\n"
-     "◈ HOTMAIL/OUTLOOK: garansi login (lihat halaman 4)."),
+     "◈ HOTMAIL/OUTLOOK: TIDAK ADA GARANSI."),
     ("Bonus & Kuota",
      "◈ BONUS AKUN REGULAR 1 HARI:\n"
      "Bonus diberikan otomatis setelah order selesai (jumlahnya tertera di struk setelah order selesai).\n"
