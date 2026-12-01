@@ -2019,6 +2019,44 @@ def failed_order_retry_loop():
         time.sleep(AUTO_RETRY_INTERVAL)
 
 
+# Interval cek pesanan sudah dibayar tapi menunggu saldo (Sendy,
+# 1 Des 2026): tiap 60 detik, bukan 15 menit, supaya begitu saldo
+# reseller cukup, akun langsung dibuat tanpa menunggu lama.
+PAID_WAITING_RETRY_INTERVAL = 60
+
+
+def paid_waiting_retry_once():
+    """Satu putaran: order awaiting_admin yang SUDAH dibayar via QRIS
+    otomatis (Karuhun/iPaymu, auto_paid=True) dicoba penuhi lagi.
+    Manual QRIS (auto_paid tidak ada) TIDAK ikut, karena uangnya belum
+    tentu masuk dan harus dikonfirmasi admin dulu. Kalau saldo masih
+    kurang, order tetap menunggu tanpa spam admin/pembeli (pesan
+    peringatan hanya dikirim sekali saat pertama kali masuk
+    awaiting_admin)."""
+    orders = load_orders()
+    for o in list(orders):
+        if o.get("status") != "awaiting_admin":
+            continue
+        if not o.get("auto_paid"):
+            continue
+        log("paid waiting retry %s (saldo dicek di fulfill)" % o["order_id"])
+        fulfill_paid_order(o["order_id"], o.get("paid_source") or "karuhun")
+
+
+def paid_waiting_retry_loop():
+    """Thread latar: cek tiap 60 detik order sudah dibayar tapi
+    menunggu saldo. Jalan hanya kalau ada QRIS dinamis (Karuhun atau
+    iPaymu), karena hanya order otomatis yang bisa auto_paid."""
+    if not is_dynamic_enabled():
+        return
+    while True:
+        try:
+            time.sleep(PAID_WAITING_RETRY_INTERVAL)
+            paid_waiting_retry_once()
+        except Exception as e:
+            log("paid waiting retry error %s" % e)
+
+
 DEFAULT_PREFS = {"workspace": "regular_1d",
                  "domain": "otomatis", "password": "", "tipe": "urut"}
 
@@ -3879,14 +3917,25 @@ def fulfill_paid_order(order_id, source):
         if balance < need:
             if source in ("ipaymu", "karuhun"):
                 # Uang sudah masuk via QRIS: jangan biarkan poller mengulang
-                # tiap 30 detik. Pindah ke awaiting_admin supaya admin bisa
-                # konfirmasi manual setelah topup; jangan refund dulu.
+                # tiap 30 detik. Pindah ke awaiting_admin supaya bisa
+                # dipenuhi otomatis begitu saldo cukup (paid_waiting_retry,
+                # tiap 60 detik, Sendy 1 Des 2026). Tandai auto_paid supaya
+                # loop itu tahu order ini sudah dibayar dan boleh diproses
+                # sendiri; order Manual (tanpa auto_paid) tetap harus
+                # dikonfirmasi admin dulu. Pesan peringatan hanya sekali
+                # (saat pertama kali masuk awaiting_admin); retry berikutnya
+                # diam supaya tidak spam admin/pembeli tiap menit.
+                already_waiting = (order["status"] == "awaiting_admin")
                 order["status"] = "awaiting_admin"
+                order["auto_paid"] = True
+                order["paid_source"] = source
                 save_orders(orders)
-                send_message(ADMIN_CHAT_ID, "⛔ Order %s SUDAH DIBAYAR via QRIS tapi saldo reseller kurang: %s, butuh %s.\n"
-                             "Topup dulu di portal, lalu konfirmasi manual. Jangan refund dulu." % (
-                                 order_id, rp(balance), rp(need)))
-                send_message(order["buyer_chat_id"], "Pembayaran %s sudah masuk, tapi saldo supplier sedang kurang. Admin akan topup dulu, akun dibuat setelah itu." % order_id)
+                if not already_waiting:
+                    send_message(ADMIN_CHAT_ID, "⛔ Order %s SUDAH DIBAYAR via QRIS tapi saldo reseller kurang: %s, butuh %s.\n"
+                                 "Topup dulu di portal, bot akan proses otomatis begitu saldo cukup. Jangan refund dulu." % (
+                                     order_id, rp(balance), rp(need)))
+                    send_message(order["buyer_chat_id"], "Pembayaran %s sudah masuk, tapi saldo supplier sedang kurang. Admin akan topup dulu, akun dibuat setelah itu." % order_id)
+                return
             else:
                 send_message(ADMIN_CHAT_ID, "⛔ Saldo reseller kurang: %s, butuh %s untuk order %s.\n"
                              "Topup dulu di portal, lalu konfirmasi ulang. Pesanan TIDAK diproses, saldo tidak terpotong." % (
@@ -4690,6 +4739,9 @@ def main():
     if KARUHUN_ENABLED:
         threading.Thread(target=karuhun_poll_loop, daemon=True).start()
         log("karuhun poll jalan tiap 30 detik (provider %s)" % KARUHUN_PROVIDER)
+    if is_dynamic_enabled():
+        threading.Thread(target=paid_waiting_retry_loop, daemon=True).start()
+        log("paid waiting retry jalan tiap %s detik" % PAID_WAITING_RETRY_INTERVAL)
     if PAY2328_ENABLED:
         threading.Thread(target=pay2328_poll_loop, daemon=True).start()
         log("2328 poll jalan tiap 30 detik")
