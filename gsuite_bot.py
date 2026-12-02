@@ -4794,13 +4794,15 @@ def _yesterday_label(start_yesterday_wib):
     return "%d %s" % (t.tm_mday, BULAN_ID[t.tm_mon - 1][:3])
 
 
-def build_daily_summary_text(done_count, revenue, yesterday_label, balance, products):
+def build_daily_summary_text(done_count, revenue, yesterday_label, balance, products, modal=None):
     """Bangun teks ringkasan harian untuk admin. Dipisah dari pengiriman
     supaya bisa dites tanpa Telegram. `done_count` = jumlah order done
     kemarin, `revenue` = total pemasukan kemarin (Rp), `balance` = saldo
     MM saat ini (None kalau tidak diketahui), `products` = daftar produk
     live (atau None kalau katalog tidak bisa dibaca). Stok memakai angka
-    EFEKTIF yang sama dengan yang tampil ke pembeli."""
+    EFEKTIF yang sama dengan yang tampil ke pembeli. `modal` = total
+    modal order done kemarin (Rp); kalau diisi, teks ikut menampilkan
+    untung bersih = pemasukan - modal."""
     if balance is None:
         bal_txt = "tidak diketahui"
     else:
@@ -4813,10 +4815,15 @@ def build_daily_summary_text(done_count, revenue, yesterday_label, balance, prod
             stock_parts.append("%s -" % label)
         else:
             stock_parts.append("%s %s" % (label, fmt_n(effective_stock(p, balance))))
-    return ("📊 Ringkasan kemarin (%s): %s order selesai, pemasukan %s. "
-            "Saldo supplier %s. Stok: %s." % (
+    if modal is None:
+        return ("📊 Ringkasan kemarin (%s): %s order selesai, pemasukan %s. "
+                "Saldo supplier %s. Stok: %s." % (
+                    yesterday_label, fmt_n(done_count), rp(revenue),
+                    bal_txt, ", ".join(stock_parts)))
+    return ("📊 Ringkasan kemarin (%s): %s order selesai, pemasukan %s, "
+            "untung bersih %s. Saldo supplier %s. Stok: %s." % (
                 yesterday_label, fmt_n(done_count), rp(revenue),
-                bal_txt, ", ".join(stock_parts)))
+                rp(revenue - modal), bal_txt, ", ".join(stock_parts)))
 
 
 def send_daily_summary(now=None):
@@ -4849,6 +4856,12 @@ def send_daily_summary(now=None):
             revenue += int(amt or 0)
         except Exception:
             pass
+    modal = 0
+    for o in done_y:
+        try:
+            modal += int(o.get("modal_total") or 0)
+        except Exception:
+            pass
     try:
         balance = refresh_balance_snapshot()
     except Exception:
@@ -4857,7 +4870,7 @@ def send_daily_summary(now=None):
         products = get_products(force=True)
     except Exception:
         products = None
-    text = build_daily_summary_text(len(done_y), revenue, label, balance, products)
+    text = build_daily_summary_text(len(done_y), revenue, label, balance, products, modal)
     log("ringkasan harian: %s" % text)
     if ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID, text)
