@@ -95,6 +95,8 @@ import json
 import os
 import queue
 import secrets
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -729,12 +731,34 @@ _TG_CONN_LOCK = threading.Lock()
 _tg_conn = {"poll": None, "send": None}
 
 
+# Galat yang artinya koneksi mati SEBELUM request sempat diproses server
+# (koneksi persisten yang sudah ditutup server di sisi lain, reset,
+# timeout koneksi, gagal SSL). Request hampir pasti belum sampai, jadi
+# retry sekali di koneksi baru AMAN dan tidak menduplikasi pesan.
+# Galat lain (mis. HTTP 500 / API error) tetap tidak di-retry untuk kirim.
+_CONN_DEAD_ERRORS = (http.client.RemoteDisconnected, http.client.BadStatusLine,
+                     ConnectionResetError, BrokenPipeError,
+                     ConnectionAbortedError, TimeoutError, socket.timeout,
+                     ssl.SSLError)
+# Koneksi kirim yang menganggur lebih lama dari ini dibuang dan dibuat baru
+# (server Telegram menutup koneksi idle; kirim pertama di koneksi basi
+# pasti gagal "Remote end closed connection without response").
+_TG_CONN_MAX_IDLE = 45  # detik
+_tg_conn_used = {"poll": 0.0, "send": 0.0}
+
+
 def _tg_get_conn(kind):
     conn = _tg_conn.get(kind)
+    if conn is not None and (time.monotonic() - _tg_conn_used.get(kind, 0.0)) > _TG_CONN_MAX_IDLE:
+        # Koneksi sudah lama menganggur — server kemungkinan sudah
+        # menutupnya; buang dan buat baru supaya kirim tidak gagal.
+        _tg_drop_conn(kind)
+        conn = None
     if conn is None:
         timeout = 45 if kind == "poll" else 65
         conn = http.client.HTTPSConnection(_TG_HOST, timeout=timeout)
         _tg_conn[kind] = conn
+    _tg_conn_used[kind] = time.monotonic()
     return conn
 
 
@@ -755,16 +779,22 @@ def _tg_post(kind, method, body_bytes, content_type, timeout=30):
     Perbaikan (audit 2 Des 2026, S12): (1) timeout DIHORMATI — socket
     koneksi diset ke timeout yang diminta sebelum getresponse, jadi
     getUpdates panjang dan kirim singkat tidak saling menunggu; (2)
-    retry otomatis HANYA untuk panggilan idempotent (getUpdates dan
-    edit/delete): kirim (sendMessage/sendPhoto/sendDocument) TIDAK
-    di-retry — percobaan pertama mungkin sudah sampai ke server dan
-    retry akan menduplikasi pesan ke pembeli. Kegagalan kirim dikembalikan
-    ke pemanggil supaya ditangani eksplisit."""
+    retry otomatis untuk panggilan idempotent (getUpdates dan
+    edit/delete). Kirim (sendMessage/sendPhoto/sendDocument) di-retry
+    SEKALI hanya kalau galatnya koneksi mati (lihat _CONN_DEAD_ERRORS):
+    request hampir pasti belum diproses server, jadi retry di koneksi
+    baru aman dan tidak menduplikasi pesan. Galat lain (mis. HTTP 500 /
+    API error) tetap tidak di-retry untuk kirim. Kegagalan kirim
+    dikembalikan ke pemanggil supaya ditangani eksplisit.
+    Perbaikan (2 Des 2026, koneksi kirim basi): koneksi "send" yang
+    menganggur >45 detik dibuang di _tg_get_conn dan dibuat baru, karena
+    server Telegram menutup koneksi idle — kirim pertama di koneksi basi
+    selalu gagal "Remote end closed connection without response" dan
+    balasan ke pembeli hilang (bot terlihat mati padahal proses hidup)."""
     _idempotent = method in ("getUpdates", "editMessageText",
                              "editMessageCaption", "editMessageReplyMarkup",
                              "deleteMessage", "answerCallbackQuery")
-    _attempts = (0, 1) if _idempotent else (0,)
-    for attempt in _attempts:
+    for attempt in (0, 1):
         try:
             conn = _tg_get_conn(kind)
             conn.request("POST", "/bot" + BOT_TOKEN + "/" + method,
@@ -779,9 +809,14 @@ def _tg_post(kind, method, body_bytes, content_type, timeout=30):
             return json.loads(resp.read().decode())
         except Exception as e:
             _tg_drop_conn(kind)
-            if attempt == _attempts[-1]:
+            # Idempotent: selalu retry sekali. Kirim: retry sekali HANYA
+            # kalau koneksi mati — request hampir pasti belum diproses
+            # server, jadi tidak menduplikasi pesan.
+            _dead = isinstance(e, _CONN_DEAD_ERRORS)
+            if attempt == 1 or (not _idempotent and not _dead):
                 log("tg %s error %s" % (method, e))
                 return {"ok": False, "description": str(e)}
+            log("tg %s koneksi mati (%s), coba lagi di koneksi baru" % (method, e))
 
 
 def tg_call(method, params=None, timeout=30):
