@@ -14,8 +14,9 @@ MM_EXPLORATION_20261129.md):
     Harga + Statistik (order, user, akun dibuat + hotmail terjual,
     Uptime).
   - Menu utama (inline, urutan persis supplier): Order / History,
-    Info / S&K, Settings, Refresh Stok. Tombol Saldo DIHAPUS 29 Nov
-    2026 atas kata Sendy (bot ini tidak pakai saldo internal).
+    Info / S&K, Saldo Saya, Settings, Refresh Stok. Tombol Saldo
+    KEMBALI 2 Des 2026 atas kata Sendy (fitur saldo pembeli /
+    deposit: top up QRIS, bayar pakai saldo, refund otomatis ke saldo).
     No renewal feature: the MM reseller portal has no renewal at all
     (decided by Sendy 28 Nov 2026), so that button is not built.
   - Hamburger (menu garis tiga): /start, /info, /admin.
@@ -116,6 +117,23 @@ KARUHUN_RECONCILE_INTERVAL = 600
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
 STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
 BALANCE_FILE = os.path.join(BASE_DIR, "balance_snapshot.json")
+
+# ---------- SALDO PEMBELI (deposit, Sendy 2 Des 2026 22:53 WIB) ----------
+# balances.json: saldo tiap pembeli + jejak debit per order (anti-potong
+# ganda) + txid top up yang sudah dikredit (anti-kredit ganda).
+# topups.json: riwayat top up QRIS Karuhun. Keduanya ikut disalin
+# backup per jam (backup_hourly.sh). Ide dari script contoh admin MM
+# Shorca (contoh_reseller_auto_refund_0_1ety.py): potong saldo dulu,
+# refund otomatis ke saldo, refund cuma sekali, lanjutkan order yang
+# tertunda saat bot restart, idempotency anti-dobel. Script itu TIDAK
+# ditempel mentah-mentah (harga contohnya salah, async + httpx +
+# sqlite, sedangkan bot ini sync + urllib + JSON di Python 3.8).
+USER_BALANCES_FILE = os.path.join(BASE_DIR, "balances.json")
+TOPUPS_FILE = os.path.join(BASE_DIR, "topups.json")
+# Nominal top up (v1, tanpa custom): saldo yang dikredit = nominal ini,
+# BUKAN total bayar (kode unik Karuhun 1-99 rupiah masuk ShopeePay,
+# bukan bagian saldo).
+TOPUP_AMOUNTS = (10000, 20000, 50000, 100000)
 # Peringatan saldo rendah (Sendy 2 Des 2026): ambang Rp30.000.
 # Penanda "sudah diperingatkan" disimpan persisten supaya restart bot
 # tidak mengulang pesan yang sama untuk penurunan saldo yang sama.
@@ -1017,13 +1035,15 @@ def main_menu_keyboard():
     # Button layout exactly like the supplier bot @mmproject_gsuite_bot
     # (UI baru 29 Nov 2026). No renewal button: the MM reseller portal
     # has no renewal feature. No Gabung Reseller: this bot IS a reseller
-    # of MM, it does not recruit resellers. No Saldo button: bot ini
-    # tidak pakai saldo internal (Sendy, 29 Nov 2026). Warna tombol
-    # (Bot API 9.4+): aksi utama hijau (success), sisanya biru
-    # (primary), persis pola supplier.
+    # of MM, it does not recruit resellers. Tombol Saldo KEMBALI 2 Des
+    # 2026 atas kata Sendy (fitur saldo pembeli / deposit disetujui
+    # 22:53 WIB): pembeli top up saldo, bayar pakai saldo, dan refund
+    # otomatis masuk ke saldo. Warna tombol (Bot API 9.4+): aksi utama
+    # hijau (success), sisanya biru (primary), persis pola supplier.
     rows = [
         [("◈ Order", "order", "success"), ("◈ History", "riwayat", "primary")],
         [("◈ Info", "info", "primary"), ("◈ S&K", "sk", "primary")],
+        [("💰 Saldo Saya", "saldo", "primary")],
         [("◈ Settings", "settings", "primary")],
         [("↻ Refresh Stok", "stock", "primary")],
     ]
@@ -2461,6 +2481,9 @@ def karuhun_poll_loop():
         try:
             time.sleep(30)
             karuhun_poll_once()
+            # Poll top up saldo juga (tiap 30 detik, bersama poll order):
+            # bayar -> kredit saldo, kedaluwarsa -> tandai expired.
+            topup_poll_once()
         except Exception as e:
             log("karuhun poll error %s" % e)
 
@@ -2496,6 +2519,10 @@ def karuhun_reconcile_once():
     for o in orders:
         if o.get("karuhun_transaction_id"):
             known_txids.add(o["karuhun_transaction_id"])
+    # Transaksi top up saldo yang sudah dikredit juga bukan yatim.
+    for t in load_topups():
+        if t.get("karuhun_transaction_id"):
+            known_txids.add(t["karuhun_transaction_id"])
     # Muat daftar transaksi yang sudah ditangani. Format baru dict
     # {"version": 1, "txids": [...]}; format lama (list) tetap dibaca.
     # Kalau file utama hilang tapi .bak ada, pulihkan dari .bak supaya
@@ -2652,6 +2679,13 @@ def karuhun_reconcile_once():
                                      rp(amt), o["order_id"], tid))
                 _queue_fulfill(o["order_id"], "karuhun")
                 continue
+        # Cek dulu apakah ini pembayaran top up saldo yang belum
+        # dikredit (poll belum sempat / bot restart): kredit, jangan
+        # alert yatim.
+        if _topup_recover_from_tx(tx):
+            handled.add(tid)
+            changed = True
+            continue
         # Tidak ada / lebih dari satu kandidat, atau status tidak bisa
         # dipulihkan: kabari admin sekali (simpan handled HANYA kalau
         # kirim berhasil, supaya gagal kirim tidak menghilangkan alert).
@@ -3495,6 +3529,682 @@ def show_users(admin_chat_id):
     send_message(admin_chat_id, "\n".join(lines), reply_markup=inline_keyboard([
         [("← Kembali ke Panel Admin", "admin_panel")],
     ]))
+
+
+# ---------------- SALDO PEMBELI (deposit, Sendy 2 Des 2026) ----------------
+# Ide dari script contoh admin MM Shorca: potong saldo dulu sebelum
+# order ke supplier, refund otomatis ke saldo kalau gagal, refund cuma
+# sekali per order, order yang tertunda dilanjutkan saat bot restart,
+# idempotency anti-dobel. Semua perubahan saldo di sini atomik di bawah
+# DATA_LOCK (load-modify-save satu bagian, tidak ada baca-tulis di luar
+# lock), supaya dua ketukan / dua thread tidak memotong atau mengkredit
+# 2x. File balances.json: {"users": {cid: {"balance": int,
+# "updated_at": int}}, "debits": {order_id: {...}},
+# "credited_txids": [txid top up yang sudah dikredit]}.
+# File topups.json: list riwayat top up (lihat load_topups).
+# Saldo pembeli TIDAK ADA HUBUNGANNYA dengan saldo reseller MM
+# (balance_snapshot.json) — jangan dicampur.
+
+
+def _load_balances():
+    """Muat balances.json. Format baru dict; kalau file rusak/kosong,
+    kembalikan struktur kosong (saldo 0 untuk semua)."""
+    d = _load_json(USER_BALANCES_FILE, {})
+    if not isinstance(d, dict):
+        return {"users": {}, "debits": {}, "credited_txids": []}
+    if not isinstance(d.get("users"), dict):
+        d["users"] = {}
+    if not isinstance(d.get("debits"), dict):
+        d["debits"] = {}
+    if not isinstance(d.get("credited_txids"), list):
+        d["credited_txids"] = []
+    return d
+
+
+def _save_balances(bals):
+    _save_json(USER_BALANCES_FILE, bals)
+
+
+def get_user_balance(chat_id):
+    """Saldo pembeli (Rp). 0 kalau belum pernah top up. Hanya baca."""
+    try:
+        users = _load_balances().get("users") or {}
+        rec = users.get(str(chat_id)) or {}
+        return int(rec.get("balance") or 0)
+    except Exception:
+        return 0
+
+
+def _credit_balance(chat_id, amount, reason=""):
+    """Tambah saldo pembeli (top up berhasil / refund). Balik saldo
+    baru. Dipanggil hanya dari jalur yang sudah memastikan nominalnya
+    (top up: txid belum pernah dikredit; refund: flag belum diset).
+    Bukan untuk kredit umum tanpa penjaga idempotensi."""
+    amount = int(amount or 0)
+    if amount <= 0:
+        return get_user_balance(chat_id)
+    with DATA_LOCK:
+        bals = _load_balances()
+        users = bals.setdefault("users", {})
+        rec = users.get(str(chat_id)) or {"balance": 0}
+        rec["balance"] = int(rec.get("balance") or 0) + amount
+        rec["updated_at"] = int(time.time())
+        users[str(chat_id)] = rec
+        _save_balances(bals)
+        new_bal = rec["balance"]
+    log("saldo +%s ke %s (%s), saldo baru %s" % (rp(amount), chat_id, reason, rp(new_bal)))
+    return new_bal
+
+
+def _debit_balance_for_order(chat_id, order_id, amount):
+    """Potong saldo untuk SATU order. Balik True kalau berhasil.
+    Idempoten per order_id: jejak debit disimpan di balances.json,
+    jadi ketukan ganda / crash di antara potong dan tandai order
+    tidak memotong 2x — pemotongan kedua untuk order_id yang sama
+    langsung dianggap berhasil tanpa memotong lagi. Balik False kalau
+    saldo kurang (tidak ada yang dipotong)."""
+    amount = int(amount or 0)
+    if amount <= 0:
+        return False
+    with DATA_LOCK:
+        bals = _load_balances()
+        debits = bals.setdefault("debits", {})
+        if order_id in debits:
+            return True
+        users = bals.setdefault("users", {})
+        rec = users.get(str(chat_id)) or {"balance": 0}
+        bal = int(rec.get("balance") or 0)
+        if bal < amount:
+            return False
+        rec["balance"] = bal - amount
+        rec["updated_at"] = int(time.time())
+        users[str(chat_id)] = rec
+        debits[order_id] = {"chat_id": int(chat_id), "amount": amount,
+                            "at": int(time.time())}
+        _save_balances(bals)
+    log("saldo -%s dari %s untuk order %s" % (rp(amount), chat_id, order_id))
+    return True
+
+
+def load_topups():
+    return _load_json(TOPUPS_FILE, [])
+
+
+def save_topups(topups):
+    _save_json(TOPUPS_FILE, topups)
+
+
+def save_one_topup(topup):
+    """Simpan SATU top up (berdasarkan topup_id), gabung dengan yang
+    ada di disk seperti save_one_order (supaya snapshot basi tidak
+    menghapus top up lain)."""
+    if not isinstance(topup, dict) or not topup.get("topup_id"):
+        return
+    with DATA_LOCK:
+        topups = load_topups()
+        for i, t in enumerate(topups):
+            if t.get("topup_id") == topup["topup_id"]:
+                topups[i] = topup
+                break
+        else:
+            topups.append(topup)
+        save_topups(topups)
+
+
+def find_topup(topups, topup_id):
+    for t in topups or []:
+        if t.get("topup_id") == topup_id:
+            return t
+    return None
+
+
+def new_topup_id():
+    """ID top up: TP-TANGGAL-JAM-HEX_ACAK (unik, aman untuk kunci
+    idempotency Karuhun dan nama file)."""
+    _hex = secrets.token_hex(4).upper()
+    return "TP-%s-%s-%s" % (wib_str("%Y%m%d"), wib_str("%H%M%S"), _hex)
+
+
+def find_pending_topup(topups, chat_id):
+    """Top up pembeli yang masih menunggu bayar (QRIS live). Top up
+    yang QRIS-nya sudah lewat masa berlaku + grace bukan pending lagi
+    (poll akan menandainya kedaluwarsa)."""
+    now = int(time.time())
+    for t in topups or []:
+        if t.get("buyer_chat_id") != chat_id:
+            continue
+        if t.get("status") != "awaiting_karuhun":
+            continue
+        exp = int(t.get("karuhun_expired_at")
+                  or (t.get("created_at") or 0) + KARUHUN_QRIS_TTL)
+        if now >= exp + PAYMENT_GRACE_SECONDS:
+            continue
+        return t
+    return None
+
+
+def _refund_balance_order(order, amount, reason):
+    """Refund ke saldo pembeli, CUMA SEKALI per order (flag
+    balance_refunded, seperti contoh Shorca). Balik True kalau refund
+    dilakukan. Hanya untuk order yang dibayar pakai saldo
+    (paid_via_balance); order QRIS tidak pernah masuk sini. Flag
+    ditandai DULU baru kredit, supaya panggilan ganda (poll + retry +
+    restock) tidak mengkredit 2x. Kalau kredit gagal setelah flag
+    ditandai, log keras + kabari admin supaya dikoreksi manual."""
+    if not order or not order.get("paid_via_balance"):
+        return False
+    amount = int(amount or 0)
+    if amount <= 0:
+        return False
+    with DATA_LOCK:
+        fresh = find_order(load_orders(), order.get("order_id"))
+        if not fresh or fresh.get("balance_refunded"):
+            return False
+        fresh["balance_refunded"] = amount
+        fresh["balance_refund_reason"] = reason
+        save_one_order(fresh)
+    try:
+        _credit_balance(order["buyer_chat_id"], amount,
+                        "refund %s: %s" % (order.get("order_id"), reason))
+    except Exception as e:
+        log("REFUND GAGAL kredit %s order %s ke %s: %s"
+            % (rp(amount), order.get("order_id"), order.get("buyer_chat_id"), e))
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ Refund saldo order %s (Rp%s) SUDAH ditandai tapi gagal masuk "
+                         "ke saldo pembeli %s. Kredit manual ke saldonya." % (
+                             order.get("order_id"), rp(amount), order.get("buyer_chat_id")))
+        return False
+    log("refund saldo %s order %s (%s)" % (rp(amount), order.get("order_id"), reason))
+    return True
+
+
+def _refund_balance_order_terminal(order, reason):
+    """Refund PENUH order bayar-saldo yang gagal total dan tidak akan
+    di-retry lagi. Set status 'refunded', kabari pembeli + admin.
+    Balik True kalau refund dilakukan."""
+    amount = int(order.get("balance_paid")
+                 or order.get("manual_total") or 0)
+    if not _refund_balance_order(order, amount, reason):
+        return False
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if fresh:
+        fresh["status"] = "refunded"
+        fresh["api_error"] = str(reason)[:200]
+        save_one_order(fresh)
+    bal = get_user_balance(order["buyer_chat_id"])
+    send_message(order["buyer_chat_id"],
+                 "↩️ Order %s gagal (%s). Rp%s sudah kembali ke saldo kamu. "
+                 "Saldo sekarang: %s. Bisa dipakai order lagi." % (
+                     order.get("order_id"), str(reason)[:80],
+                     rp(amount), rp(bal)))
+    if ADMIN_CHAT_ID:
+        _buyer = order.get("buyer_username")
+        _label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
+        send_message(ADMIN_CHAT_ID,
+                     "↩️ Order %s (bayar pakai saldo) gagal total, Rp%s otomatis kembali "
+                     "ke saldo pembeli %s." % (order.get("order_id"), rp(amount), _label))
+    return True
+
+
+def _balance_partial_refund(order, mm_data):
+    """Hitung akun gagal dari hasil MM dan refund ke saldo (hanya order
+    bayar-saldo). Akun yang jadi tetap dikirim seperti biasa. Balik
+    jumlah refund (0 kalau tidak ada akun gagal). Gagal = accounts_failed
+    dari MM kalau ada, kalau tidak = jumlah dipesan - akun dibuat
+    (bonus tidak dihitung gagal: akun dibuat >= jumlah dipesan = 0)."""
+    if not order.get("paid_via_balance"):
+        return 0
+    qty = int(order.get("quantity") or 0)
+    created = int(mm_data.get("accounts_created")
+                  or len(mm_data.get("accounts") or []))
+    failed = int(mm_data.get("accounts_failed") or 0)
+    if not failed:
+        failed = max(0, qty - created)
+    if failed <= 0:
+        return 0
+    sell_each = int(order.get("sell_each") or 0)
+    amount = failed * sell_each
+    if amount <= 0:
+        return 0
+    if not _refund_balance_order(order, amount, "%s akun gagal dibuat" % failed):
+        return 0
+    bal = get_user_balance(order["buyer_chat_id"])
+    send_message(order["buyer_chat_id"],
+                 "⚠️ Order %s: %s akun gagal dibuat supplier, Rp%s sudah kembali "
+                 "ke saldo kamu. Saldo sekarang: %s. Akun yang jadi tetap terkirim." % (
+                     order.get("order_id"), failed, rp(amount), rp(bal)))
+    if ADMIN_CHAT_ID:
+        _buyer = order.get("buyer_username")
+        _label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
+        send_message(ADMIN_CHAT_ID,
+                     "↩️ Order %s (bayar pakai saldo): %s akun gagal dibuat supplier, "
+                     "Rp%s otomatis kembali ke saldo pembeli %s." % (
+                         order.get("order_id"), failed, rp(amount), _label))
+    log("refund parsial saldo %s order %s (%s akun gagal)"
+        % (rp(amount), order.get("order_id"), failed))
+    return amount
+
+
+# Ketukan ganda tombol "Bayar pakai Saldo": satu order hanya boleh
+# diproses sekali (pola yang sama dengan _PAY_AUTO_IN_PROGRESS).
+_PAY_BALANCE_IN_PROGRESS = set()
+_PAY_BALANCE_LOCK = threading.Lock()
+
+
+def pay_with_balance(chat_id, order_id):
+    """Bayar order pakai saldo pembeli. Urutan: cek order masih di
+    pilihan bayar -> POTONG SALDO DULU (atomik, idempoten per order)
+    -> tandai order sudah dibayar pakai saldo (awaiting_admin +
+    auto_paid, seperti QRIS yang sudah masuk) -> antre ke fulfill
+    worker (mesin fulfill yang sama: klaim atomik, cek saldo/stok,
+    idempotency, retry). Kalau saldo kurang: tawarkan top up atau
+    QRIS. Alur QRIS per order tidak berubah. Balik True kalau saldo
+    terpotong dan order diantrekan."""
+    with _PAY_BALANCE_LOCK:
+        if order_id in _PAY_BALANCE_IN_PROGRESS:
+            return False
+        _PAY_BALANCE_IN_PROGRESS.add(order_id)
+    try:
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return False
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return False
+        # Tagihan saldo = target bersih (harga jual + 7% modal, promo
+        # sudah termasuk di manual_total). Sama dengan pay_total saat
+        # Karuhun dipakai (tanpa gross-up fee); saldo tidak kena fee
+        # gateway apa pun.
+        charge = int(order.get("manual_total") or order.get("pay_total") or 0)
+        if charge <= 0:
+            send_message(chat_id, "Total pesanan ini tidak bisa dihitung. Coba lagi atau pakai QRIS.")
+            return False
+        if not _debit_balance_for_order(chat_id, order_id, charge):
+            bal = get_user_balance(chat_id)
+            send_message(chat_id,
+                         "Saldo kamu tidak cukup (saldo %s, butuh %s). Top up dulu, "
+                         "atau bayar pakai QRIS seperti biasa." % (rp(bal), rp(charge)),
+                         reply_markup=inline_keyboard([
+                             [("💰 Top Up Saldo", "saldo", "success")],
+                             [("✦ Bayar pakai QRIS Otomatis", "pay:auto:%s" % order_id, "primary")],
+                             [("❌ Batalkan", "batalkan", "danger")],
+                         ]))
+            return False
+        fresh = find_order(load_orders(), order_id)
+        if not fresh or fresh.get("status") != "awaiting_payment_choice":
+            # Order berubah di antara potong dan tandai (jarang sekali):
+            # saldo sudah terpotong tapi order tidak jadi bayar-saldo.
+            # Kembalikan potongan supaya pembeli tidak kehilangan uang
+            # (jejak debit tetap tercatat, jadi pemotongan ulang aman).
+            _credit_balance(chat_id, charge, "batal bayar-saldo %s" % order_id)
+            with DATA_LOCK:
+                _bals = _load_balances()
+                _bals.setdefault("debits", {}).pop(order_id, None)
+                _save_balances(_bals)
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dibayar pakai saldo. Saldo sudah dikembalikan.")
+            return False
+        fresh["paid_via_balance"] = True
+        fresh["payment_method"] = "balance"
+        fresh["balance_paid"] = charge
+        fresh["status"] = "awaiting_admin"
+        fresh["auto_paid"] = True
+        fresh["paid_source"] = "balance"
+        save_one_order(fresh)
+        send_message(chat_id,
+                     "Saldo Rp%s terpotong untuk pesanan %s. Bot sedang buatkan akun "
+                     "ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % (
+                         rp(charge), order_id))
+        _queue_fulfill(order_id, "balance")
+        return True
+    finally:
+        with _PAY_BALANCE_LOCK:
+            _PAY_BALANCE_IN_PROGRESS.discard(order_id)
+
+
+def create_topup(chat_id, username, amount):
+    """Buat top up saldo: satu top up menunggu bayar per pembeli.
+    Nominal harus salah satu TOPUP_AMOUNTS (v1, tanpa custom). QRIS
+    dibuat lewat mesin Karuhun yang sama dengan order (kode unik, TTL
+    15 menit); saldo yang dikredit nanti = nominal ini, BUKAN total
+    bayar. Balik True kalau QRIS terkirim."""
+    try:
+        amount = int(amount)
+    except Exception:
+        return False
+    if amount not in TOPUP_AMOUNTS:
+        send_message(chat_id, "Nominal top up yang tersedia: %s." % (
+            ", ".join(rp(a) for a in TOPUP_AMOUNTS)))
+        return False
+    if not KARUHUN_ENABLED:
+        send_message(chat_id, "Top up sedang tidak bisa dipakai. Coba lagi nanti.")
+        return False
+    topups = load_topups()
+    if find_pending_topup(topups, chat_id):
+        send_message(chat_id,
+                     "Kamu masih punya top up yang belum dibayar. Bayar dulu QRIS-nya, "
+                     "atau tunggu kedaluwarsa (15 menit).")
+        return False
+    topup = {"topup_id": new_topup_id(), "buyer_chat_id": chat_id,
+             "buyer_username": username, "amount": amount,
+             "status": "awaiting_payment_choice",
+             "created_at": int(time.time())}
+    topups.append(topup)
+    save_topups(topups)
+    return show_topup_qris(chat_id, topup)
+
+
+def show_topup_qris(chat_id, topup):
+    """QRIS top up via Karuhun (mesin yang sama dengan order: transaksi
+    Karuhun + gambar QR lokal + nominal Total Bayar + tombol salin +
+    TTL 15 menit). Saldo yang dikredit nanti = topup['amount']
+    (nominal), bukan karuhun_amount (nominal + kode unik). Balik True
+    kalau QR terkirim (status jadi awaiting_karuhun), False kalau gagal.
+    Reuse transaksi live yang sudah dibuat tapi QR-nya gagal terkirim
+    (pola T11 seperti show_karuhun_qris): jangan buat transaksi kedua
+    untuk top up yang sama."""
+    topup_id = topup["topup_id"]
+    amount = int(topup.get("amount") or 0)
+    now = int(time.time())
+    token = qr_str = qr_url = pay_url = pay_amount = None
+    server_exp = None
+    _tok = topup.get("karuhun_token")
+    _created_at = int(topup.get("karuhun_created_at") or 0)
+    if _tok and topup.get("karuhun_qris_string") and _created_at \
+            and now - _created_at < KARUHUN_QRIS_TTL:
+        token = _tok
+        qr_str = topup.get("karuhun_qris_string")
+        qr_url = topup.get("karuhun_qris_url")
+        pay_url = topup.get("karuhun_payment_link")
+        pay_amount = topup.get("karuhun_amount")
+        server_exp = topup.get("karuhun_expires_at_server")
+        log("topup %s: pakai ulang transaksi live %s (QR gagal terkirim sebelumnya)"
+            % (topup_id, token))
+    else:
+        created = karuhun_create_transaction(
+            {"manual_total": amount, "order_id": topup_id})
+        if not created.get("ok"):
+            log("topup %s: karuhun create gagal: %s" % (topup_id, created.get("error")))
+            topup["status"] = "awaiting_payment_choice"
+            topup["karuhun_token"] = None
+            save_one_topup(topup)
+            send_message(chat_id, "⚠️ QRIS top up sedang tidak bisa dibuat. Coba lagi sebentar lagi.")
+            return False
+        data = (created.get("json") or {}).get("data") or {}
+        token = data.get("token") or data.get("id")
+        qr_str = data.get("qris_string")
+        qr_url = data.get("qris_url")
+        pay_url = data.get("payment_link")
+        _amt = data.get("amount")
+        if not isinstance(_amt, (int, float)) or int(_amt) <= 0:
+            log("topup %s: respons Karuhun tidak membawa amount valid (%r)" % (topup_id, _amt))
+            topup["status"] = "awaiting_payment_choice"
+            topup["karuhun_token"] = None
+            save_one_topup(topup)
+            send_message(chat_id, "⚠️ QRIS top up sedang tidak bisa dibuat. Coba lagi sebentar lagi.")
+            return False
+        pay_amount = int(_amt)
+        server_exp = _server_expiry_epoch(data)
+        if not token or not (qr_str or qr_url or pay_url):
+            log("topup %s: respons Karuhun tidak lengkap (token=%s, qr=%s, url=%s, link=%s)"
+                % (topup_id, bool(token), bool(qr_str), bool(qr_url), bool(pay_url)))
+            topup["status"] = "awaiting_payment_choice"
+            topup["karuhun_token"] = None
+            save_one_topup(topup)
+            send_message(chat_id, "⚠️ QRIS top up sedang tidak bisa dibuat. Coba lagi sebentar lagi.")
+            return False
+        topup["karuhun_token"] = token
+        topup["karuhun_amount"] = int(pay_amount)
+        topup["karuhun_qris_string"] = qr_str
+        topup["karuhun_qris_url"] = qr_url
+        topup["karuhun_payment_link"] = pay_url
+        topup["karuhun_created_at"] = now
+        if server_exp:
+            topup["karuhun_expires_at_server"] = server_exp
+        save_one_topup(topup)
+    exp = server_exp or (now + KARUHUN_QRIS_TTL)
+    caption = ("💳 Top Up Saldo\n"
+               "\n"
+               "Top up: %s\n"
+               "Saldo yang masuk: %s\n"
+               "\n"
+               "Scan kode QRIS di bawah ini. QRIS berlaku 15 menit.\n"
+               "Saldo masuk otomatis begitu bayar, tanpa kirim bukti.\n"
+               "Bayar dengan nominal yang TEPAT seperti di bawah (termasuk kode uniknya).\n"
+               "\n"
+               "Ketik /batal untuk membatalkan top up ini." % (
+                   topup_id, rp(amount)))
+    topup["karuhun_caption_base"] = caption
+    topup["karuhun_countdown_min"] = 15
+    caption = caption + "\n\n⏳ Sisa waktu: 15 menit"
+    amount_text = ("💰 Total Bayar (Rp):\n"
+                   "<pre>%s</pre>" % pay_amount)
+    text = caption + "\n\n" + amount_text
+    kb = inline_keyboard([
+        [("❌ Batalkan", "batalkan", "danger")],
+    ])
+    amt_kb = inline_keyboard([
+        [("📋 Salin Nominal", str(pay_amount), "copy")],
+    ])
+    qr_path = karuhun_qr_image_local(qr_str, topup_id)
+    if not qr_path and qr_url:
+        qr_path = ipaymu_download_qr(qr_url, topup_id)
+    sent_qr = False
+    via_photo = False
+    if qr_path:
+        qris_res = send_photo(chat_id, qr_path, caption=caption, parse_mode="HTML")
+        try:
+            os.remove(qr_path)
+        except OSError:
+            pass
+        if qris_res.get("ok"):
+            sent_qr = True
+            via_photo = True
+            amt_res = send_message(chat_id, amount_text, reply_markup=amt_kb,
+                                   parse_mode="HTML")
+            topup["total_message_id"] = ((amt_res.get("result") or {}).get("message_id")
+                                         if amt_res.get("ok") else None)
+    if not sent_qr and pay_url:
+        qris_res = send_message(
+            chat_id, text + "\n\nBuka link bayar: %s" % pay_url,
+            reply_markup=kb, parse_mode="HTML")
+        if qris_res.get("ok"):
+            sent_qr = True
+    if sent_qr:
+        topup["status"] = "awaiting_karuhun"
+        topup["karuhun_token"] = token
+        topup["karuhun_amount"] = int(pay_amount)
+        topup["karuhun_expired_at"] = int(exp)
+        topup["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
+        if via_photo:
+            btn_res = send_message(chat_id, "Tekan Batalkan kalau tidak jadi top up.",
+                                   reply_markup=kb)
+            topup["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+        else:
+            topup["qris_buttons_message_id"] = topup["qris_message_id"]
+        save_one_topup(topup)
+        return True
+    topup["status"] = "awaiting_payment_choice"
+    save_one_topup(topup)
+    log("topup %s: QR tidak bisa dikirim (token %s dipertahankan untuk retry)"
+        % (topup_id, token))
+    send_message(chat_id, "⚠️ QRIS top up dibuat tapi gambarnya tidak bisa dikirim. Coba lagi.")
+    return False
+
+
+def fade_topup_qris(topup):
+    """Pudarkan QRIS top up (kedaluwarsa/dibatalkan): hapus foto QRIS
+    dan pesan nominalnya, supaya tidak bisa di-scan lagi."""
+    if not topup:
+        return
+    topup["qris_faded"] = True
+    try:
+        save_one_topup(topup)
+    except Exception:
+        pass
+    chat_id = topup.get("buyer_chat_id")
+    qris_id = topup.get("qris_message_id")
+    if qris_id:
+        res = delete_message(chat_id, qris_id)
+        if not res.get("ok"):
+            edit_message_caption(
+                chat_id, qris_id,
+                "❌ Top up %s kedaluwarsa.\nQRIS di atas sudah TIDAK BERLAKU, jangan transfer."
+                % topup.get("topup_id"),
+                reply_markup={"inline_keyboard": []})
+    total_id = topup.get("total_message_id")
+    if total_id and total_id != qris_id:
+        delete_message(chat_id, total_id)
+
+
+def _credit_topup(topup, txid):
+    """Kredit saldo dari top up yang terbayar. CUMA SEKALI per
+    transactionId Karuhun (cek daftar credited_txids di balances.json,
+    seperti reconcile): poll + reconcile yang menemukan pembayaran
+    yang sama tidak mengkredit 2x. Saldo yang dikredit = nominal
+    top up (BUKAN total bayar). Balik True kalau dikredit."""
+    _amount = 0
+    _credited = False
+    with DATA_LOCK:
+        topups = load_topups()
+        fresh = find_topup(topups, topup.get("topup_id"))
+        if not fresh or fresh.get("status") == "done":
+            return False
+        bals = _load_balances()
+        credited = set(bals.get("credited_txids") or [])
+        if txid and txid in credited:
+            # Sudah dikredit sebelumnya (misal reconcile duluan):
+            # tandai done saja, jangan kredit lagi.
+            fresh["status"] = "done"
+            fresh["karuhun_transaction_id"] = txid
+            save_one_topup(fresh)
+            return False
+        _amount = int(fresh.get("amount") or 0)
+        if _amount <= 0:
+            return False
+        users = bals.setdefault("users", {})
+        rec = users.get(str(fresh["buyer_chat_id"])) or {"balance": 0}
+        rec["balance"] = int(rec.get("balance") or 0) + _amount
+        rec["updated_at"] = int(time.time())
+        users[str(fresh["buyer_chat_id"])] = rec
+        if txid:
+            credited.add(txid)
+            bals["credited_txids"] = sorted(credited)
+        _save_balances(bals)
+        fresh["status"] = "done"
+        fresh["karuhun_transaction_id"] = txid
+        save_one_topup(fresh)
+        _credited = True
+    if not _credited:
+        return False
+    bal = get_user_balance(fresh["buyer_chat_id"])
+    send_message(fresh["buyer_chat_id"],
+                 "✅ Top up berhasil! Saldo bertambah %s. Saldo kamu sekarang: %s." % (
+                     rp(_amount), rp(bal)))
+    if ADMIN_CHAT_ID:
+        _label = ("@" + fresh.get("buyer_username")) if fresh.get("buyer_username") \
+            else str(fresh.get("buyer_chat_id") or "-")
+        send_message(ADMIN_CHAT_ID,
+                     "💰 Top Up Saldo\nPembeli: %s\nNominal: %s\nSaldo baru: %s" % (
+                         _label, rp(_amount), rp(bal)))
+    log("topup %s dikredit %s ke %s (tx %s)" % (
+        fresh["topup_id"], rp(_amount), fresh["buyer_chat_id"], txid))
+    return True
+
+
+def topup_poll_once():
+    """Satu putaran polling top up awaiting_karuhun (dipanggil dari
+    karuhun_poll_loop tiap 30 detik, bersama karuhun_poll_once):
+    bayar -> kredit saldo, kedaluwarsa -> tandai expired + tawarkan
+    top up lagi. Urutan sama dengan poll order: cek bayar DULU, baru
+    kedaluwarsa; cek yang tidak bisa dibaca (unknown) menunda
+    kedaluwarsa. Countdown diedit tiap menit seperti QRIS order."""
+    if not KARUHUN_ENABLED:
+        return
+    topups = load_topups()
+    now = int(time.time())
+    for t in list(topups):
+        if t.get("status") != "awaiting_karuhun":
+            continue
+        fresh = find_topup(load_topups(), t["topup_id"])
+        if not fresh or fresh.get("status") != "awaiting_karuhun":
+            continue
+        t = fresh
+        exp = int(t.get("karuhun_expired_at")
+                  or (t.get("created_at") or 0) + KARUHUN_QRIS_TTL)
+        state, txid = _karuhun_check_any_paid(t)
+        if state == "paid":
+            _credit_topup(t, txid)
+            continue
+        if state == "unknown":
+            log("topup poll %s: cek bayar tidak bisa dibaca, tunda kedaluwarsa"
+                % t["topup_id"])
+            continue
+        if now >= exp + PAYMENT_GRACE_SECONDS:
+            t["status"] = "expired_karuhun"
+            save_one_topup(t)
+            fade_topup_qris(t)
+            send_message(t["buyer_chat_id"],
+                         "QRIS top up %s sudah kedaluwarsa (15 menit). Saldo tidak "
+                         "bertambah. Silakan top up lagi." % t["topup_id"],
+                         reply_markup=inline_keyboard([
+                             [("💰 Top Up Saldo", "saldo", "success")],
+                         ]))
+            continue
+        if now >= exp:
+            continue
+        if t.get("qris_faded"):
+            continue
+        remain = exp - now
+        mins = max(1, remain // 60)
+        if mins != t.get("karuhun_countdown_min"):
+            t["karuhun_countdown_min"] = mins
+            save_one_topup(t)
+            base = t.get("karuhun_caption_base")
+            qid = t.get("qris_message_id")
+            if base and qid:
+                edit_message_caption(t["buyer_chat_id"], qid,
+                                     base + "\n\n⏳ Sisa waktu: %s menit" % mins,
+                                     parse_mode="HTML")
+
+
+def _topup_recover_from_tx(tx):
+    """Cocokkan satu transaksi Karuhun yatim dengan top up yang
+    menunggu (dipanggil reconcile sebelum meng-alert yatim): nominal
+    + jendela waktu (dibuat .. kedaluwarsa + grace), tepat satu
+    kandidat. Balik True kalau berhasil dikredit/ditautkan."""
+    try:
+        amt = int(tx.get("amount") or 0)
+        tid = tx.get("transactionId") or ""
+        ts = _normalize_epoch_ts(tx.get("timestamp") or 0)
+    except Exception:
+        return False
+    if not amt or not tid:
+        return False
+    cands = []
+    for t in load_topups():
+        if t.get("status") == "done":
+            if t.get("karuhun_transaction_id") == tid:
+                return True  # sudah tertaut
+            continue
+        if t.get("status") != "awaiting_karuhun":
+            continue
+        if int(t.get("karuhun_amount") or 0) != amt:
+            continue
+        _created = int(t.get("created_at") or 0)
+        _exp = int(t.get("karuhun_expired_at") or (_created + KARUHUN_QRIS_TTL))
+        if ts and not (_created - 60 <= ts <= _exp + PAYMENT_GRACE_SECONDS):
+            continue
+        cands.append(t)
+    if len(cands) != 1:
+        return False
+    t = cands[0]
+    if _credit_topup(t, tid):
+        log("karuhun reconcile: pembayaran top up %s Rp%s dipulihkan (tx %s)"
+            % (t["topup_id"], rp(amt), tid))
+        return True
+    return False
 
 
 # ---------------- Sinkronisasi stok + jeda jualan ----------------
@@ -4442,6 +5152,12 @@ def retry_failed_order(order_id, restock=False):
     if not order or order.get("status") != "failed_api":
         return False
     if not _is_retryable_failure(order):
+        # Pengaman refund saldo: order bayar-saldo yang gagal dengan
+        # error permanen tidak boleh nyangkut di failed_api selamanya
+        # tanpa refund (jalur utama refund ada di fulfill; ini jaring
+        # pengaman kalau order sampai ke sini lewat jalur lain).
+        if order.get("paid_via_balance"):
+            _refund_balance_order_terminal(order, order.get("api_error") or "gagal supplier")
         return False
     count = int(order.get("auto_retry_count") or 0)
     if count >= AUTO_RETRY_MAX and not restock:
@@ -4599,6 +5315,10 @@ def retry_failed_order(order_id, restock=False):
         order["status"] = "done"
         order["api_error"] = ""
         save_one_order(order)
+        # REFUND PARSIAL SALDO (seperti di fulfill): akun yang gagal
+        # dibuat dikembalikan ke saldo pembeli; akun yang jadi tetap
+        # dikirim.
+        _balance_partial_refund(order, data)
         created = order.get("accounts_created") or len(order.get("accounts") or [])
         bonus = order.get("bonus_accounts") or 0
         jumlah = "%s dipesan -> %s akun (bonus %s)" % (order["quantity"], created, bonus) if bonus else "%s akun" % created
@@ -4655,6 +5375,13 @@ def retry_failed_order(order_id, restock=False):
     if count >= AUTO_RETRY_MAX and not order.get("retry_exhausted_notified"):
         order["retry_exhausted_notified"] = True
         save_one_order(order)
+        # REFUND SALDO: retry sudah habis (termasuk percobaan restock)
+        # dan order tetap gagal -> refund penuh ke saldo pembeli,
+        # bukan minta refund manual seperti order QRIS.
+        if order.get("paid_via_balance"):
+            _refund_balance_order_terminal(
+                order, "retry %sx gagal: %s" % (count, order["api_error"][:80]))
+            return False
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
@@ -4804,7 +5531,8 @@ def paid_waiting_retry_once():
                     o["status"] = "awaiting_admin"
                     o["auto_paid"] = True
                     if not o.get("paid_source"):
-                        o["paid_source"] = "karuhun" if o.get("karuhun_amount") else "admin"
+                        o["paid_source"] = ("balance" if o.get("paid_via_balance")
+                                            else ("karuhun" if o.get("karuhun_amount") else "admin"))
                     save_one_order(o)
                     _queue_fulfill(o["order_id"], o.get("paid_source") or "karuhun")
 
@@ -5125,7 +5853,7 @@ def bot_stats():
     dan total Hotmail terjual. Pesanan batal/ditolak/gagal tidak dihitung."""
     orders = load_orders()
     valid = [o for o in orders if o.get("status") not in (
-        "cancelled", "rejected", "failed_stock", "failed_api")]
+        "cancelled", "rejected", "failed_stock", "failed_api", "refunded")]
     users = len({o.get("buyer_chat_id") for o in valid})
     created = sum(o.get("accounts_created") or 0 for o in valid)
     hotmail_sold = sum(o.get("accounts_created") or o.get("quantity") or 0
@@ -5156,6 +5884,7 @@ def welcome_text(chat_id, username, products):
              "◈ Username: %s" % (("@" + username) if username else "-"),
              "◈ ID: <a href=\"tg://user?id=%s\">%s</a>" % (chat_id, chat_id),
              "◈ Total Transaksi: <b>%s</b>" % rp(total),
+             "◈ Saldo Saya: <b>%s</b>" % rp(get_user_balance(chat_id)),
              "◈ Tier: Bronze",
              "",
              "<blockquote>✦ Stok ❞</blockquote>"]
@@ -5242,18 +5971,28 @@ def show_menu(chat_id, username, message=None, force=False):
 
 
 def show_saldo(chat_id, message=None):
-    edit_nav(chat_id, message,
-             "✦ Saldo: Rp0\n"
-                 "\n"
-                 "Bot ini tidak pakai saldo internal. Pembayaran langsung\n"
-                 "per order lewat QRIS, tidak perlu top-up.\n"
-                 "\n"
-                 "Pilih paket di Beli Gsuite, transfer sesuai total bayar,\n"
-                 "kirim bukti bayar, admin konfirmasi, akun langsung dikirim.",
-                 reply_markup=inline_keyboard([
-                     [("◈ Order", "order", "success")],
-                     [("« Kembali", "menu", "primary")],
-                 ]))
+    """Layar Saldo Saya (fitur deposit, Sendy 2 Des 2026): saldo
+    pembeli + tombol top up. Saldo dipakai untuk bayar order (tombol
+    "Bayar pakai Saldo" di layar pilih bayar) dan menerima refund
+    otomatis kalau order yang dibayar pakai saldo gagal. Top up lewat
+    QRIS Otomatis Karuhun, saldo yang masuk = nominal yang dipilih
+    (kode unik 1-99 rupiah masuk ShopeePay, bukan bagian saldo)."""
+    bal = get_user_balance(chat_id)
+    text = ("💰 Saldo Saya\n"
+            "\n"
+            "Saldo kamu: %s\n"
+            "\n"
+            "Saldo dipakai untuk bayar order (pilih \"Bayar pakai Saldo\"\n"
+            "di layar pilih bayar) dan menerima refund otomatis kalau\n"
+            "order yang dibayar pakai saldo gagal di supplier.\n"
+            "\n"
+            "Pilih nominal top up di bawah, scan QRIS-nya, saldo masuk\n"
+            "otomatis begitu bayar." % rp(bal))
+    rows = [[("➕ Top Up %s" % rp(a), "topup:%s" % a, "success")]
+            for a in TOPUP_AMOUNTS]
+    rows.append([("◈ Order", "order", "primary")])
+    rows.append([("« Kembali", "menu", "primary")])
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
 # S&K carousel 5 pages, in the supplier order, with the supplier texts.
@@ -5362,12 +6101,13 @@ def show_profil(chat_id, username, message=None):
             "┌ ID: %s\n"
             "├ Username: %s\n"
             "├ Total Transaksi: %s\n"
+            "├ Saldo: %s\n"
             "└ Tier: Bronze\n"
             "\n"
             "🛒 Akun dibeli: %s\n"
             "📅 %s" % (
                 chat_id, ("@" + username) if username else "-",
-                rp(total), akun,
+                rp(total), rp(get_user_balance(chat_id)), akun,
                 wib_str("%d %b %Y, %H:%M")))
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
         [("« Kembali", "info", "primary")],
@@ -5391,6 +6131,7 @@ STATUS_LABEL = {
     "failed_stock": "❌ GAGAL (STOK HABIS)",
     "failed_api": "❌ GAGAL",
     "failed_balance": "⏳ MENUNGGU SALDO",
+    "refunded": "↩️ REFUND KE SALDO",
     "delivery_failed": "⚠️ GAGAL KIRIM AKUN",
 }
 
@@ -5412,6 +6153,7 @@ HISTORY_STATUS = {
     "failed_stock": "✕ Gagal (stok habis)",
     "failed_api": "✕ Gagal",
     "failed_balance": "⏳ Menunggu saldo",
+    "refunded": "↩️ Refund ke saldo",
     "delivery_failed": "⚠️ Gagal kirim akun",
 }
 
@@ -6053,15 +6795,32 @@ def show_payment_choice(chat_id, order, orders):
         auto_block = ("✦ QRIS Otomatis — %s (dijeda)\n"
                       "Saat ini dijeda, belum bisa dipakai." % rp(pay_total))
         auto_row = [("✦ QRIS Otomatis — %s (dijeda)" % rp(pay_total), "pay:auto_paused:%s" % order_id, "primary")]
+    # Bayar pakai saldo (fitur deposit, Sendy 2 Des 2026): saldo
+    # dipotong dulu, baru order ke supplier. Tagihan saldo = target
+    # bersih (manual_total: harga jual + 7% modal, promo termasuk),
+    # sama dengan pay_total saat Karuhun dipakai. Tampil hanya kalau
+    # saldo cukup; kalau kurang, pembeli tetap bisa top up dulu dari
+    # layar Saldo Saya, atau bayar QRIS seperti biasa.
+    _bal = get_user_balance(chat_id)
+    _charge = order.get("manual_total") or pay_total
+    balance_block = ""
+    balance_row = None
+    if _bal > 0:
+        balance_block = ("\n\n💰 Saldo kamu: %s" % rp(_bal))
+    if _bal >= _charge and _charge > 0:
+        balance_block += ("\n💰 Bayar pakai Saldo — %s (langsung diproses, tanpa QRIS)" % rp(_charge))
+        balance_row = [("💰 Bayar pakai Saldo — %s" % rp(_charge), "pay:balance:%s" % order_id, "success")]
     text = ("✦ Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
             "Produk: %s - %s akun\n"
             "\n"
-            "%s%s%s" % (
+            "%s%s%s%s" % (
                 order_id, order.get("product_name"), order.get("quantity"),
-                auto_block, manual_block, crypto_line))
+                auto_block, manual_block, crypto_line, balance_block))
     rows = [auto_row]
+    if balance_row:
+        rows.append(balance_row)
     if MANUAL_QRIS_ENABLED and not is_manual_qris_paused():
         rows.append([("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")])
     if PAY2328_ENABLED:
@@ -7523,7 +8282,7 @@ def _fulfill_paid_order_inner(order_id, source):
             else:
                 _via = "Karuhun"
         else:
-            _via = {"ipaymu": "iPaymu",
+            _via = {"ipaymu": "iPaymu", "balance": "Saldo Pembeli",
                     "admin": "Manual (konfirmasi admin)", "2328": "Crypto 2328"}.get(source, source)
         send_message(ADMIN_CHAT_ID, "📥 ORDER BARU DITERIMA\n\n"
                      "🔔Nomor order : #%s\n"
@@ -7544,8 +8303,8 @@ def _fulfill_paid_order_inner(order_id, source):
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
         need = order.get("modal_total") or 0
         if balance < need:
-            if source in ("ipaymu", "karuhun"):
-                # Uang sudah masuk via QRIS: jangan biarkan poller mengulang
+            if source in ("ipaymu", "karuhun", "balance"):
+                # Uang sudah masuk (QRIS / saldo): jangan biarkan poller mengulang
                 # tiap 30 detik. Pindah ke awaiting_admin supaya bisa
                 # dipenuhi otomatis begitu saldo cukup (paid_waiting_retry,
                 # tiap 60 detik, Sendy 1 Des 2026). Tandai auto_paid supaya
@@ -7560,9 +8319,11 @@ def _fulfill_paid_order_inner(order_id, source):
                 order["paid_source"] = source
                 save_one_order(order)
                 if not already_waiting:
-                    send_message(ADMIN_CHAT_ID, "⛔ Order %s SUDAH DIBAYAR via QRIS tapi saldo reseller kurang: %s, butuh %s.\n"
+                    _via_txt = ("pakai Saldo" if source == "balance"
+                                else "via QRIS")
+                    send_message(ADMIN_CHAT_ID, "⛔ Order %s SUDAH DIBAYAR %s tapi saldo reseller kurang: %s, butuh %s.\n"
                                  "Topup dulu di portal, bot akan proses otomatis begitu saldo cukup. Jangan refund dulu." % (
-                                     order_id, rp(balance), rp(need)))
+                                     order_id, _via_txt, rp(balance), rp(need)))
                     send_message(order["buyer_chat_id"], "Pembayaran %s sudah masuk, tapi saldo supplier sedang kurang. Admin akan topup dulu, akun dibuat setelah itu." % order_id)
                 return
             else:
@@ -7630,6 +8391,8 @@ def _fulfill_paid_order_inner(order_id, source):
     save_one_order(order)
     if source in ("ipaymu", "karuhun"):
         send_message(order["buyer_chat_id"], "Pembayaran QRIS %s terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
+    elif source == "balance":
+        send_message(order["buyer_chat_id"], "Pesanan %s dibayar pakai saldo. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
     else:
         send_message(order["buyer_chat_id"], "Pembayaran %s dikonfirmasi admin. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
     # QRIS sekali pakai: begitu pembayaran diterima, hapus/pudarkan foto
@@ -7680,6 +8443,16 @@ def _fulfill_paid_order_inner(order_id, source):
         order["status"] = "failed_api"
         order["api_error"] = "%s %s" % (code, msg)
         save_one_order(order)
+        # REFUND SALDO (fitur deposit, Sendy 2 Des 2026): order yang
+        # dibayar pakai saldo dan ditolak supplier dengan error yang
+        # TIDAK di-retry lagi langsung refund penuh ke saldo pembeli.
+        # Error sementara (5xx, timeout, dsb) tetap masuk retry
+        # otomatis seperti order QRIS — refund hanya kalau retry
+        # sudah habis (lihat retry_failed_order) atau errornya permanen.
+        if order.get("paid_via_balance") and not _is_retryable_failure(order):
+            _refund_balance_order_terminal(order, "%s %s" % (code, msg))
+            fade_order_admin_msgs(order)
+            return
         if code == "invalid_api_key":
             admin_note = "API key salah / sudah diganti (401). Ganti key di portal, salin key LENGKAP yang tampil sekali (bukan yang tersensor di Profil), isi .env, restart bot."
             buyer_note = "Pesanan %s gagal karena kunci supplier bermasalah. Admin sedang perbaiki." % order_id
@@ -7757,6 +8530,10 @@ def _fulfill_paid_order_inner(order_id, source):
         order["refunded"] = data.get("refunded")
         order["status"] = "done"
         save_one_order(order)
+        # REFUND PARSIAL SALDO: akun yang gagal dibuat supplier
+        # dikembalikan ke saldo pembeli (harga jual per akun); akun
+        # yang jadi tetap dikirim seperti biasa.
+        _balance_partial_refund(order, data)
     else:
         # MM bilang gagal (atau status tidak dikenal): JANGAN kirim
         # "PESANAN API BERHASIL" (audit 2 Des 2026, K2). Masuk
@@ -7767,6 +8544,12 @@ def _fulfill_paid_order_inner(order_id, source):
         order["api_error"] = "%s %s" % (_merr.get("code", status or "failed"),
                                         _merr.get("message", ""))
         save_one_order(order)
+        # REFUND SALDO: supplier bilang gagal dan errornya tidak
+        # di-retry lagi -> refund penuh ke saldo pembeli.
+        if order.get("paid_via_balance") and not _is_retryable_failure(order):
+            _refund_balance_order_terminal(order, order["api_error"])
+            fade_order_admin_msgs(order)
+            return
         log("fulfill %s: MM status %s, masuk failed_api (%s)" % (
             order_id, status, order["api_error"][:80]))
         send_message(ADMIN_CHAT_ID,
@@ -8440,6 +9223,17 @@ def handle_callback(query):
         set_state(chat_id, input_state="qty_hotmail")
         send_message(chat_id, "✏️ Jumlah Manual (Hotmail)\n\nKetik jumlah akun yang mau dibeli (angka saja).\nMinimal 200 akun, contoh: 250")
         return
+    if data.startswith("topup:"):
+        try:
+            _amt = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        create_topup(chat_id, username, _amt)
+        return
+    if data.startswith("pay:balance:"):
+        order_id = data.split(":", 2)[2]
+        pay_with_balance(chat_id, order_id)
+        return
     if data == "bayar":
         create_order_and_show_qris(chat_id, username)
         return
@@ -8964,6 +9758,7 @@ def main():
         log("karuhun poll jalan tiap 30 detik (provider %s)" % get_karuhun_provider())
         threading.Thread(target=karuhun_reconcile_loop, daemon=True).start()
         log("karuhun reconcile jalan tiap %s detik" % KARUHUN_RECONCILE_INTERVAL)
+    log("saldo pembeli aktif: top up QRIS + bayar pakai saldo + refund otomatis ke saldo")
     if is_dynamic_enabled():
         threading.Thread(target=paid_waiting_retry_loop, daemon=True).start()
         log("paid waiting retry jalan tiap %s detik" % PAID_WAITING_RETRY_INTERVAL)
