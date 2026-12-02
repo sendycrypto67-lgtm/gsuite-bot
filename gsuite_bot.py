@@ -1271,12 +1271,15 @@ def cancel_pending_order(chat_id, button_message_id=None):
                              "Cancel ditolak; order tetap menunggu konfirmasi." % order["order_id"])
             return fresh
         if fst == "failed_api":
+            # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — order
+            # gagal langsung dikredit ke dompet; batal tidak perlu
+            # menunggu retry.
             send_message(chat_id,
-                         "Pesanan %s sedang dicoba lagi otomatis oleh bot. "
-                         "Permintaan batal kamu sudah diteruskan ke admin." % order["order_id"])
+                         "Pesanan %s gagal diproses supplier. Uangnya akan masuk ke dompet kamu, "
+                         "bisa dipakai order lagi. Permintaan batal kamu sudah diteruskan ke admin." % order["order_id"])
             if ADMIN_CHAT_ID:
                 send_message(ADMIN_CHAT_ID,
-                             "⚠️ Pembeli meminta batal order %s (status failed_api, sedang auto-retry). "
+                             "⚠️ Pembeli meminta batal order %s (status failed_api, uang dikredit ke dompet, tidak ada retry). "
                              "Kalau mau batalkan, pakai /resetorder %s." % (order["order_id"], order["order_id"]))
             return fresh
         if fst not in ("awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun",
@@ -1526,8 +1529,8 @@ def mm_create_order(product, quantity, idempotency_key,
                     domain=None, password=None, email_style="berurut"):
     """POST /orders, sinkron, timeout 310 detik per percobaan. Total
     waktu dibatasi ~600 detik supaya satu order yang MM-nya lambat
-    tidak menahan antrean retry sampai 33 menit (audit 1 Des 2026,
-    temuan S7); siklus retry berikutnya yang melanjutkan. Kuncinya sama
+    tidak menahan antrean sampai 33 menit (audit 1 Des 2026,
+    temuan S7); sapuan berikut yang melanjutkan kalau perlu. Kuncinya sama
     (order_id) sehingga aman diulang.
     HTTP 202 (audit 2 Des 2026, K9): JANGAN re-POST buta. Kalau respons
     202 membawa trx_id, poll GET /orders/{trx_id} sampai selesai
@@ -3683,24 +3686,43 @@ def find_pending_topup(topups, chat_id):
     return None
 
 
+def _is_wallet_paid_order(order):
+    """True kalau order ini sudah dibayar pembeli dengan uang yang bisa
+    dikredit ke dompet: pakai saldo (paid_via_balance), QRIS Karuhun
+    (karuhun_amount), atau manual (manual_total). Dipakai gerbang
+    kredit dompet — order belum bayar tidak pernah dikredit."""
+    if not order:
+        return False
+    if order.get("paid_via_balance"):
+        return True
+    if int(order.get("karuhun_amount") or 0) > 0:
+        return True
+    if int(order.get("manual_total") or 0) > 0:
+        return True
+    return False
+
+
 def _refund_balance_order(order, amount, reason):
-    """Refund ke saldo pembeli, CUMA SEKALI per order (flag
-    balance_refunded, seperti contoh Shorca). Balik True kalau refund
-    dilakukan. Hanya untuk order yang dibayar pakai saldo
-    (paid_via_balance); order QRIS tidak pernah masuk sini. Flag
-    ditandai DULU baru kredit, supaya panggilan ganda (poll + retry +
+    """Kredit ke dompet/saldo pembeli, CUMA SEKALI per order (flag
+    balance_refunded / wallet_credited, seperti contoh Shorca).
+    Balik True kalau kredit dilakukan. Berlaku untuk SEMUA order
+    berbayar, saldo maupun QRIS (Sendy 2 Des 2026 23:09: tidak ada
+    retry lagi, order gagal langsung dikredit ke dompet; untuk QRIS
+    ini kredit toko, BUKAN refund tunai ShopeePay). Flag ditandai
+    DULU baru kredit, supaya panggilan ganda (poll + sapuan +
     restock) tidak mengkredit 2x. Kalau kredit gagal setelah flag
     ditandai, log keras + kabari admin supaya dikoreksi manual."""
-    if not order or not order.get("paid_via_balance"):
+    if not order or not _is_wallet_paid_order(order):
         return False
     amount = int(amount or 0)
     if amount <= 0:
         return False
     with DATA_LOCK:
         fresh = find_order(load_orders(), order.get("order_id"))
-        if not fresh or fresh.get("balance_refunded"):
+        if not fresh or fresh.get("balance_refunded") or fresh.get("wallet_credited"):
             return False
         fresh["balance_refunded"] = amount
+        fresh["wallet_credited"] = amount
         fresh["balance_refund_reason"] = reason
         save_one_order(fresh)
     try:
@@ -3720,11 +3742,18 @@ def _refund_balance_order(order, amount, reason):
 
 
 def _refund_balance_order_terminal(order, reason):
-    """Refund PENUH order bayar-saldo yang gagal total dan tidak akan
-    di-retry lagi. Set status 'refunded', kabari pembeli + admin.
-    Balik True kalau refund dilakukan."""
-    amount = int(order.get("balance_paid")
-                 or order.get("manual_total") or 0)
+    """Kredit PENUH order berbayar yang gagal total ke dompet pembeli
+    (Sendy 2 Des 2026 23:09: tidak ada retry lagi — begitu gagal
+    terminal, uang langsung masuk dompet). Set status 'refunded',
+    kabari pembeli + admin. Balik True kalau kredit dilakukan.
+    Jumlah: yang dipotong saldo (balance_paid) kalau bayar pakai
+    saldo, kalau tidak yang dibayar QRIS (karuhun_amount) atau
+    manual_total. Untuk QRIS ini kredit toko, BUKAN refund tunai
+    ShopeePay."""
+    if order.get("paid_via_balance"):
+        amount = int(order.get("balance_paid") or order.get("manual_total") or 0)
+    else:
+        amount = int(order.get("karuhun_amount") or order.get("manual_total") or 0)
     if not _refund_balance_order(order, amount, reason):
         return False
     fresh = find_order(load_orders(), order.get("order_id"))
@@ -3733,27 +3762,43 @@ def _refund_balance_order_terminal(order, reason):
         fresh["api_error"] = str(reason)[:200]
         save_one_order(fresh)
     bal = get_user_balance(order["buyer_chat_id"])
-    send_message(order["buyer_chat_id"],
-                 "↩️ Order %s gagal (%s). Rp%s sudah kembali ke saldo kamu. "
-                 "Saldo sekarang: %s. Bisa dipakai order lagi." % (
-                     order.get("order_id"), str(reason)[:80],
-                     rp(amount), rp(bal)))
+    _buyer = order.get("buyer_username")
+    _hello = ("@" + _buyer) if _buyer else "kamu"
+    # Pesan pembeli memakai teks permohonan maaf pertama yang sudah
+    # disetujui (pembuka + penutup sama); kalimat tengahnya diganti:
+    # uang sudah masuk dompet (bukan "akan dikirim begitu stok kembali").
+    if order.get("paid_via_balance"):
+        _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
+                       "supplier lagi habis. Rp%s sudah kembali ke saldo kamu. "
+                       "Saldo sekarang: %s. Bisa dipakai order lagi. "
+                       "Terima kasih sudah sabar menunggu 🙏" % (
+                           _hello, rp(amount), rp(bal)))
+        _via = "bayar pakai saldo"
+    else:
+        _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
+                       "supplier lagi habis. Rp%s sudah masuk ke dompet kamu sebagai "
+                       "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi. "
+                       "Terima kasih sudah sabar menunggu 🙏" % (
+                           _hello, rp(amount), rp(bal)))
+        _via = "bayar QRIS"
+    send_message(order["buyer_chat_id"], _buyer_text)
     if ADMIN_CHAT_ID:
-        _buyer = order.get("buyer_username")
         _label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         send_message(ADMIN_CHAT_ID,
-                     "↩️ Order %s (bayar pakai saldo) gagal total, Rp%s otomatis kembali "
-                     "ke saldo pembeli %s." % (order.get("order_id"), rp(amount), _label))
+                     "↩️ Order %s (%s) gagal total, Rp%s otomatis masuk ke dompet "
+                     "pembeli %s sebagai kredit toko (bukan refund ShopeePay)." % (
+                         order.get("order_id"), _via, rp(amount), _label))
     return True
 
 
 def _balance_partial_refund(order, mm_data):
-    """Hitung akun gagal dari hasil MM dan refund ke saldo (hanya order
-    bayar-saldo). Akun yang jadi tetap dikirim seperti biasa. Balik
-    jumlah refund (0 kalau tidak ada akun gagal). Gagal = accounts_failed
-    dari MM kalau ada, kalau tidak = jumlah dipesan - akun dibuat
-    (bonus tidak dihitung gagal: akun dibuat >= jumlah dipesan = 0)."""
-    if not order.get("paid_via_balance"):
+    """Hitung akun gagal dari hasil MM dan kredit ke dompet (SEMUA order
+    berbayar, saldo maupun QRIS — Sendy 2 Des 2026 23:09). Akun yang
+    jadi tetap dikirim seperti biasa. Balik jumlah kredit (0 kalau
+    tidak ada akun gagal). Gagal = accounts_failed dari MM kalau ada,
+    kalau tidak = jumlah dipesan - akun dibuat (bonus tidak dihitung
+    gagal: akun dibuat >= jumlah dipesan = 0)."""
+    if not _is_wallet_paid_order(order):
         return 0
     qty = int(order.get("quantity") or 0)
     created = int(mm_data.get("accounts_created")
@@ -3770,20 +3815,135 @@ def _balance_partial_refund(order, mm_data):
     if not _refund_balance_order(order, amount, "%s akun gagal dibuat" % failed):
         return 0
     bal = get_user_balance(order["buyer_chat_id"])
-    send_message(order["buyer_chat_id"],
-                 "⚠️ Order %s: %s akun gagal dibuat supplier, Rp%s sudah kembali "
-                 "ke saldo kamu. Saldo sekarang: %s. Akun yang jadi tetap terkirim." % (
-                     order.get("order_id"), failed, rp(amount), rp(bal)))
+    if order.get("paid_via_balance"):
+        send_message(order["buyer_chat_id"],
+                     "⚠️ Order %s: %s akun gagal dibuat supplier, Rp%s sudah kembali "
+                     "ke saldo kamu. Saldo sekarang: %s. Akun yang jadi tetap terkirim." % (
+                         order.get("order_id"), failed, rp(amount), rp(bal)))
+    else:
+        send_message(order["buyer_chat_id"],
+                     "⚠️ Order %s: %s akun gagal dibuat supplier, Rp%s sudah masuk "
+                     "ke dompet kamu sebagai kredit toko. Saldo dompet sekarang: %s. "
+                     "Akun yang jadi tetap terkirim." % (
+                         order.get("order_id"), failed, rp(amount), rp(bal)))
     if ADMIN_CHAT_ID:
         _buyer = order.get("buyer_username")
         _label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         send_message(ADMIN_CHAT_ID,
-                     "↩️ Order %s (bayar pakai saldo): %s akun gagal dibuat supplier, "
-                     "Rp%s otomatis kembali ke saldo pembeli %s." % (
+                     "↩️ Order %s: %s akun gagal dibuat supplier, "
+                     "Rp%s otomatis masuk ke dompet pembeli %s sebagai kredit toko." % (
                          order.get("order_id"), failed, rp(amount), _label))
     log("refund parsial saldo %s order %s (%s akun gagal)"
         % (rp(amount), order.get("order_id"), failed))
     return amount
+
+
+def _settle_mm_success(order, data):
+    """Kirim akun dari hasil MM yang sudah sukses (dipakai sapuan order
+    gagal: trx yang tadinya masih processing ternyata jadi). Set field
+    order, status done, kredit parsial kalau ada akun gagal, kabari
+    admin, kirim akun. Balik True kalau selesai ditangani (termasuk
+    delivery_failed — akun sudah ada di supplier, admin kirim manual,
+    jangan dikredit)."""
+    order["trx_id"] = data.get("trx_id") or order.get("trx_id")
+    order["accounts"] = data.get("accounts") or []
+    order["accounts_created"] = data.get("accounts_created")
+    order["bonus_accounts"] = data.get("bonus_accounts")
+    order["password"] = data.get("password")
+    order["domain_final"] = data.get("domain")
+    order["expires_at"] = data.get("expires_at")
+    order["charged"] = data.get("charged")
+    order["refunded"] = data.get("refunded")
+    order["status"] = "done"
+    order["api_error"] = ""
+    save_one_order(order)
+    _balance_partial_refund(order, data)
+    created = order.get("accounts_created") or len(order.get("accounts") or [])
+    bonus = order.get("bonus_accounts") or 0
+    jumlah = "%s dipesan -> %s akun (bonus %s)" % (order["quantity"], created, bonus) if bonus else "%s akun" % created
+    _ok = send_message(ADMIN_CHAT_ID,
+                       "✅ PESANAN API BERHASIL\n"
+                       "─────────────────\n"
+                       "ID Transaksi\n%s\n\nProduk\n%s\n\nJumlah\n%s\n\nAkun dibuat\n%s berhasil\n\nDomain\n%s\n\nPassword\n%s\n\nGaya email\n%s\n─────────────────\nDibayar %s" % (
+                           order["trx_id"], order.get("product_name"), jumlah, created,
+                           order.get("domain_final") or "-",
+                           order.get("password") or "-",
+                           "Berurut" if order.get("tipe") == "urut" else "Acak",
+                           rp(order.get("charged") or 0)))
+    order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
+                                   if _ok.get("ok") else None)
+    save_one_order(order)
+    if not deliver_accounts(order):
+        order["status"] = "delivery_failed"
+        save_one_order(order)
+        log("sapuan %s: akun MM jadi tapi gagal terkirim, delivery_failed" % order["order_id"])
+        return True
+    fade_order_admin_msgs(order)
+    save_one_order(order)
+    log("sapuan %s: BERHASIL, %s akun terkirim" % (order["order_id"], created))
+    return True
+
+
+def _resolve_failed_paid_order(order):
+    """Selesaikan order berbayar yang gagal TANPA membuat order MM baru
+    (Sendy 2 Des 2026 23:09: tidak ada retry lagi — kalau order gagal,
+    uangnya langsung masuk dompet pembeli). Balik True kalau order
+    ditutup (dikredit ke dompet, atau akun MM-nya ternyata jadi dan
+    terkirim), False kalau status belum jelas dan harus ditunggu
+    sapuan berikut (trx masih processing / tidak bisa dibaca).
+    - Ada trx_id: poll sampai terminal. Sukses -> kirim akun.
+      Gagal -> kredit dompet + tutup. Masih processing -> False.
+    - Tidak ada trx: cari order MM yang belum diklaim (kasus 502 di
+      create); kalau ada, adopsi lalu poll seperti di atas; kalau
+      tidak ada, order MM memang tidak pernah terbuat -> kredit
+      dompet langsung + tutup.
+    - Kredit tepat sekali (flag balance_refunded / wallet_credited)."""
+    if not order or not _is_wallet_paid_order(order):
+        return False
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh:
+        return False
+    if fresh.get("status") not in ("failed_api", "failed_stock", "failed_balance"):
+        return False
+    if fresh.get("balance_refunded") or fresh.get("wallet_credited"):
+        if fresh.get("status") != "refunded":
+            fresh["status"] = "refunded"
+            save_one_order(fresh)
+        return True
+    trx = fresh.get("trx_id")
+    if not trx:
+        try:
+            existing = _find_unclaimed_mm_order(fresh, load_orders())
+        except Exception as e:
+            log("sapuan %s: cari order MM gagal (%s), tunggu berikut" % (fresh["order_id"], e))
+            return False
+        if existing:
+            trx = existing.get("trx_id")
+            fresh["trx_id"] = trx
+            save_one_order(fresh)
+            log("sapuan %s: adopsi order MM %s" % (fresh["order_id"], trx))
+    if trx:
+        for _ in range(15):
+            st, d = _poll_mm_order_once(trx)
+            if st == "done":
+                return _settle_mm_success(fresh, d)
+            if st == "failed":
+                if (d.get("accounts") or []):
+                    return _settle_mm_success(fresh, d)
+                return bool(_refund_balance_order_terminal(
+                    fresh, fresh.get("api_error") or "gagal supplier"))
+            time.sleep(20)
+        log("sapuan %s: MM %s masih processing, tunggu berikut" % (fresh["order_id"], trx))
+        return False
+    if _refund_balance_order_terminal(
+            fresh, fresh.get("api_error") or "gagal supplier"):
+        return True
+    log("sapuan %s: kredit dompet gagal (nominal tidak ketemu), cek manual" % fresh["order_id"])
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "⚠️ Order %s gagal tapi tidak bisa dikredit ke dompet pembeli "
+                     "(nominal tidak ketemu). Cek manual." % fresh["order_id"])
+    return False
 
 
 # Ketukan ganda tombol "Bayar pakai Saldo": satu order hanya boleh
@@ -3798,7 +3958,7 @@ def pay_with_balance(chat_id, order_id):
     -> tandai order sudah dibayar pakai saldo (awaiting_admin +
     auto_paid, seperti QRIS yang sudah masuk) -> antre ke fulfill
     worker (mesin fulfill yang sama: klaim atomik, cek saldo/stok,
-    idempotency, retry). Kalau saldo kurang: tawarkan top up atau
+    idempotency; kalau gagal, uang dikredit ke dompet, tanpa retry). Kalau saldo kurang: tawarkan top up atau
     QRIS. Alur QRIS per order tidak berubah. Balik True kalau saldo
     terpotong dan order diantrekan."""
     with _PAY_BALANCE_LOCK:
@@ -4473,25 +4633,26 @@ def sync_stock_once():
             log("stock empty broadcast di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_STOCK_EMPTY_BROADCAST_AT[0]))
     if restocked_pids:
-        # Retry saat restock (Sendy 2 Des 2026): order gagal berbayar
-        # langsung dicoba lagi begitu stok kembali, tanpa menunggu
-        # giliran timer retry 15 menit. Sekali per episode restock
-        # (transisi 0 -> >0 ini saja); putaran sync berikut tidak
-        # memicu lagi karena snapshot sudah menyimpan stok baru.
+        # Sapuan order gagal saat restock (Sendy 2 Des 2026 23:09:
+        # tidak ada retry lagi): order gagal berbayar langsung
+        # dikredit ke dompet begitu terdeteksi. Sekali per episode
+        # restock (transisi 0 -> >0 ini saja); putaran sync berikut
+        # tidak memicu lagi karena snapshot sudah menyimpan stok baru.
         # Dijalankan di thread sendiri supaya sync stok tidak tertahan
-        # panggilan MM (satu retry bisa polling sampai ~5 menit).
-        # Sengaja TIDAK dicek _FIRST_SYNC: retry adalah pemenuhan
+        # panggilan MM (satu sapuan bisa polling sampai ~5 menit).
+        # Sengaja TIDAK dicek _FIRST_SYNC: sapuan adalah penyelesaian
         # order berbayar, bukan broadcast — kalau bot restart tepat
-        # saat stok balik, order yang menunggu tetap harus dicoba.
+        # saat stok balik, order yang menunggu tetap harus diselesaikan.
         _dispatch_restock_retry(restocked_pids)
     _FIRST_SYNC = False
 
 
 def _dispatch_restock_retry(restocked_pids):
-    """Antrekan retry saat restock ke thread sendiri (daemon).
-    Hanya jalan kalau bot benar-benar jalan (_RESTOCK_RETRY_ENABLED
-    dinyalakan main()); tes unit yang tidak menyalakannya tidak akan
-    memicu retry sungguhan ke supplier."""
+    """Antrekan sapuan order gagal saat restock ke thread sendiri
+    (daemon). Dulu retry; kini sapuan kredit (Sendy 2 Des 2026 23:09:
+    tidak ada retry lagi). Hanya jalan kalau bot benar-benar jalan
+    (_RESTOCK_RETRY_ENABLED dinyalakan main()); tes unit yang tidak
+    menyalakannya tidak akan memicu sapuan sungguhan ke supplier."""
     if not _RESTOCK_RETRY_ENABLED[0]:
         return
     try:
@@ -4983,7 +5144,7 @@ def periodic_report_loop():
 # (server 5xx / provisioning gagal). Error permanen (stok habis, saldo
 # kurang, API key salah) TIDAK di-retry, admin yang urus.
 AUTO_RETRY_INTERVAL = 900
-AUTO_RETRY_MAX = 5  # Sendy 2 Des 2026: retry maks 5x saja, kalau masih gagal kabari admin untuk refund manual.
+AUTO_RETRY_MAX = 5  # DULU batas retry (Sendy 2 Des 2026); sejak 23:09 WIB 2 Des 2026 TIDAK ADA retry lagi — order gagal langsung dikredit ke dompet. Konstanta dipertahankan supaya kode/test lama tidak rusak.
 AUTO_RETRYABLE_MARKERS = ("http_5", "http_429", "provision_incomplete",
                           "still_processing", "validation_error",
                           "domain tidak tersedia", "network", "timeout",
@@ -5139,296 +5300,44 @@ def _record_mm_create(order, key, when_epoch=None):
 
 
 def retry_failed_order(order_id, restock=False):
-    """Coba lagi order failed_api (key baru, domain otomatis). Balik True kalau akun terkirim.
-    restock=True: percobaan yang dipicu restock (stok baru kembali) —
-    tetap jalan walau hitungan normal sudah mencapai AUTO_RETRY_MAX,
-    karena 5x itu bisa habis sebelum stok balik (kasus darkexxxs,
-    2 Des 2026). Percobaan restock tetap dihitung (auto_retry_count
-    naik) dan tidak diulang di putaran sync berikut; kalau gagal lagi,
-    order kembali ke timer biasa (yang akan melewatinya karena hitungan
-    sudah maks) dan kabar admin "sudah habis" hanya dikirim sekali."""
+    """Selesaikan order failed_api berbayar (DULU auto-retry; Sendy
+    2 Des 2026 23:09: TIDAK ADA retry lagi). Kredit dompet pembeli +
+    tutup order, TANPA membuat order MM baru. Parameter restock hanya
+    dipertahankan supaya pemanggil lama (sapuan restock) tetap jalan;
+    isinya sama: sapuan kredit. Balik True kalau order ditutup
+    (dikredit, atau akun MM-nya ternyata jadi dan terkirim), False
+    kalau status belum jelas (trx masih processing)."""
     orders = load_orders()
     order = find_order(orders, order_id)
     if not order or order.get("status") != "failed_api":
         return False
-    if not _is_retryable_failure(order):
-        # Pengaman refund saldo: order bayar-saldo yang gagal dengan
-        # error permanen tidak boleh nyangkut di failed_api selamanya
-        # tanpa refund (jalur utama refund ada di fulfill; ini jaring
-        # pengaman kalau order sampai ke sini lewat jalur lain).
-        if order.get("paid_via_balance"):
-            _refund_balance_order_terminal(order, order.get("api_error") or "gagal supplier")
-        return False
-    count = int(order.get("auto_retry_count") or 0)
-    if count >= AUTO_RETRY_MAX and not restock:
-        return False
-    # Cek saldo + stok dulu (jangan proses kalau tidak cukup).
-    acc = mm_get_account()
-    if acc.get("ok"):
-        balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
-        need = order.get("modal_total") or 0
-        if balance < need:
-            log("auto-retry %s: saldo kurang %s butuh %s" % (order_id, balance, need))
-            return False
-    else:
-        log("auto-retry %s: gagal cek saldo" % order_id)
-        return False
-    products = get_products(force=True)
-    product = find_product(products, order["product"]) if products else None
-    if not product or not product.get("available") or (product.get("stock") or 0) < order["quantity"]:
-        log("auto-retry %s: stok tidak cukup" % order_id)
-        return False
-    count += 1
-    order["auto_retry_count"] = count
-    order["status"] = "placing_order"
-    order["placing_since"] = int(time.time())
-    save_one_order(order)
-    log("auto-retry %s: percobaan ke-%s%s" % (
-        order_id, count, " (restock)" if restock else ""))
-    # Notifikasi ke admin setiap percobaan retry, supaya Sendy tahu bot
-    # sedang coba lagi (Sendy 1 Des 2026 20:09 WIB). Cantumkan juga nomor
-    # urut harian supaya dia tahu ini orderan ke-berapa hari ini
-    # (Sendy 1 Des 2026 20:11 WIB).
-    _dno = order.get("daily_no")
-    if restock and count > AUTO_RETRY_MAX:
-        # Percobaan restock di luar hitungan normal (hitungan sudah
-        # maks sebelum percobaan ini): pesannya dibedakan supaya admin
-        # tidak bingung melihat "percobaan ke-6 dari 5".
-        if _dno:
-            send_message(ADMIN_CHAT_ID, "🔄 Retry restock order %s (♻️🔁Nomor order : #%s, stok sudah kembali, percobaan tambahan setelah %sx gagal)..." % (order_id, _dno, AUTO_RETRY_MAX))
-        else:
-            send_message(ADMIN_CHAT_ID, "🔄 Retry restock order %s (stok sudah kembali, percobaan tambahan setelah %sx gagal)..." % (order_id, AUTO_RETRY_MAX))
-    elif _dno:
-        send_message(ADMIN_CHAT_ID, "🔄 Auto-retry order %s (♻️🔁Nomor order : #%s, percobaan ke-%s dari %s)..." % (order_id, _dno, count, AUTO_RETRY_MAX))
-    else:
-        send_message(ADMIN_CHAT_ID, "🔄 Auto-retry order %s (percobaan ke-%s dari %s)..." % (order_id, count, AUTO_RETRY_MAX))
-    # ANTI-DUPLIKAT (Sendy 1 Des 2026 19:45 WIB): percobaan pertama bisa
-    # sudah membuat order MM tapi bot tidak sempat membaca trx-nya
-    # (timeout 524). Cek dulu order MM yang sudah ada (pakai trx yang
-    # sudah diadopsi, atau cari yang belum diklaim); kalau ada, adopsi
-    # dan tunggu sampai selesai. JANGAN buat order baru sebelum yakin
-    # tidak ada order MM yang cocok, kalau tidak modal terpotong 2x.
-    data = None
-    res = None
-    adopted_trx = order.get("trx_id")
-    if not adopted_trx:
-        existing = _find_unclaimed_mm_order(order, orders)
-        if existing:
-            adopted_trx = existing.get("trx_id")
-            order["trx_id"] = adopted_trx
-            save_one_order(order)
-            log("auto-retry %s: adopsi order MM %s (jangan buat baru)" % (order_id, adopted_trx))
-    if adopted_trx:
-        # Tunggu order MM yang sudah ada sampai selesai (maks ~5 menit).
-        for _ in range(15):
-            st, d = _poll_mm_order_once(adopted_trx)
-            if st == "done":
-                data = d
-                break
-            if st == "failed":
-                # Order MM gagal: lepas trx, buat baru di bawah.
-                order["trx_id"] = None
-                adopted_trx = None
-                break
-            if st == "unknown":
-                # GET status gagal dibaca (jaringan/timeout): BUKAN
-                # berarti MM gagal (audit 2 Des 2026, T7). Jangan buang
-                # trx dan jangan buat order baru; tunggu lalu cek lagi.
-                log("auto-retry %s: status %s tidak bisa dibaca, coba lagi" % (order_id, adopted_trx))
-            time.sleep(20)
-        if adopted_trx and data is None:
-            # Masih processing: jangan buat baru, coba lagi siklus berikut
-            # (trx sudah tersimpan, siklus berikut poll trx yang sama).
-            order["status"] = "failed_api"
-            save_one_order(order)
-            log("auto-retry %s: order MM %s belum selesai, coba lagi nanti" % (order_id, adopted_trx))
-            return False
-        res = {"ok": bool(data), "json": {"data": data or {}}}
-    if not adopted_trx:
-        # KUNCI IDEMPOTENCY (audit 2 Des 2026, K4): pakai kunci yang
-        # tersimpan dari create sebelumnya (default: order_id, sama
-        # dengan fulfill pertama), supaya kalau percobaan pertama sudah
-        # membuat order MM tapi bot belum sempat membaca akunnya
-        # (timeout 524), retry mengembalikan order MM YANG SAMA, bukan
-        # membuat order baru. Dulu retry memakai key "<order_id>-auto"
-        # yang berbeda, sehingga MM menganggapnya order baru dan modal
-        # terpotong 2x (insiden 1D31AC; audit 1 Des 2026, temuan K2).
-        # Kunci baru HANYA dibuat kalau create mengembalikan order MM
-        # yang SUDAH GAGAL (kunci lama menunjuk ke order mati itu).
-        # Kunci aktif + waktu create dicatat di order supaya retry
-        # berikutnya memakai kunci yang sama dan jendela adopsi
-        # berjangkar ke waktu create yang benar.
-        _base_key = order.get("mm_idempotency_key") or order_id
-        _created_at = int(time.time())
-        res = mm_create_order(order["product"], order["quantity"],
-                              _base_key,
-                              domain=None,
-                              password=order.get("req_password") or None,
-                              email_style="berurut" if order.get("tipe") == "urut" else "acak")
-        data = (res.get("json") or {}).get("data") or {}
-        _record_mm_create(order, _base_key, _created_at)
-        if data.get("trx_id"):
-            order["trx_id"] = data["trx_id"]
-        save_one_order(order)
-        # Kalau create dengan kunci yang sama mengembalikan order yang
-        # SUDAH GAGAL, berarti MM memutar ulang order lama yang gagal
-        # (kunci idempotency yang sama menunjuk ke order itu), bukan
-        # membuat order baru. Coba sekali lagi dengan kunci BARU supaya
-        # MM benar-benar membuat order baru. Ini yang bikin retry order
-        # 7305E5 gagal 3x dengan error yang sama (Sendy 2 Des 2026):
-        # kunci order_id menunjuk ke order gagal RS-MX4XZ2WB-0MS7N,
-        # jadi tiap retry hanya memutar ulang order mati itu. Kunci baru
-        # hanya dipakai setelah kunci lama terbukti mengembalikan order
-        # gagal, jadi tidak ada risiko duplikat order yang masih jalan.
-        if res.get("ok") and (data.get("status") or "") == "failed":
-            _fresh_key = "%s-r%s" % (order_id, count)
-            log("auto-retry %s: kunci lama kembalikan order gagal %s, coba kunci baru %s" % (
-                order_id, data.get("trx_id"), _fresh_key))
-            _created_at = int(time.time())
-            res = mm_create_order(order["product"], order["quantity"],
-                                  _fresh_key,
-                                  domain=None,
-                                  password=order.get("req_password") or None,
-                                  email_style="berurut" if order.get("tipe") == "urut" else "acak")
-            data = (res.get("json") or {}).get("data") or {}
-            _record_mm_create(order, _fresh_key, _created_at)
-            if data.get("trx_id"):
-                order["trx_id"] = data["trx_id"]
-            save_one_order(order)
-        # Kalau create gagal di tengah (still_processing dsb) tapi MM
-        # sudah sempat membuat order (trx_id di error), simpan trx-nya
-        # supaya siklus berikut mengadopsi, bukan membuat order baru.
-        _err = (res.get("json") or {}).get("error") or res.get("error") or {}
-        if isinstance(_err, dict) and _err.get("trx_id"):
-            order["trx_id"] = _err["trx_id"]
-            save_one_order(order)
-    if res.get("ok") and data.get("status") in ("success", "partial") and (data.get("accounts") or []):
-        order["trx_id"] = data.get("trx_id")
-        order["accounts"] = data.get("accounts") or []
-        order["accounts_created"] = data.get("accounts_created")
-        order["bonus_accounts"] = data.get("bonus_accounts")
-        order["password"] = data.get("password")
-        order["domain_final"] = data.get("domain")
-        order["expires_at"] = data.get("expires_at")
-        order["charged"] = data.get("charged")
-        order["refunded"] = data.get("refunded")
-        order["status"] = "done"
-        order["api_error"] = ""
-        save_one_order(order)
-        # REFUND PARSIAL SALDO (seperti di fulfill): akun yang gagal
-        # dibuat dikembalikan ke saldo pembeli; akun yang jadi tetap
-        # dikirim.
-        _balance_partial_refund(order, data)
-        created = order.get("accounts_created") or len(order.get("accounts") or [])
-        bonus = order.get("bonus_accounts") or 0
-        jumlah = "%s dipesan -> %s akun (bonus %s)" % (order["quantity"], created, bonus) if bonus else "%s akun" % created
-        acc2 = mm_get_account()
-        bal2 = ((acc2.get("json") or {}).get("data") or {}).get("balance") or 0
-        admin_text = ("✅ PESANAN API BERHASIL (auto-retry ke-%s)\n"
-                      "─────────────────\n"
-                      "ID Transaksi\n%s\n\nProduk\n%s\n\nJumlah\n%s\n\nAkun dibuat\n%s berhasil\n\nDomain\n%s\n\nPassword\n%s\n\nGaya email\n%s\n─────────────────\nDibayar %s\nSisa saldo %s" % (
-                          count, order["trx_id"], order.get("product_name"), jumlah, created,
-                          order.get("domain_final") or "-",
-                          order.get("password") or "-",
-                          "Berurut" if order.get("tipe") == "urut" else "Acak",
-                          rp(order.get("charged") or 0), rp(bal2)))
-        _ok = send_message(ADMIN_CHAT_ID, admin_text)
-        order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
-                                       if _ok.get("ok") else None)
-        save_one_order(order)
-        if not deliver_accounts(order):
-            order["status"] = "delivery_failed"
-            save_one_order(order)
-            log("auto-retry %s: akun gagal terkirim, status delivery_failed" % order_id)
-            return True
-        fade_order_admin_msgs(order)
-        save_one_order(order)
-        log("auto-retry %s: BERHASIL, %s akun terkirim" % (order_id, created))
-        return True
-    # Gagal lagi: catat error MM (kalau ada) lalu kembalikan ke failed_api.
-    mm_err = data.get("error") or {}
-    if mm_err:
-        order["api_error"] = "%s %s" % (mm_err.get("code", ""), mm_err.get("message", ""))
-    else:
-        order["api_error"] = str((res.get("json") or {}).get("error") or res.get("error"))
-    if (mm_err.get("code") or "") == "insufficient_balance":
-        # Saldo habis SETELAH cek saldo lolos (saldo berubah di antara
-        # cek dan create, atau order lain memakai saldo). Jangan jadikan
-        # failed_api dan jangan retry buta sampai saldo cukup (audit
-        # 2 Des 2026, T6): parkir di failed_balance, kabari admin
-        # segera, dan biarkan paid_waiting_retry melanjutkan begitu
-        # saldo cukup.
-        order["status"] = "failed_balance"
-        save_one_order(order)
-        send_message(ADMIN_CHAT_ID,
-                     "⛔ Order %s gagal: saldo reseller kurang (402) saat buat order ke supplier. "
-                     "Topup dulu di portal, bot lanjut otomatis begitu saldo cukup. Jangan refund dulu." % order_id)
-        log("auto-retry %s: saldo kurang (402), status failed_balance" % order_id)
-        return False
-    order["status"] = "failed_api"
-    save_one_order(order)
-    log("auto-retry %s: gagal lagi (%s), hitungan %s/%s" % (
-        order_id, order["api_error"][:80], count, AUTO_RETRY_MAX))
-    # Kabar "sudah habis" ke admin hanya sekali per order (flag
-    # retry_exhausted_notified): percobaan restock yang gagal lagi
-    # tidak boleh mengirim kabar yang sama berulang-ulang.
-    if count >= AUTO_RETRY_MAX and not order.get("retry_exhausted_notified"):
-        order["retry_exhausted_notified"] = True
-        save_one_order(order)
-        # REFUND SALDO: retry sudah habis (termasuk percobaan restock)
-        # dan order tetap gagal -> refund penuh ke saldo pembeli,
-        # bukan minta refund manual seperti order QRIS.
-        if order.get("paid_via_balance"):
-            _refund_balance_order_terminal(
-                order, "retry %sx gagal: %s" % (count, order["api_error"][:80]))
-            return False
-        _buyer = order.get("buyer_username")
-        _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
-        _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
-        _prov = (get_karuhun_provider() or "").lower()
-        if order.get("karuhun_amount"):
-            _via_refund = "ShopeePay" if _prov.startswith("shopee") else ("DANA" if "dana" in _prov else "Karuhun")
-        elif order.get("manual_total"):
-            _via_refund = "Manual"
-        else:
-            _via_refund = "-"
-        send_message(ADMIN_CHAT_ID,
-                     "⛔ Auto-retry order %s sudah %s kali gagal (error terakhir: %s). "
-                     "Bot berhenti mencoba.\n"
-                     "Pembeli: %s\nTotal dibayar: %s (via %s)\n"
-                     "Silakan refund pembeli manual lewat %s." % (
-                         order_id, count, order["api_error"][:100],
-                         _buyer_label, rp(_paid_total), _via_refund, _via_refund))
-    return False
+    return _resolve_failed_paid_order(order)
+
 
 
 def retry_failed_orders_on_restock(restocked_pids):
-    """Coba lagi SEMUA order gagal berbayar untuk produk yang baru
-    restock (dipicu sync_stock_once saat transisi efektif 0 -> >0).
-    Balik jumlah order yang dicoba/diantar (bukan jumlah yang berhasil).
-    - failed_api + error retryable -> retry_failed_order(restock=True):
-      jalan juga kalau hitungan normal sudah 5x (kasus darkexxxs,
-      2 Des 2026). Percobaan restock tetap dihitung.
-    - failed_stock (data lama, sebelum S2 parkir ke awaiting_admin)
-      -> parkir ke awaiting_admin + auto_paid lalu antre ke fulfill
-      worker (jalur normal, klaim atomik K1); loop paid-waiting
-      60 detik juga akan menjemputnya.
-    - Produk yang masih 0, order belum bayar, error tidak retryable,
-      dan status lain tidak disentuh. Satu panggilan = satu episode
-      restock; sync berikut tidak memanggil lagi karena snapshot sudah
-      menyimpan stok baru (tidak ada transisi)."""
+    """Sapuan order gagal saat restock (DULU retry; Sendy 2 Des 2026
+    23:09: tidak ada retry lagi). Dipicu sync_stock_once saat transisi
+    efektif 0 -> >0. Untuk tiap order berbayar failed_api /
+    failed_stock produk yang baru restock: selesaikan lewat
+    _resolve_failed_paid_order (kredit dompet + tutup, TANPA order MM
+    baru). Balik jumlah order yang diselesaikan/dicoba. Produk yang
+    masih 0, order belum bayar, dan status lain tidak disentuh. Satu
+    panggilan = satu episode restock; sync berikut tidak memanggil
+    lagi karena snapshot sudah menyimpan stok baru (tidak ada
+    transisi)."""
     restocked = set(restocked_pids or [])
     if not restocked:
         return 0
     try:
         orders = load_orders()
     except Exception as e:
-        log("retry restock: gagal muat orders (%s)" % e)
+        log("sapuan restock: gagal muat orders (%s)" % e)
         return 0
     tried = 0
     for order in list(orders):
         try:
-            if not _is_paid_order(order):
+            if not _is_wallet_paid_order(order):
                 continue
             if (order.get("product") or "") not in restocked:
                 continue
@@ -5436,13 +5345,9 @@ def retry_failed_orders_on_restock(restocked_pids):
             if not _oid:
                 continue
             if order.get("status") == "failed_api":
-                if not _is_retryable_failure(order):
-                    continue
-                log("retry restock %s: stok %s kembali, coba lagi (hitungan %s/%s)" % (
-                    _oid, order.get("product"),
-                    int(order.get("auto_retry_count") or 0), AUTO_RETRY_MAX))
+                log("sapuan restock %s: selesaikan order gagal (kredit dompet)" % _oid)
                 if retry_failed_order(_oid, restock=True):
-                    log("retry restock %s: BERHASIL" % _oid)
+                    log("sapuan restock %s: selesai" % _oid)
                 tried += 1
             elif order.get("status") == "failed_stock":
                 fresh = find_order(load_orders(), _oid)
@@ -5450,37 +5355,34 @@ def retry_failed_orders_on_restock(restocked_pids):
                     continue
                 if fresh.get("delivery_parked"):
                     continue
-                fresh["status"] = "awaiting_admin"
-                fresh["auto_paid"] = True
-                fresh["stock_waiting"] = True
-                if not fresh.get("paid_source"):
-                    fresh["paid_source"] = ("karuhun" if fresh.get("karuhun_amount") else "admin")
-                save_one_order(fresh)
-                log("retry restock %s: failed_stock lama diparkir ke awaiting_admin, diantrekan ke worker" % _oid)
-                if _queue_fulfill(_oid, fresh.get("paid_source") or "karuhun"):
-                    tried += 1
+                log("sapuan restock %s: failed_stock lama dikredit ke dompet" % _oid)
+                if _resolve_failed_paid_order(fresh):
+                    log("sapuan restock %s: selesai" % _oid)
+                tried += 1
         except Exception as e:
-            log("retry restock %s error: %s" % (order.get("order_id"), e))
+            log("sapuan restock %s error: %s" % (order.get("order_id"), e))
     if tried:
-        log("retry restock selesai: %s order dicoba untuk produk %s" % (tried, sorted(restocked)))
+        log("sapuan restock selesai: %s order diselesaikan untuk produk %s" % (tried, sorted(restocked)))
     return tried
 
 
 def failed_order_retry_loop():
-    """Thread latar: retry otomatis order failed_api tiap AUTO_RETRY_INTERVAL detik."""
+    """Thread latar: sapuan order gagal (DULU auto-retry 15 menit;
+    Sendy 2 Des 2026 23:09: tidak ada retry lagi). Tiap
+    AUTO_RETRY_INTERVAL detik, selesaikan order berbayar
+    failed_api / failed_stock / failed_balance lewat
+    _resolve_failed_paid_order (kredit dompet + tutup, TANPA order
+    MM baru)."""
     while True:
         try:
-            orders = load_orders()
-            for order in orders:
-                if order.get("status") != "failed_api":
+            for order in load_orders():
+                if order.get("status") not in ("failed_api", "failed_stock", "failed_balance"):
                     continue
-                if not _is_retryable_failure(order):
+                if not _is_wallet_paid_order(order):
                     continue
-                if int(order.get("auto_retry_count") or 0) >= AUTO_RETRY_MAX:
-                    continue
-                retry_failed_order(order.get("order_id"))
+                _resolve_failed_paid_order(order)
         except Exception as e:
-            log("auto-retry loop error %s" % e)
+            log("sapuan order gagal error %s" % e)
         time.sleep(AUTO_RETRY_INTERVAL)
 
 
@@ -5498,10 +5400,9 @@ def paid_waiting_retry_once():
     kurang, order tetap menunggu tanpa spam admin/pembeli (pesan
     peringatan hanya dikirim sekali saat pertama kali masuk
     awaiting_admin).
-    Juga: order failed_balance (saldo kurang saat create, audit 2 Des
-    2026, T6) dicoba lagi begitu saldo cukup — cek saldo (snapshot
-    3 menit, fallback live) sekali per putaran, lalu ubah yang sudah
-    cukup jadi awaiting_admin + auto_paid dan penuhi."""
+    Juga: order failed_balance (saldo reseller kurang saat create)
+    langsung dikredit ke dompet pembeli dan ditutup (Sendy 2 Des
+    2026 23:09: tidak ada retry lagi)."""
     orders = load_orders()
     for o in list(orders):
         if o.get("status") != "awaiting_admin":
@@ -5514,27 +5415,16 @@ def paid_waiting_retry_once():
             continue
         log("paid waiting retry %s (saldo dicek di fulfill)" % o["order_id"])
         _queue_fulfill(o["order_id"], o.get("paid_source") or "karuhun")
-    # failed_balance: lanjutkan begitu saldo cukup.
-    _bal_orders = [o for o in load_orders() if o.get("status") == "failed_balance"]
-    if _bal_orders:
-        _bal = load_balance_snapshot()
-        if _bal is None:
-            _acc = mm_get_account()
-            if _acc.get("ok"):
-                _bal = ((_acc.get("json") or {}).get("data") or {}).get("balance")
-        if _bal is not None:
-            for o in _bal_orders:
-                _need = o.get("modal_total") or 0
-                if _bal >= _need:
-                    log("paid waiting retry %s: saldo cukup (%s), lanjutkan dari failed_balance" % (
-                        o["order_id"], rp(_bal)))
-                    o["status"] = "awaiting_admin"
-                    o["auto_paid"] = True
-                    if not o.get("paid_source"):
-                        o["paid_source"] = ("balance" if o.get("paid_via_balance")
-                                            else ("karuhun" if o.get("karuhun_amount") else "admin"))
-                    save_one_order(o)
-                    _queue_fulfill(o["order_id"], o.get("paid_source") or "karuhun")
+    # failed_balance: gagal terminal (saldo reseller kurang saat
+    # create) — langsung dikredit ke dompet pembeli dan ditutup
+    # (Sendy 2 Des 2026 23:09: tidak ada retry lagi), jangan
+    # dilanjutkan walau saldo sudah cukup.
+    for o in load_orders():
+        if o.get("status") != "failed_balance":
+            continue
+        if not _is_wallet_paid_order(o):
+            continue
+        _resolve_failed_paid_order(o)
 
 
 def paid_waiting_retry_loop():
@@ -5766,7 +5656,7 @@ def find_pending_order(orders, chat_id):
                     if _st == "done":
                         # MM sudah sukses tapi bot belum sempat kirim
                         # akun (fulfill mati di tengah). Ubah ke
-                        # failed_api supaya retry mengadopsi trx yang
+                        # failed_api supaya sapuan mengadopsi trx yang
                         # sudah sukses ini dan mengirim akunnya — TIDAK
                         # membuat order baru.
                         o["status"] = "failed_api"
@@ -8304,27 +8194,21 @@ def _fulfill_paid_order_inner(order_id, source):
         need = order.get("modal_total") or 0
         if balance < need:
             if source in ("ipaymu", "karuhun", "balance"):
-                # Uang sudah masuk (QRIS / saldo): jangan biarkan poller mengulang
-                # tiap 30 detik. Pindah ke awaiting_admin supaya bisa
-                # dipenuhi otomatis begitu saldo cukup (paid_waiting_retry,
-                # tiap 60 detik, Sendy 1 Des 2026). Tandai auto_paid supaya
-                # loop itu tahu order ini sudah dibayar dan boleh diproses
-                # sendiri; order Manual (tanpa auto_paid) tetap harus
-                # dikonfirmasi admin dulu. Pesan peringatan hanya sekali
-                # (saat pertama kali masuk awaiting_admin); retry berikutnya
-                # diam supaya tidak spam admin/pembeli tiap menit.
-                already_waiting = (order["status"] == "awaiting_admin")
-                order["status"] = "awaiting_admin"
-                order["auto_paid"] = True
+                # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) —
+                # saldo reseller kurang = order gagal terminal: uang
+                # pembeli langsung masuk dompet (kredit toko), order
+                # ditutup. Admin tetap dikabari supaya topup MM untuk
+                # order berikutnya.
                 order["paid_source"] = source
                 save_one_order(order)
-                if not already_waiting:
-                    _via_txt = ("pakai Saldo" if source == "balance"
-                                else "via QRIS")
-                    send_message(ADMIN_CHAT_ID, "⛔ Order %s SUDAH DIBAYAR %s tapi saldo reseller kurang: %s, butuh %s.\n"
-                                 "Topup dulu di portal, bot akan proses otomatis begitu saldo cukup. Jangan refund dulu." % (
-                                     order_id, _via_txt, rp(balance), rp(need)))
-                    send_message(order["buyer_chat_id"], "Pembayaran %s sudah masuk, tapi saldo supplier sedang kurang. Admin akan topup dulu, akun dibuat setelah itu." % order_id)
+                _refund_balance_order_terminal(
+                    order, "saldo reseller kurang (%s, butuh %s)" % (rp(balance), rp(need)))
+                send_message(ADMIN_CHAT_ID,
+                             "Topup MM dulu ya: saldo reseller %s, order %s butuh %s. "
+                             "Order sudah dikredit ke dompet pembeli. "
+                             "Topup di portal (min Rp10.000, biaya 6%% + Rp1.000) supaya order berikutnya bisa jalan." % (
+                                 rp(balance), order_id, rp(need)))
+                fade_order_admin_msgs(order)
                 return
             else:
                 send_message(ADMIN_CHAT_ID, "⛔ Saldo reseller kurang: %s, butuh %s untuk order %s.\n"
@@ -8347,43 +8231,35 @@ def _fulfill_paid_order_inner(order_id, source):
     # 3 menit), supaya order yang sudah dibayar tidak salah dibatalkan
     # sebagai failed_stock sesaat setelah admin topup (audit, temuan T1).
     # Bedakan "katalog tidak bisa dibaca" dari "stok habis" (audit
-    # 2 Des 2026, T12): kalau get_products gagal (None), JANGAN jadikan
-    # failed_stock — gangguan MM sesaat akan membunuh permanen order
-    # berbayar. Kembalikan ke failed_api (retryable) supaya siklus
-    # retry mencoba lagi begitu katalog bisa dibaca.
+    # 2 Des 2026, T12): kalau get_products gagal (None), order BELUM
+    # pernah dicoba ke supplier dan statusnya belum jelas — JANGAN
+    # jadikan failed_api (sapuan akan mengkreditnya padahal supplier
+    # belum tentu gagal). Kembalikan ke awaiting_admin + auto_paid
+    # supaya paid_waiting mencoba pemenuhan lagi begitu katalog bisa
+    # dibaca.
     products = get_products(force=True)
     if products is None:
-        log("fulfill %s: katalog tidak bisa dibaca, coba lagi nanti" % order_id)
-        order["status"] = "failed_api"
-        order["api_error"] = "catalog_unreadable: katalog MM tidak bisa dibaca"
+        log("fulfill %s: katalog tidak bisa dibaca, tunggu pemenuhan berikut" % order_id)
+        order["status"] = "awaiting_admin"
+        order["auto_paid"] = True
+        if not order.get("paid_source"):
+            order["paid_source"] = source
         save_one_order(order)
         return
     product = find_product(products, order["product"])
     if product is not None:
         product["stock"] = effective_stock(product, balance)
     if not product or not product.get("available") or (product.get("stock") or 0) < order["quantity"]:
-        # (audit 2 Des 2026, S2): stok 0 saat ini BUKAN vonis permanen —
-        # stok MM sering turun sesaat lalu restock dalam hitungan menit.
-        # Jangan jadikan failed_stock terminal (pembeli kehilangan uang
-        # dan harus order ulang). Parkir di awaiting_admin + auto_paid
-        # supaya paid_waiting_retry mencoba lagi begitu stok kembali.
-        # Pesan hanya sekali saat pertama kali parkir (already_waiting).
-        already_waiting = (order.get("status") == "awaiting_admin"
-                           and order.get("auto_paid") and order.get("stock_waiting"))
-        order["status"] = "awaiting_admin"
-        order["auto_paid"] = True
-        order["stock_waiting"] = True
+        # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — stok habis
+        # saat order diproses = gagal terminal: uang pembeli langsung
+        # masuk dompet (kredit toko), order ditutup, jangan parkir
+        # menunggu restock. Pembeli bisa order lagi begitu stok kembali.
         if not order.get("paid_source"):
             order["paid_source"] = source
         save_one_order(order)
-        if not already_waiting:
-            send_message(ADMIN_CHAT_ID, "Stok %s habis sementara saat konfirmasi order %s. "
-                         "Order DIPARKIR (bukan dibatalkan) — bot coba lagi otomatis begitu stok kembali. "
-                         "Jangan refund dulu." % (order["product_name"], order_id))
-            send_message(order["buyer_chat_id"], "Maaf, stok %s sedang habis. "
-                         "Pesanan %s tetap diproses — bot akan buatkan akun otomatis begitu stok kembali. "
-                         "Kalau tidak mau menunggu, ketuk /batal." % (
-                             order["product_name"], order_id))
+        _refund_balance_order_terminal(
+            order, "stok %s habis" % order.get("product_name"))
+        fade_order_admin_msgs(order)
         return
     order["status"] = "placing_order"
     order["placing_since"] = int(time.time())
@@ -8419,79 +8295,90 @@ def _fulfill_paid_order_inner(order_id, source):
         msg = err.get("message", "")
         # Simpan trx kalau MM sempat membuat order tapi responsnya
         # error (misal still_processing dengan trx_id, K9), supaya
-        # retry mengadopsi trx itu, bukan membuat order baru.
+        # sapuan nanti mengadopsi trx itu, bukan membuat order baru.
         if isinstance(err, dict) and err.get("trx_id"):
             order["trx_id"] = err["trx_id"]
         if code == "insufficient_balance":
             # Saldo habis SETELAH cek saldo lolos (saldo berubah di
             # antara cek dan create, atau order lain memakai saldo).
-            # Jangan jadikan failed_api dan jangan retry buta sampai
-            # saldo cukup (audit 2 Des 2026, T6): parkir di
-            # failed_balance, kabari admin segera, dan biarkan
-            # paid_waiting_retry melanjutkan begitu saldo cukup.
-            order["status"] = "failed_balance"
-            order["api_error"] = "%s %s" % (code, msg)
-            save_one_order(order)
+            # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — gagal
+            # terminal: uang pembeli langsung masuk dompet (kredit
+            # toko), order ditutup. Admin tetap dikabari supaya topup
+            # MM untuk order berikutnya.
+            _refund_balance_order_terminal(
+                order, "saldo reseller kurang (402)")
             send_message(ADMIN_CHAT_ID,
-                         "⛔ Order %s gagal: saldo reseller kurang (402) saat buat order ke supplier. "
-                         "Topup dulu di portal (min Rp10.000, biaya 6% + Rp1.000), bot lanjut otomatis begitu saldo cukup. Jangan refund dulu." % order_id)
-            send_message(order["buyer_chat_id"],
-                         "Saldo supplier sedang habis, pesanan %s tetap diproses. Admin akan topup dulu, kamu akan dikabari." % order_id)
+                         "Topup MM dulu ya: saldo reseller kurang saat buat order %s. "
+                         "Order sudah dikredit ke dompet pembeli. "
+                         "Topup di portal (min Rp10.000, biaya 6%% + Rp1.000) supaya order berikutnya bisa jalan." % order_id)
             fade_order_admin_msgs(order)
             save_one_order(order)
             return
         order["status"] = "failed_api"
         order["api_error"] = "%s %s" % (code, msg)
         save_one_order(order)
-        # REFUND SALDO (fitur deposit, Sendy 2 Des 2026): order yang
-        # dibayar pakai saldo dan ditolak supplier dengan error yang
-        # TIDAK di-retry lagi langsung refund penuh ke saldo pembeli.
-        # Error sementara (5xx, timeout, dsb) tetap masuk retry
-        # otomatis seperti order QRIS — refund hanya kalau retry
-        # sudah habis (lihat retry_failed_order) atau errornya permanen.
-        if order.get("paid_via_balance") and not _is_retryable_failure(order):
+        if code == "invalid_api_key":
+            # Kunci supplier salah: kabari admin cara perbaikinya
+            # (pesan ini tetap dikirim walau order langsung dikredit).
+            send_message(ADMIN_CHAT_ID,
+                         "API key salah / sudah diganti (401). Ganti key di portal, salin key LENGKAP yang tampil sekali (bukan yang tersensor di Profil), isi .env, restart bot.")
+        _trx = order.get("trx_id")
+        if _trx:
+            # Ada trx: status belum jelas (order MM mungkin sedang
+            # diproses) — poll sampai terminal. Sukses/gagal ditangani
+            # penanganan umum di bawah; masih processing -> biarkan
+            # failed_api, sapuan berikut poll lagi.
+            _resolved = None
+            _d = None
+            for _ in range(15):
+                _st, _d = _poll_mm_order_once(_trx)
+                if _st in ("done", "failed"):
+                    _resolved = _st
+                    break
+                time.sleep(20)
+            if _resolved:
+                res = {"ok": True, "json": {"data": _d}}
+            else:
+                log("fulfill %s: MM %s masih processing, serahkan ke sapuan berikut" % (order_id, _trx))
+                send_message(ADMIN_CHAT_ID,
+                             "Order %s: status ke supplier masih dicek (trx %s masih diproses). "
+                             "Kalau terbukti gagal, uang masuk dompet pembeli." % (order_id, _trx))
+                send_message(order["buyer_chat_id"],
+                             "Pesanan %s gagal diproses supplier, bot sedang mengecek statusnya. "
+                             "Kalau terbukti gagal, uangnya masuk ke dompet kamu." % order_id)
+                fade_order_admin_msgs(order)
+                save_one_order(order)
+                return
+        elif not _is_retryable_failure(order):
+            # Penolakan jelas (stok habis, validasi, maintenance,
+            # kunci salah, dsb): gagal terminal -> kredit dompet
+            # langsung, jangan tunggu sapuan.
             _refund_balance_order_terminal(order, "%s %s" % (code, msg))
             fade_order_admin_msgs(order)
             return
-        if code == "invalid_api_key":
-            admin_note = "API key salah / sudah diganti (401). Ganti key di portal, salin key LENGKAP yang tampil sekali (bukan yang tersensor di Profil), isi .env, restart bot."
-            buyer_note = "Pesanan %s gagal karena kunci supplier bermasalah. Admin sedang perbaiki." % order_id
-        elif code == "out_of_stock":
-            admin_note = "Stok habis (409). Saldo tidak terpotong. Refund pembeli manual."
-            buyer_note = "Maaf, stok %s habis. Pesanan %s dibatalkan." % (order["product_name"], order_id)
-        elif "maintenance" in str(msg).lower() or "maintenance" in str(code).lower():
-            admin_note = "Supplier sedang maintenance, order %s ditolak. Saldo biasanya tidak terpotong. Refund pembeli manual." % order_id
-            buyer_note = "Maaf, supplier sedang maintenance. Pesanan %s dibatalkan." % order_id
         else:
-            # Error sementara (5xx dsb): bot akan retry otomatis, jadi
-            # JANGAN tulis "saldo kembali" yang menyesatkan (Sendy 1 Des
-            # 2026: harusnya "gagal dan coba lagi"). Pesan refund/saldo
-            # hanya untuk error permanen yang tidak di-retry.
-            if _is_retryable_failure(order):
-                admin_note = ("Order %s gagal: %s %s. Bot coba lagi otomatis "
-                              "(maks %sx, tiap 15 menit). Jangan refund dulu, "
-                              "cek GET /orders kalau ragu." % (
-                                  order_id, code, msg, AUTO_RETRY_MAX))
-                buyer_note = ("Pesanan %s gagal diproses supplier, bot sedang "
-                              "coba lagi otomatis. Mohon tunggu, akun akan "
-                              "dikirim begitu berhasil." % order_id)
-            else:
-                admin_note = "Order gagal: %s %s. Saldo biasanya kembali otomatis kalau 502. Cek GET /orders kalau ragu." % (code, msg)
-                buyer_note = "Pesanan %s gagal diproses supplier (%s)." % (order_id, code)
-        send_message(ADMIN_CHAT_ID, admin_note)
-        send_message(order["buyer_chat_id"], buyer_note)
-        # Proses selesai (gagal): hapus pesan "Memproses" biar tidak numpuk.
-        fade_order_admin_msgs(order)
-        save_one_order(order)
-        return
+            # Error sementara (5xx, timeout, dsb): belum jelas order
+            # masuk atau tidak. Biarkan failed_api; sapuan berikut
+            # adopsi + poll dulu, baru kredit kalau terbukti gagal.
+            log("fulfill %s: create gagal (%s), serahkan ke sapuan berikut" % (order_id, code))
+            send_message(ADMIN_CHAT_ID,
+                         "Order %s gagal: %s %s. Status ke supplier sedang dicek; "
+                         "kalau terbukti gagal, uang masuk dompet pembeli." % (order_id, code, msg))
+            send_message(order["buyer_chat_id"],
+                         "Pesanan %s gagal diproses supplier, bot sedang mengecek statusnya. "
+                         "Kalau terbukti gagal, uangnya masuk ke dompet kamu." % order_id)
+            fade_order_admin_msgs(order)
+            save_one_order(order)
+            return
     data = (res.get("json") or {}).get("data") or {}
     status = data.get("status")
     # Kalau MM masih memproses (status "processing"), JANGAN langsung
     # umumkan berhasil dan JANGAN buang ke delivery_failed (audit
     # 2 Des 2026, K2): poll trx-nya sampai selesai. Kalau akhirnya
-    # gagal -> failed_api (retry). Kalau masih processing setelah
-    # ~5 menit -> failed_api + still_processing, trx tetap tersimpan
-    # supaya retry mengadopsi trx yang sama.
+    # gagal -> failed_api (sapuan berikut mengkredit dompet). Kalau
+    # masih processing setelah ~5 menit -> failed_api +
+    # still_processing, trx tetap tersimpan supaya sapuan mengadopsi
+    # trx yang sama.
     if status == "processing" and data.get("trx_id"):
         _tid = data["trx_id"]
         order["trx_id"] = _tid
@@ -8514,9 +8401,9 @@ def _fulfill_paid_order_inner(order_id, source):
             time.sleep(20)
         if _resolved is None:
             order["status"] = "failed_api"
-            order["api_error"] = "still_processing: order %s masih diproses MM, coba lagi siklus berikut" % _tid
+            order["api_error"] = "still_processing: order %s masih diproses MM, sapuan berikut poll lagi" % _tid
             save_one_order(order)
-            log("fulfill %s: MM %s masih processing, serahkan ke retry" % (order_id, _tid))
+            log("fulfill %s: MM %s masih processing, serahkan ke sapuan berikut" % (order_id, _tid))
             return
     if status in ("success", "partial") and (data.get("accounts") or []):
         order["trx_id"] = data.get("trx_id")
@@ -8530,35 +8417,38 @@ def _fulfill_paid_order_inner(order_id, source):
         order["refunded"] = data.get("refunded")
         order["status"] = "done"
         save_one_order(order)
-        # REFUND PARSIAL SALDO: akun yang gagal dibuat supplier
-        # dikembalikan ke saldo pembeli (harga jual per akun); akun
+        # KREDIT PARSIAL DOMPET: akun yang gagal dibuat supplier
+        # masuk ke dompet pembeli (harga jual per akun); akun
         # yang jadi tetap dikirim seperti biasa.
         _balance_partial_refund(order, data)
     else:
         # MM bilang gagal (atau status tidak dikenal): JANGAN kirim
-        # "PESANAN API BERHASIL" (audit 2 Des 2026, K2). Masuk
-        # failed_api supaya retry otomatis mencoba lagi.
+        # "PESANAN API BERHASIL" (audit 2 Des 2026, K2). Gagal terminal
+        # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) -> uang
+        # pembeli langsung masuk dompet (kredit toko), order ditutup.
         _merr = data.get("error") or {}
         order["trx_id"] = data.get("trx_id") or order.get("trx_id")
         order["status"] = "failed_api"
         order["api_error"] = "%s %s" % (_merr.get("code", status or "failed"),
                                         _merr.get("message", ""))
         save_one_order(order)
-        # REFUND SALDO: supplier bilang gagal dan errornya tidak
-        # di-retry lagi -> refund penuh ke saldo pembeli.
-        if order.get("paid_via_balance") and not _is_retryable_failure(order):
-            _refund_balance_order_terminal(order, order["api_error"])
+        if _refund_balance_order_terminal(order, order["api_error"]):
+            fade_order_admin_msgs(order)
+            save_one_order(order)
+            return
+        # Kredit tidak jalan (misal sudah dikredit sebelumnya): pastikan
+        # statusnya tertutup sebagai refunded, jangan biarkan nyangkut
+        # di failed_api.
+        if order.get("balance_refunded") or order.get("wallet_credited"):
+            order["status"] = "refunded"
+            save_one_order(order)
             fade_order_admin_msgs(order)
             return
-        log("fulfill %s: MM status %s, masuk failed_api (%s)" % (
+        log("fulfill %s: MM status %s, kredit dompet gagal (%s), cek manual" % (
             order_id, status, order["api_error"][:80]))
         send_message(ADMIN_CHAT_ID,
-                     "Order %s gagal di supplier (status MM: %s). Bot coba lagi otomatis "
-                     "(maks %sx, tiap 15 menit). Jangan refund dulu, cek GET /orders kalau ragu." % (
-                         order_id, status, AUTO_RETRY_MAX))
-        send_message(order["buyer_chat_id"],
-                     "Pesanan %s gagal diproses supplier, bot sedang coba lagi otomatis. "
-                     "Mohon tunggu, akun akan dikirim begitu berhasil." % order_id)
+                     "⚠️ Order %s gagal di supplier (status MM: %s) tapi tidak bisa dikredit ke dompet pembeli. Cek manual." % (
+                         order_id, status))
         fade_order_admin_msgs(order)
         save_one_order(order)
         return
@@ -9733,7 +9623,7 @@ def main():
     _RESTOCK_RETRY_ENABLED[0] = True
     threading.Thread(target=stock_sync_loop, daemon=True).start()
     log("stock sync jalan tiap %s detik" % STOCK_SYNC_INTERVAL)
-    log("retry saat restock aktif: order gagal berbayar langsung dicoba lagi begitu stok kembali")
+    log("sapuan order gagal saat restock aktif: order gagal berbayar langsung dikredit ke dompet (tidak ada retry lagi)")
     threading.Thread(target=daily_summary_loop, daemon=True).start()
     log("ringkasan harian jalan tiap 07.00 WIB")
     threading.Thread(target=stale_order_sweep_loop, daemon=True).start()
@@ -9741,8 +9631,7 @@ def main():
     threading.Thread(target=periodic_report_loop, daemon=True).start()
     log("laporan mingguan/bulanan jalan (Senin + tanggal 1, 07.00 WIB)")
     threading.Thread(target=failed_order_retry_loop, daemon=True).start()
-    log("auto-retry order gagal jalan tiap %s detik (maks %sx)" % (
-        AUTO_RETRY_INTERVAL, AUTO_RETRY_MAX))
+    log("sapuan order gagal (kredit dompet, tanpa retry) jalan tiap %s detik" % AUTO_RETRY_INTERVAL)
     # Sapuan startup delivery_failed (T3): coba kirim ulang akun yang
     # gagal terkirim sebelum bot mati, lalu loop berkala menjaganya.
     threading.Thread(target=delivery_failed_retry_loop, daemon=True).start()
@@ -9758,7 +9647,7 @@ def main():
         log("karuhun poll jalan tiap 30 detik (provider %s)" % get_karuhun_provider())
         threading.Thread(target=karuhun_reconcile_loop, daemon=True).start()
         log("karuhun reconcile jalan tiap %s detik" % KARUHUN_RECONCILE_INTERVAL)
-    log("saldo pembeli aktif: top up QRIS + bayar pakai saldo + refund otomatis ke saldo")
+    log("saldo pembeli aktif: top up QRIS + bayar pakai saldo + kredit dompet otomatis kalau order gagal (tanpa retry)")
     if is_dynamic_enabled():
         threading.Thread(target=paid_waiting_retry_loop, daemon=True).start()
         log("paid waiting retry jalan tiap %s detik" % PAID_WAITING_RETRY_INTERVAL)
