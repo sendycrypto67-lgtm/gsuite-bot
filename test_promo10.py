@@ -326,13 +326,13 @@ check("Q1 helper new user 10pcs -> promo price",
 install_stubs(orders_with("done"))
 check("Q2 helper returning user 10pcs -> NORMAL price",
       b.sell_price_for_user("regular_1d", 10, OLD) == 200
-      and b.sell_price_for_user("regular_3d", 10, OLD) == 450
-      and b.sell_price_for_user("regular_7d", 10, OLD) == 750)
+      and b.sell_price_for_user("regular_3d", 10, OLD) == 470
+      and b.sell_price_for_user("regular_7d", 10, OLD) == 800)
 install_stubs([])
 check("Q3 helper new user 20pcs -> NORMAL price (promo only qty 10)",
       b.sell_price_for_user("regular_1d", 20, NEW) == 200
-      and b.sell_price_for_user("regular_3d", 20, NEW) == 450
-      and b.sell_price_for_user("regular_7d", 20, NEW) == 750)
+      and b.sell_price_for_user("regular_3d", 20, NEW) == 470
+      and b.sell_price_for_user("regular_7d", 20, NEW) == 800)
 install_stubs([])
 check("Q4 helper Hotmail never promo",
       b.sell_price_for_user("hotmail", 200, NEW) == 1050
