@@ -3612,6 +3612,11 @@ _LAST_RESTOCK_BROADCAST_AT = [0]
 STOCK_EMPTY_BROADCAST_DEBOUNCE = 3600
 _LAST_STOCK_EMPTY_BROADCAST_AT = [0]
 _FIRST_SYNC = True
+# Retry saat restock hanya jalan kalau bot benar-benar jalan: main()
+# menyalakan flag ini sebelum stock_sync_loop. Tes unit tidak
+# menyalakannya, supaya menjalankan tes tidak pernah memicu retry
+# sungguhan ke supplier.
+_RESTOCK_RETRY_ENABLED = [False]
 
 # Nama produk untuk pesan habis ke pembeli (teks preview yang disetujui
 # Sendy 2 Des 2026: Regular 1 Hari tampil sebagai "GSuite Regular").
@@ -3661,6 +3666,7 @@ def sync_stock_once():
         return
     changes = []
     restocked = False
+    restocked_pids = []  # produk tracked yang baru restock (efektif 0 -> >0)
     emptied_pids = []  # produk tracked yang baru habis, untuk broadcast ke pembeli
     for pid, cur in snap.items():
         old = prev.get(pid)
@@ -3676,6 +3682,8 @@ def sync_stock_once():
         if (old.get("eff_stock") or 0) == 0 and (cur.get("eff_stock") or 0) > 0:
             if pid in _TRACKED_STOCK_PRODUCTS:
                 restocked = True
+                if pid not in restocked_pids:
+                    restocked_pids.append(pid)
         # Flag habis (pemicu broadcast ke pembeli, Sendy 2 Des 2026)
         # juga pakai stok EFEKTIF: supplier restock tapi saldo habis
         # berarti pembeli tetap tidak bisa beli, jadi itu habis buat
@@ -3719,7 +3727,34 @@ def sync_stock_once():
         else:
             log("stock empty broadcast di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_STOCK_EMPTY_BROADCAST_AT[0]))
+    if restocked_pids:
+        # Retry saat restock (Sendy 2 Des 2026): order gagal berbayar
+        # langsung dicoba lagi begitu stok kembali, tanpa menunggu
+        # giliran timer retry 15 menit. Sekali per episode restock
+        # (transisi 0 -> >0 ini saja); putaran sync berikut tidak
+        # memicu lagi karena snapshot sudah menyimpan stok baru.
+        # Dijalankan di thread sendiri supaya sync stok tidak tertahan
+        # panggilan MM (satu retry bisa polling sampai ~5 menit).
+        # Sengaja TIDAK dicek _FIRST_SYNC: retry adalah pemenuhan
+        # order berbayar, bukan broadcast — kalau bot restart tepat
+        # saat stok balik, order yang menunggu tetap harus dicoba.
+        _dispatch_restock_retry(restocked_pids)
     _FIRST_SYNC = False
+
+
+def _dispatch_restock_retry(restocked_pids):
+    """Antrekan retry saat restock ke thread sendiri (daemon).
+    Hanya jalan kalau bot benar-benar jalan (_RESTOCK_RETRY_ENABLED
+    dinyalakan main()); tes unit yang tidak menyalakannya tidak akan
+    memicu retry sungguhan ke supplier."""
+    if not _RESTOCK_RETRY_ENABLED[0]:
+        return
+    try:
+        threading.Thread(target=retry_failed_orders_on_restock,
+                         args=(list(restocked_pids),), daemon=True,
+                         name="restock-retry").start()
+    except Exception as e:
+        log("dispatch restock retry gagal: %s" % e)
 
 
 def format_stock_ready_broadcast(products):
@@ -4235,6 +4270,16 @@ def _is_retryable_failure(order):
     return False
 
 
+def _is_paid_order(order):
+    """True kalau order ini sudah dibayar pembeli (Karuhun / manual).
+    Dipakai retry saat restock: hanya order berbayar yang dicoba lagi.
+    Order yang belum bayar tidak pernah masuk failed_api/failed_stock,
+    tapi pertahanan ini menjaga dari data aneh."""
+    return bool(order.get("karuhun_transaction_id")
+                or order.get("karuhun_amount")
+                or order.get("manual_total"))
+
+
 def _find_unclaimed_mm_order(order, orders):
     """Cari order MM yang sudah terbuat dari percobaan pertama tapi bot
     tidak sempat membaca trx-nya (misal timeout 524). Cocokkan produk,
@@ -4348,8 +4393,15 @@ def _record_mm_create(order, key, when_epoch=None):
     order["mm_last_create_at"] = int(when_epoch or time.time())
 
 
-def retry_failed_order(order_id):
-    """Coba lagi order failed_api (key baru, domain otomatis). Balik True kalau akun terkirim."""
+def retry_failed_order(order_id, restock=False):
+    """Coba lagi order failed_api (key baru, domain otomatis). Balik True kalau akun terkirim.
+    restock=True: percobaan yang dipicu restock (stok baru kembali) —
+    tetap jalan walau hitungan normal sudah mencapai AUTO_RETRY_MAX,
+    karena 5x itu bisa habis sebelum stok balik (kasus darkexxxs,
+    2 Des 2026). Percobaan restock tetap dihitung (auto_retry_count
+    naik) dan tidak diulang di putaran sync berikut; kalau gagal lagi,
+    order kembali ke timer biasa (yang akan melewatinya karena hitungan
+    sudah maks) dan kabar admin "sudah habis" hanya dikirim sekali."""
     orders = load_orders()
     order = find_order(orders, order_id)
     if not order or order.get("status") != "failed_api":
@@ -4357,7 +4409,7 @@ def retry_failed_order(order_id):
     if not _is_retryable_failure(order):
         return False
     count = int(order.get("auto_retry_count") or 0)
-    if count >= AUTO_RETRY_MAX:
+    if count >= AUTO_RETRY_MAX and not restock:
         return False
     # Cek saldo + stok dulu (jangan proses kalau tidak cukup).
     acc = mm_get_account()
@@ -4380,13 +4432,22 @@ def retry_failed_order(order_id):
     order["status"] = "placing_order"
     order["placing_since"] = int(time.time())
     save_one_order(order)
-    log("auto-retry %s: percobaan ke-%s" % (order_id, count))
+    log("auto-retry %s: percobaan ke-%s%s" % (
+        order_id, count, " (restock)" if restock else ""))
     # Notifikasi ke admin setiap percobaan retry, supaya Sendy tahu bot
     # sedang coba lagi (Sendy 1 Des 2026 20:09 WIB). Cantumkan juga nomor
     # urut harian supaya dia tahu ini orderan ke-berapa hari ini
     # (Sendy 1 Des 2026 20:11 WIB).
     _dno = order.get("daily_no")
-    if _dno:
+    if restock and count > AUTO_RETRY_MAX:
+        # Percobaan restock di luar hitungan normal (hitungan sudah
+        # maks sebelum percobaan ini): pesannya dibedakan supaya admin
+        # tidak bingung melihat "percobaan ke-6 dari 5".
+        if _dno:
+            send_message(ADMIN_CHAT_ID, "🔄 Retry restock order %s (♻️🔁Nomor order : #%s, stok sudah kembali, percobaan tambahan setelah %sx gagal)..." % (order_id, _dno, AUTO_RETRY_MAX))
+        else:
+            send_message(ADMIN_CHAT_ID, "🔄 Retry restock order %s (stok sudah kembali, percobaan tambahan setelah %sx gagal)..." % (order_id, AUTO_RETRY_MAX))
+    elif _dno:
         send_message(ADMIN_CHAT_ID, "🔄 Auto-retry order %s (♻️🔁Nomor order : #%s, percobaan ke-%s dari %s)..." % (order_id, _dno, count, AUTO_RETRY_MAX))
     else:
         send_message(ADMIN_CHAT_ID, "🔄 Auto-retry order %s (percobaan ke-%s dari %s)..." % (order_id, count, AUTO_RETRY_MAX))
@@ -4553,7 +4614,12 @@ def retry_failed_order(order_id):
     save_one_order(order)
     log("auto-retry %s: gagal lagi (%s), hitungan %s/%s" % (
         order_id, order["api_error"][:80], count, AUTO_RETRY_MAX))
-    if count >= AUTO_RETRY_MAX:
+    # Kabar "sudah habis" ke admin hanya sekali per order (flag
+    # retry_exhausted_notified): percobaan restock yang gagal lagi
+    # tidak boleh mengirim kabar yang sama berulang-ulang.
+    if count >= AUTO_RETRY_MAX and not order.get("retry_exhausted_notified"):
+        order["retry_exhausted_notified"] = True
+        save_one_order(order)
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         _paid_total = order.get("karuhun_amount") or order.get("manual_total") or 0
@@ -4572,6 +4638,70 @@ def retry_failed_order(order_id):
                          order_id, count, order["api_error"][:100],
                          _buyer_label, rp(_paid_total), _via_refund, _via_refund))
     return False
+
+
+def retry_failed_orders_on_restock(restocked_pids):
+    """Coba lagi SEMUA order gagal berbayar untuk produk yang baru
+    restock (dipicu sync_stock_once saat transisi efektif 0 -> >0).
+    Balik jumlah order yang dicoba/diantar (bukan jumlah yang berhasil).
+    - failed_api + error retryable -> retry_failed_order(restock=True):
+      jalan juga kalau hitungan normal sudah 5x (kasus darkexxxs,
+      2 Des 2026). Percobaan restock tetap dihitung.
+    - failed_stock (data lama, sebelum S2 parkir ke awaiting_admin)
+      -> parkir ke awaiting_admin + auto_paid lalu antre ke fulfill
+      worker (jalur normal, klaim atomik K1); loop paid-waiting
+      60 detik juga akan menjemputnya.
+    - Produk yang masih 0, order belum bayar, error tidak retryable,
+      dan status lain tidak disentuh. Satu panggilan = satu episode
+      restock; sync berikut tidak memanggil lagi karena snapshot sudah
+      menyimpan stok baru (tidak ada transisi)."""
+    restocked = set(restocked_pids or [])
+    if not restocked:
+        return 0
+    try:
+        orders = load_orders()
+    except Exception as e:
+        log("retry restock: gagal muat orders (%s)" % e)
+        return 0
+    tried = 0
+    for order in list(orders):
+        try:
+            if not _is_paid_order(order):
+                continue
+            if (order.get("product") or "") not in restocked:
+                continue
+            _oid = order.get("order_id")
+            if not _oid:
+                continue
+            if order.get("status") == "failed_api":
+                if not _is_retryable_failure(order):
+                    continue
+                log("retry restock %s: stok %s kembali, coba lagi (hitungan %s/%s)" % (
+                    _oid, order.get("product"),
+                    int(order.get("auto_retry_count") or 0), AUTO_RETRY_MAX))
+                if retry_failed_order(_oid, restock=True):
+                    log("retry restock %s: BERHASIL" % _oid)
+                tried += 1
+            elif order.get("status") == "failed_stock":
+                fresh = find_order(load_orders(), _oid)
+                if not fresh or fresh.get("status") != "failed_stock":
+                    continue
+                if fresh.get("delivery_parked"):
+                    continue
+                fresh["status"] = "awaiting_admin"
+                fresh["auto_paid"] = True
+                fresh["stock_waiting"] = True
+                if not fresh.get("paid_source"):
+                    fresh["paid_source"] = ("karuhun" if fresh.get("karuhun_amount") else "admin")
+                save_one_order(fresh)
+                log("retry restock %s: failed_stock lama diparkir ke awaiting_admin, diantrekan ke worker" % _oid)
+                if _queue_fulfill(_oid, fresh.get("paid_source") or "karuhun"):
+                    tried += 1
+        except Exception as e:
+            log("retry restock %s error: %s" % (order.get("order_id"), e))
+    if tried:
+        log("retry restock selesai: %s order dicoba untuk produk %s" % (tried, sorted(restocked)))
+    return tried
 
 
 def failed_order_retry_loop():
@@ -8771,8 +8901,10 @@ def main():
             save_orders(_orders)
     except Exception:
         pass
+    _RESTOCK_RETRY_ENABLED[0] = True
     threading.Thread(target=stock_sync_loop, daemon=True).start()
     log("stock sync jalan tiap %s detik" % STOCK_SYNC_INTERVAL)
+    log("retry saat restock aktif: order gagal berbayar langsung dicoba lagi begitu stok kembali")
     threading.Thread(target=daily_summary_loop, daemon=True).start()
     log("ringkasan harian jalan tiap 07.00 WIB")
     threading.Thread(target=stale_order_sweep_loop, daemon=True).start()
