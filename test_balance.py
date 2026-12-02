@@ -552,6 +552,30 @@ check("H11: fulfill reseller balance < need -> credited + refunded",
       store_o["ORD-H11"]["status"] == "refunded"
       and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H11"]))
 
+# I: layar QRIS Karuhun TANPA tombol Batalkan (Sendy, 3 Des 2026
+# 01:23 WIB: "Hapus tombol Batalkan saja"). QRIS sudah ada countdown
+# 15 menit yang otomatis membatalkan kalau tidak dibayar, dan order
+# yang belum dibayar tetap bisa dibatalkan lewat /batal / menu order.
+# Yang tetap ada: teks "Ketik /batal" di caption QRIS + tombol
+# "Salin Nominal" + perintah /batal itu sendiri.
+reset_all()
+b.ORDERS_FILE = "/tmp/test_balance_orders_qris.json"
+b._save_json(b.ORDERS_FILE, [])
+_q_order = {"order_id": "ORD-QRIS-NOBTN", "product_name": "GSuite Regular 1 Hari",
+            "quantity": 10, "status": "awaiting_payment_choice",
+            "buyer_chat_id": CHAT, "buyer_username": "tester"}
+_q_ok = b.show_karuhun_qris(CHAT, _q_order, [_q_order])
+check("I1: QRIS Karuhun terkirim, awaiting_karuhun, tanpa pesan Batalkan",
+      _q_ok is True
+      and _q_order["status"] == "awaiting_karuhun"
+      and _q_order.get("qris_buttons_message_id") is None
+      and not any("Tekan Batalkan" in t for _, t in sent),
+      repr((_q_order.get("status"), _q_order.get("qris_buttons_message_id"), sent)))
+check("I2: caption QRIS tetap ada teks /batal + Total Bayar terkirim",
+      any("Ketik /batal" in t for _, t in sent)
+      and any("Total Bayar" in t for _, t in sent),
+      repr(sent))
+
 print()
 print("PASS %s, FAIL %s" % (len(PASS), len(FAIL)))
 if FAIL:
