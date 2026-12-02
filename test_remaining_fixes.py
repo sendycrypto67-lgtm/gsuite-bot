@@ -454,6 +454,12 @@ check("F4 katalog kosong -> stok tampil '-'",
 _txt_cap = b.build_daily_summary_text(1, 4210, "2 Des", 76000, _prods)
 check("F4 stok dibatasi saldo (76000//150=506)",
       "1 Hari 506" in _txt_cap and "Hotmail 95" in _txt_cap, "got %r" % _txt_cap)
+# Untung bersih harian (3 Des 2026, permintaan Sendy): pemasukan - modal.
+_txt_u = b.build_daily_summary_text(3, 12630, "2 Des", 1000000, _prods, 9000)
+check("F4 untung bersih tampil (12630-9000=3630)",
+      "untung bersih Rp3.630" in _txt_u, "got %r" % _txt_u)
+check("F4 tanpa modal -> teks lama tanpa untung bersih",
+      "untung bersih" not in _txt, "got %r" % _txt)
 # send_daily_summary ujung-ke-ujung (stub data + Telegram).
 # "Sekarang" = 3 Des 08:00 WIB -> kemarin = 2 Des WIB
 # (2 Des 00:00..24:00 WIB = 1 Des 17:00 UTC .. 2 Des 17:00 UTC).
@@ -461,7 +467,7 @@ _now_sum = calendar.timegm((2026, 12, 3, 1, 0, 0))  # 3 Des 08:00 WIB
 b.ORDERS_FILE = os.path.join(tmpdir, "orders_sum.json")
 _o_y = {"order_id": "GSB-Y1", "status": "done", "buyer_chat_id": 1,
         "created_at": calendar.timegm((2026, 12, 2, 3, 0, 0)),  # 2 Des 10:00 WIB
-        "pay_total": 4210, "karuhun_amount": 4211}
+        "pay_total": 4210, "karuhun_amount": 4211, "modal_total": 3000}
 _o_today = {"order_id": "GSB-T1", "status": "done", "buyer_chat_id": 2,
             "created_at": calendar.timegm((2026, 12, 3, 0, 0, 0)),  # 3 Des 07:00 WIB
             "pay_total": 2105, "karuhun_amount": 2106}
@@ -479,6 +485,8 @@ check("F4 summary terkirim ke admin",
 _msg = sent_s[0][1] if sent_s else ""
 check("F4 hanya order done kemarin dihitung (1 order, Rp4.210)",
       "1 order selesai" in _msg and "Rp4.210" in _msg, "got %r" % _msg)
+check("F4 untung bersih di summary (4210-3000=1210)",
+      "untung bersih Rp1.210" in _msg, "got %r" % _msg)
 check("F4 label kemarin benar", "(2 Des)" in _msg, "got %r" % _msg)
 check("F4 stok + saldo di summary",
       "Rp1.000.000" in _msg and "1 Hari 917" in _msg, "got %r" % _msg)
@@ -489,6 +497,8 @@ b.send_daily_summary(now=_now_sum)
 check("F4 0 order kemarin tetap kirim",
       len(sent_s) == 1 and "0 order selesai" in sent_s[0][1],
       "sent=%s" % [t[:60] for _, t in sent_s])
+check("F4 0 order -> untung bersih Rp0",
+      "untung bersih Rp0" in sent_s[0][1], "sent=%s" % [t for _, t in sent_s])
 
 # ---------- REVIEW 2 Des 2026: 8 perbaikan (R1-R8) ----------
 _tmpdir2 = tempfile.mkdtemp()
