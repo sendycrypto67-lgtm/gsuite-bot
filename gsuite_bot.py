@@ -45,8 +45,8 @@ TAMPILAN (UI baru 29 Nov 2026, API_EXPLORATION_20261129.md):
 
 HARGA JUAL DIPUTUSKAN SENDY 29 NOV 2026 (markup ~33% dari modal):
   - Regular 1 Hari Rp200/akun (modal 150, untung 50, 33,3%).
-  - Regular 3 Hari Rp450/akun (modal 350, untung 100, 28,6%).
-  - Regular 7 Hari Rp750/akun (modal 550, untung 200, 36,4%).
+  - Regular 3 Hari Rp470/akun (modal 350, untung 120, 34,3%).
+  - Regular 7 Hari Rp800/akun (modal 550, untung 250, 45,5%).
   - Hotmail Rp1.050/akun (modal 800, untung 250, 31,2%, min 200).
   - YouTube B 35 Hari: jual Rp2.100/akun (modal 2.000) tapi sedang
     maintenance di supplier, jadi TIDAK dijual sampai tersedia lagi.
@@ -177,8 +177,8 @@ PRODUCTS_URL = MM_BASE + "/products"
 # TIDAK PERNAH ditampilkan ke pembeli.
 SELL_PRICE_PER_ACCOUNT = {
     "regular_1d": 200,      # jual 200/akun (modal 150, untung 50, 33,3%)
-    "regular_3d": 450,      # jual 450/akun (modal 350, untung 100, 28,6%)
-    "regular_7d": 750,      # jual 750/akun (modal 550, untung 200, 36,4%)
+    "regular_3d": 470,      # jual 470/akun (modal 350, untung 120, 34,3%)
+    "regular_7d": 800,      # jual 800/akun (modal 550, untung 250, 45,5%)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
     "hotmail": 1050,        # jual 1050/akun (modal 800, untung 250, 31,2%)
 }
@@ -216,7 +216,7 @@ PROMO10_FALLBACK_QTY = 20
 # pengguna baru yang beli 10 pcs (hanya qty 10, hanya pengguna baru,
 # hanya produk Regular). Untung dikurangi sedikit dari normal
 # (~30% jadi ~29%): 1 Hari 190 (normal 200, modal 150), 3 Hari 440
-# (normal 450, modal 350), 7 Hari 740 (normal 750, modal 550).
+# (normal 470, modal 350), 7 Hari 740 (normal 800, modal 550).
 # MODAL TIDAK BERUBAH: biaya topup 7% dan cek saldo/stok tetap dari
 # modal; hanya harga jual per akun yang turun. Hemat Rp100 per 10 pcs
 # (total bayar 1 Hari Rp2.005, 3 Hari Rp4.645, 7 Hari Rp7.785).
@@ -5927,8 +5927,8 @@ def welcome_text(chat_id, username, products):
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
               "◈ Regular 1 Hari: <b>%s</b> ⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
-              "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 25%%)</i></b> ⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
-              "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat 46%%)</i></b> ⚡⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
+              "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 22%%)</i></b> ⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
+              "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat 43%%)</i></b> ⚡⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
               "◈ Hotmail/Outlook: mulai <b>%s</b> 📬" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
               "",
               "<blockquote>✦ Statistik ❞</blockquote>",
