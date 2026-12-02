@@ -1,6 +1,6 @@
-# Eksplorasi Bot MM PROJECT GSuite (UI BARU) — 29 Nov 2026, 20:48-20:51 WIB
+# Eksplorasi tampilan & API GSuite (UI baru) — 29 Nov 2026, 20:48-20:51 WIB
 
-Sumber: penjelajahan read-only @mmproject_gsuite_bot di Telegram Web.
+Sumber: penjelajahan read-only di Telegram Web.
 Tidak ada order, pembayaran, konfirmasi, atau perubahan setting.
 Menu Perpanjang tidak dibuka. GSuite X Payment tidak dibuka.
 Akun: @Sennn_67, ID 581445854, Total Transaksi Rp39.500, Tier Bronze.
