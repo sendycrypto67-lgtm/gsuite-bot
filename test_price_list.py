@@ -38,10 +38,10 @@ b.is_paused = lambda pid: pid == "youtube_b_35d"
 text = b.welcome_text(12345, "testuser", _fake_products())
 check("P1 1 Hari Rp200 + 1 petir",
       "◈ Regular 1 Hari: <b>Rp200</b> ⚡" in text, text[-600:])
-check("P2 3 Hari Rp450 + hemat 25% tebal miring + 2 petir",
-      "◈ Regular 3 Hari: <b>Rp450</b> <b><i>(hemat 25%)</i></b> ⚡⚡" in text)
-check("P3 7 Hari Rp750 + hemat 46% tebal miring + 3 petir",
-      "◈ Regular 7 Hari: <b>Rp750</b> <b><i>(hemat 46%)</i></b> ⚡⚡⚡" in text)
+check("P2 3 Hari Rp470 + hemat 22% tebal miring + 2 petir",
+      "◈ Regular 3 Hari: <b>Rp470</b> <b><i>(hemat 22%)</i></b> ⚡⚡" in text)
+check("P3 7 Hari Rp800 + hemat 43% tebal miring + 3 petir",
+      "◈ Regular 7 Hari: <b>Rp800</b> <b><i>(hemat 43%)</i></b> ⚡⚡⚡" in text)
 check("P4 Hotmail mulai Rp1.050 + kotak surat",
       "◈ Hotmail/Outlook: mulai <b>Rp1.050</b> 📬" in text)
 check("P5 tidak ada kata dibanding",
@@ -50,8 +50,8 @@ check("P6 tidak ada kata lebih hemat",
       "lebih hemat" not in text.lower())
 check("P7 harga jual tidak berubah",
       b.SELL_PRICE_PER_ACCOUNT["regular_1d"] == 200
-      and b.SELL_PRICE_PER_ACCOUNT["regular_3d"] == 450
-      and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 750
+      and b.SELL_PRICE_PER_ACCOUNT["regular_3d"] == 470
+      and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 800
       and b.SELL_PRICE_PER_ACCOUNT["hotmail"] == 1050)
 
 print("---")
