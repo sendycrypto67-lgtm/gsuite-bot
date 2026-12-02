@@ -5,8 +5,8 @@ update real-time, akun langsung dikirim setelah pembayaran berhasil.
 
 ## Harga
 - Regular 1 Hari: Rp200 per akun
-- Regular 3 Hari: Rp450 per akun
-- Regular 7 Hari: Rp750 per akun
+- Regular 3 Hari: Rp470 per akun
+- Regular 7 Hari: Rp800 per akun
 - Hotmail/Outlook: Rp1.050 per akun
 
 Jumlah pembelian Regular: 10 / 20 / 50 / 100 / 200 / 300 / 500 akun.
