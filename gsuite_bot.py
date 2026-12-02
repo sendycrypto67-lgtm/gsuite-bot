@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Bot GSuite reseller @Bahangarapan_bot - meniru bot supplier @mmproject_gsuite_bot.
+"""Bot pembelian GSuite @Bahangarapan_bot.
 
-Dibangun 27 Nov 2026 untuk VPS Altare (container proot, tanpa systemd/docker).
-Pola sama seperti vps_bot.py (Ngopibang): Python stdlib saja (urllib, json),
-polling getUpdates, tanpa library telegram.
+Bot Telegram untuk pembelian akun GSuite otomatis: Python stdlib saja
+(urllib, json), polling getUpdates, tanpa library telegram.
 
-REBUILD 28 Nov 2026: duplikat 100% @mmproject_gsuite_bot, update real-time.
-TAMPILAN (meniru @mmproject_gsuite_bot, UI BARU 29 Nov 2026,
-MM_EXPLORATION_20261129.md):
+REBUILD 28 Nov 2026: bot pembelian GSuite @Bahangarapan_bot, update real-time.
+TAMPILAN (UI baru 29 Nov 2026, API_EXPLORATION_20261129.md):
   - /start: foto banner (banner.jpg, "BELI GSUITE PREMIUM") + caption
     "Halo {nama} ✦" + tanggal WIB + "✦ BELI GSUITE PREMIUM" + info user
     (Username, ID, Total Transaksi, Tier) + seksi Stok (angka polos) +
