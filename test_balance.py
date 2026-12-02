@@ -11,13 +11,21 @@ sqlite, this bot is sync + urllib + JSON on Python 3.8):
   paid total (unique code 1-99 goes to ShopeePay, not to balance).
   Credit exactly once per Karuhun transactionId.
 - Pay with balance: debit FIRST (atomic, idempotent per order), then
-  fulfill through the existing machinery (atomic claim, idempotency,
-  retry). QRIS-per-order flow is unchanged.
-- Auto refund to balance (balance-paid orders ONLY): full refund on
-  terminal failure, partial refund for failed accounts only (failed x
-  sell price), delivered accounts still sent. Refund exactly once.
-- Pending balance orders resume after restart via the existing
-  paid-waiting (60s) / auto-retry (15 min) / restock-retry loops.
+  fulfill through the existing machinery (atomic claim, idempotency).
+  QRIS-per-order flow is unchanged (QRIS money is credited to the
+  wallet as store credit if the order fails, not refunded in cash).
+- Auto credit to wallet (ALL paid orders, Sendy 2 Des 2026 23:09 WIB:
+  "tidak ada retry lagi"): full credit on terminal failure (balance
+  orders: amount debited; QRIS orders: karuhun_amount as store
+  credit), partial credit for failed accounts only (failed x sell
+  price), delivered accounts still sent. Credit exactly once.
+- Kalau status order belum jelas (502/timeout): poll dulu sampai
+  status terminal, JANGAN kredit sebelum itu. Kalau akhirnya
+  failed/partial, kredit langsung. Kalau success, kirim akun.
+- Pending paid orders resume after restart via paid-waiting (60s)
+  / sapuan order gagal (dulu auto-retry 15 menit, kini kredit dompet)
+  / sapuan-saat-restock. Tidak ada lagi order MM baru untuk order
+  yang sudah gagal.
 """
 import os
 import sys
@@ -112,7 +120,7 @@ def reset_all():
 
 
 def balance_order(oid, status="awaiting_payment_choice", paid_via_balance=False,
-                  manual_total=2005, sell_each=190, qty=10):
+                  manual_total=2005, sell_each=190, qty=10, **extra):
     o = {"order_id": oid, "status": status, "product": "regular_1d",
          "product_name": "GSuite Regular 1 Hari", "quantity": qty,
          "modal_total": 1500, "sell_each": sell_each,
@@ -120,6 +128,7 @@ def balance_order(oid, status="awaiting_payment_choice", paid_via_balance=False,
          "pay_total": manual_total, "buyer_username": "tester",
          "buyer_chat_id": 111, "tipe": "acak", "req_password": None,
          "_v": 1}
+    o.update(extra)
     if paid_via_balance:
         o["paid_via_balance"] = True
         o["payment_method"] = "balance"
@@ -190,9 +199,9 @@ check("C2: second refund call is no-op",
       and b.get_user_balance(CHAT) == 7005, repr(b.get_user_balance(CHAT)))
 o2 = balance_order("ORD-R2", status="failed_api", paid_via_balance=False)
 store_o["ORD-R2"] = dict(o2)
-check("C3: QRIS order never gets balance refund",
-      b._refund_balance_order(o2, 2005, "gagal total") is False
-      and b.get_user_balance(CHAT) == 7005, repr(b.get_user_balance(CHAT)))
+check("C3: QRIS order also gets wallet credit (store credit, not cash)",
+      b._refund_balance_order(o2, 2005, "gagal total") is True
+      and b.get_user_balance(CHAT) == 9010, repr(b.get_user_balance(CHAT)))
 o3 = balance_order("ORD-R3", status="failed_api", paid_via_balance=True)
 store_o["ORD-R3"] = dict(o3)
 check("C4: terminal refund sets status refunded + notifies buyer",
@@ -234,10 +243,11 @@ check("C8: accounts_failed=3 -> refund 3x200 even with 7 accounts",
 o7 = balance_order("ORD-R7", status="done", paid_via_balance=False,
                    sell_each=200, qty=10, manual_total=2000)
 store_o["ORD-R7"] = dict(o7)
-check("C9: partial refund never touches QRIS orders",
+check("C9: partial refund also credits QRIS orders (store credit)",
       b._balance_partial_refund(o7, {"accounts_created": 8,
-                                     "accounts": ["a"] * 8}) == 0
-      and b.get_user_balance(CHAT) == bal_before + 1000)
+                                     "accounts": ["a"] * 8}) == 400
+      and b.get_user_balance(CHAT) == bal_before + 1400,
+      repr(b.get_user_balance(CHAT)))
 
 # ================= D. pay with balance =================
 reset_all()
@@ -335,18 +345,20 @@ store_o["ORD-F1"] = dict(o)
 check("F1: paid-waiting retry picks up balance order after restart",
       b.paid_waiting_retry_once() is None
       and ("ORD-F1", "balance") in queue_calls, repr(queue_calls))
-# failed_balance balance order resumes when reseller balance is enough.
+# failed_balance balance order is credited + closed, never resumed
+# (Sendy 2 Des 2026 23:09: tidak ada retry lagi).
 reset_all()
 o = balance_order("ORD-F2", status="failed_balance", paid_via_balance=True)
 store_o["ORD-F2"] = dict(o)
+b._find_unclaimed_mm_order = lambda order, orders: None
 b.load_balance_snapshot = lambda: 100000
 b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
 b.paid_waiting_retry_once()
-check("F2: failed_balance balance order resumes with paid_source=balance",
-      store_o["ORD-F2"]["status"] == "awaiting_admin"
-      and store_o["ORD-F2"].get("paid_source") == "balance"
-      and ("ORD-F2", "balance") in queue_calls,
-      repr((store_o["ORD-F2"], queue_calls)))
+check("F2: failed_balance balance order credited + closed, not resumed",
+      store_o["ORD-F2"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2005
+      and ("ORD-F2", "balance") not in queue_calls,
+      repr((store_o["ORD-F2"], queue_calls, b.get_user_balance(CHAT))))
 
 # ================= G. menu / profile show balance =================
 reset_all()
@@ -364,6 +376,181 @@ sent.clear()
 b.show_profil(CHAT, "tester")
 check("G2: profile shows balance",
       any("25.000" in t for _, t in sent), repr(sent))
+
+# ================= H. no-retry policy (Sendy 2 Des 2026 23:09 WIB) =====
+# Gagal terminal -> kredit dompet langsung, order ditutup, TIDAK ada
+# lagi order MM baru (tidak ada auto-retry 15 menit, tidak ada
+# retry-saat-restock). Polling trx yang masih processing sampai
+# terminal tetap jalan (itu menunggu, bukan retry).
+def _h_order(oid, **kw):
+    o = balance_order(oid, **kw)
+    store_o[oid] = o  # same object: later field tweaks are visible
+    return o
+
+
+b.fade_order_admin_msgs = lambda order: None
+b.fade_qris = lambda chat_id, order=None: None
+b.deliver_accounts = lambda order: True
+# Section G stubbed find_product to None; restore the real one so
+# fulfill can see the (stubbed) catalog.
+b.find_product = lambda products, pid: next(
+    (p for p in (products or []) if p.get("id") == pid), None)
+_orig_sleep = time.sleep
+
+# H1: QRIS failed_api tanpa trx, tidak ada order MM nyangkut ->
+# kredit karuhun_amount, status refunded, TIDAK ada mm_create.
+reset_all()
+mm_calls = []
+b.mm_create_order = lambda *a, **k: mm_calls.append(a) or {"ok": True, "json": {}}
+b._find_unclaimed_mm_order = lambda order, orders: None
+_h_order("ORD-H1", status="failed_api", paid_via_balance=False,
+         karuhun_amount=2010, manual_total=2005)
+check("H1: QRIS failed no-trx -> wallet credited 2010, refunded, no MM create",
+      b.retry_failed_order("ORD-H1") is True
+      and store_o["ORD-H1"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2010
+      and mm_calls == []
+      and any("masuk ke dompet kamu" in t for _, t in sent),
+      repr((store_o["ORD-H1"], b.get_user_balance(CHAT), mm_calls)))
+# H2: QRIS partial via _balance_partial_refund -> kredit akun gagal.
+reset_all()
+_h_order("ORD-H2", status="done", paid_via_balance=False,
+         sell_each=190, qty=10, manual_total=2005)
+check("H2: QRIS partial 8/10 -> credit 2x190 store credit",
+      b._balance_partial_refund(store_o["ORD-H2"],
+                                {"accounts_created": 8, "accounts": ["a"] * 8}) == 380
+      and b.get_user_balance(CHAT) == 380,
+      repr(b.get_user_balance(CHAT)))
+# H3: trx poll "failed" -> kredit; H4: poll "done" -> kirim, tanpa
+# kredit; H5: poll "processing" -> False, tanpa kredit, tetap
+# failed_api (sleep di-stub supaya tes tidak menunggu 15x20 detik).
+reset_all()
+b._find_unclaimed_mm_order = lambda order, orders: None
+b._poll_mm_order_once = lambda tid: ("failed", {
+    "status": "failed", "trx_id": tid,
+    "error": {"code": "provision_incomplete", "message": "0/10"}})
+_h_order("ORD-H3", status="failed_api", paid_via_balance=False,
+         karuhun_amount=2010, manual_total=2005, trx_id="RS-H3")
+check("H3: QRIS failed_api trx poll failed -> credited 2010",
+      b.retry_failed_order("ORD-H3") is True
+      and store_o["ORD-H3"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H3"]))
+reset_all()
+b._poll_mm_order_once = lambda tid: ("done", {
+    "status": "success", "trx_id": tid,
+    "accounts": ["a%d@test.com:pw" % i for i in range(10)],
+    "accounts_created": 10, "bonus_accounts": 0, "password": "pw",
+    "domain": "gommeil.com", "expires_at": "2026-12-03",
+    "charged": 1500, "refunded": 0})
+_h_order("ORD-H4", status="failed_api", paid_via_balance=False,
+         karuhun_amount=2010, manual_total=2005, trx_id="RS-H4")
+check("H4: QRIS failed_api trx poll done -> delivered, no credit",
+      b.retry_failed_order("ORD-H4") is True
+      and store_o["ORD-H4"]["status"] == "done"
+      and b.get_user_balance(CHAT) == 0
+      and any("PESANAN API BERHASIL" in t for _, t in sent),
+      repr((store_o["ORD-H4"], b.get_user_balance(CHAT))))
+reset_all()
+time.sleep = lambda s: None
+try:
+    b._poll_mm_order_once = lambda tid: ("processing", {"status": "processing"})
+    _h_order("ORD-H5", status="failed_api", paid_via_balance=False,
+             karuhun_amount=2010, manual_total=2005, trx_id="RS-H5")
+    check("H5: trx still processing -> False, no credit, stays failed_api",
+          b.retry_failed_order("ORD-H5") is False
+          and store_o["ORD-H5"]["status"] == "failed_api"
+          and b.get_user_balance(CHAT) == 0,
+          repr((store_o["ORD-H5"], b.get_user_balance(CHAT))))
+finally:
+    time.sleep = _orig_sleep
+# H6: order MM nyangkut (502 saat create) diadopsi + dipoll, bukan
+# dikredit buta.
+reset_all()
+b._find_unclaimed_mm_order = lambda order, orders: {
+    "trx_id": "RS-ADOPT", "quantity": 10}
+b._poll_mm_order_once = lambda tid: ("failed", {
+    "status": "failed", "trx_id": tid,
+    "error": {"code": "provision_incomplete", "message": "0/10"}})
+_h_order("ORD-H6", status="failed_api", paid_via_balance=False,
+         karuhun_amount=2010, manual_total=2005)
+check("H6: unclaimed MM order adopted + polled failed -> credited",
+      b.retry_failed_order("ORD-H6") is True
+      and store_o["ORD-H6"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H6"]))
+# H7: restock sweep mengkredit failed_stock, bukan membuat order MM.
+reset_all()
+mm_calls = []
+b.mm_create_order = lambda *a, **k: mm_calls.append(a) or {"ok": True, "json": {}}
+b._find_unclaimed_mm_order = lambda order, orders: None
+_h_order("ORD-H7", status="failed_stock", paid_via_balance=False,
+         karuhun_amount=2010, manual_total=2005)
+b.retry_failed_orders_on_restock(["regular_1d"])
+check("H7: restock sweep credits failed_stock, no MM create",
+      store_o["ORD-H7"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2010 and mm_calls == [],
+      repr((store_o["ORD-H7"], mm_calls)))
+# H8: fulfill stok 0 -> kredit dompet + tutup (bukan parkir).
+reset_all()
+b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
+b.get_products = lambda force=False: [
+    {"id": "regular_1d", "stock": 0, "raw_stock": 0, "available": False,
+     "price_per_account": 150, "name": "Regular 1 Hari"}]
+o = _h_order("ORD-H8", status="awaiting_admin", paid_via_balance=False,
+             karuhun_amount=2010, manual_total=2005)
+o["new_order_notified"] = True
+o["paid_source"] = "karuhun"
+b._fulfill_paid_order_inner("ORD-H8", "karuhun")
+check("H8: fulfill stock 0 -> refunded + wallet credited 2010",
+      store_o["ORD-H8"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2010
+      and any("masuk ke dompet kamu" in t for _, t in sent),
+      repr((store_o["ORD-H8"], b.get_user_balance(CHAT))))
+# H9: fulfill mm_create gagal non-retryable (out_of_stock) -> kredit.
+reset_all()
+b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
+b.get_products = lambda force=False: [
+    {"id": "regular_1d", "stock": 100, "raw_stock": 100, "available": True,
+     "price_per_account": 150, "name": "Regular 1 Hari"}]
+b.mm_create_order = lambda *a, **k: {
+    "ok": False, "json": {"error": {"code": "out_of_stock",
+                                    "message": "stok habis"}}}
+o = _h_order("ORD-H9", status="awaiting_admin", paid_via_balance=False,
+             karuhun_amount=2010, manual_total=2005)
+o["new_order_notified"] = True
+o["paid_source"] = "karuhun"
+o["processing_message_id"] = 55
+b._fulfill_paid_order_inner("ORD-H9", "karuhun")
+check("H9: fulfill mm_create non-retryable fail -> credited + refunded",
+      store_o["ORD-H9"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H9"]))
+# H10: fulfill mm_create 5xx (status belum jelas) -> JANGAN kredit,
+# tetap failed_api, pembeli dikabari status dicek.
+reset_all()
+b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
+b.mm_create_order = lambda *a, **k: {
+    "ok": False, "json": {"error": {"code": "http_502", "message": ""}}}
+o = _h_order("ORD-H10", status="awaiting_admin", paid_via_balance=False,
+             karuhun_amount=2010, manual_total=2005)
+o["new_order_notified"] = True
+o["paid_source"] = "karuhun"
+o["processing_message_id"] = 56
+b._fulfill_paid_order_inner("ORD-H10", "karuhun")
+check("H10: fulfill mm_create 5xx -> failed_api, no credit, 'dicek'",
+      store_o["ORD-H10"]["status"] == "failed_api"
+      and b.get_user_balance(CHAT) == 0
+      and any("mengecek statusnya" in t for _, t in sent),
+      repr((store_o["ORD-H10"], b.get_user_balance(CHAT), sent)))
+# H11: fulfill saldo reseller kurang -> kredit dompet + tutup.
+reset_all()
+b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100}}}
+o = _h_order("ORD-H11", status="awaiting_admin", paid_via_balance=False,
+             karuhun_amount=2010, manual_total=2005)
+o["new_order_notified"] = True
+o["paid_source"] = "karuhun"
+b._fulfill_paid_order_inner("ORD-H11", "karuhun")
+check("H11: fulfill reseller balance < need -> credited + refunded",
+      store_o["ORD-H11"]["status"] == "refunded"
+      and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H11"]))
 
 print()
 print("PASS %s, FAIL %s" % (len(PASS), len(FAIL)))
