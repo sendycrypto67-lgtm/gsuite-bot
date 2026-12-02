@@ -213,7 +213,13 @@ while not b._FULFILL_QUEUE.empty():
 check("T3 delivery-parked not queued", not b._queue_fulfill("GSB-DP1", "karuhun"))
 check("T3 delivery-parked fulfill refused", not b.fulfill_paid_order("GSB-DP1", "karuhun"))
 
-# ---------- S2: stock-out parks order (not terminal failed_stock) ----------
+# ---------- S2: stock-out during confirm -> wallet credit (Sendy 2 Des 2026 23:09) ----------
+# DULU: order berbayar diparkir ke awaiting_admin + auto_paid (stock_waiting)
+# supaya dicoba lagi begitu stok kembali. KINI: tidak ada retry lagi —
+# stok habis saat order diproses = gagal terminal: uang pembeli langsung
+# masuk dompet (kredit toko), order ditutup sebagai refunded.
+# (Balances ditulis ke file tmp supaya tes tidak menyentuh balances.json asli.)
+b.USER_BALANCES_FILE = os.path.join(tmpdir, "balances3.json")
 sent = []
 b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent.append((cid, text)) or {"ok": True}
 b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
@@ -224,32 +230,44 @@ b.ORDERS_FILE = os.path.join(tmpdir, "orders3.json")
 _o = {"order_id": "GSB-S2", "status": "placing_order", "buyer_chat_id": 123,
       "buyer_username": "u", "product": "regular_1d", "product_name": "Regular 1 Hari",
       "quantity": 10, "modal_total": 1500, "manual_total": 2105, "sell_total": 2000,
-      "created_at": int(time.time()), "accounts": [], "paid_source": "karuhun"}
+      "created_at": int(time.time()), "accounts": [], "paid_source": "karuhun",
+      "new_order_notified": True}
 b._save_json(b.ORDERS_FILE, [_o])
 b._fulfill_paid_order_inner("GSB-S2", "karuhun")
 _o2 = b.find_order(b.load_orders(), "GSB-S2")
-check("S2 stock-out -> awaiting_admin (not failed_stock)",
-      _o2.get("status") == "awaiting_admin", "got %s" % _o2.get("status"))
-check("S2 stock-out sets auto_paid + stock_waiting",
-      _o2.get("auto_paid") and _o2.get("stock_waiting"))
-check("S2 buyer told to wait (not cancelled)",
-      any("tetap diproses" in t for _, t in sent), "sent=%s" % [t[:60] for _, t in sent])
-check("S2 buyer message has no banned word 'ditahan'",
-      not any("ditahan" in t for _, t in sent), "sent=%s" % [t[:60] for _, t in sent])
-# stock returns -> fulfill proceeds past the gate (no longer parked)
+check("S2 stock-out -> refunded + wallet credited 2105, no 'ditahan'",
+      _o2.get("status") == "refunded"
+      and _o2.get("wallet_credited") == 2105
+      and b.get_user_balance(123) == 2105
+      and any("masuk ke dompet kamu" in t for _, t in sent)
+      and not any("ditahan" in t for _, t in sent),
+      "got %s bal=%s" % (_o2.get("status"), b.get_user_balance(123)))
+# Stok kembali, order BARU (order lama sudah refunded): mm_create gagal
+# 5xx -> status belum jelas -> tetap failed_api, TIDAK dikredit,
+# pembeli dikabari bot sedang mengecek statusnya.
 b.get_products = lambda force=False: [{"id": "regular_1d", "name": "Regular 1 Hari",
                                         "stock": 100, "raw_stock": 100, "available": True,
                                         "price_per_account": 150}]
 b.mm_create_order = lambda *a, **k: {"ok": False, "json": {"error": {"code": "http_524", "message": ""}}}
-b._fulfill_paid_order_inner("GSB-S2", "karuhun")
-_o3 = b.find_order(b.load_orders(), "GSB-S2")
-check("S2 stock back -> no longer stock_waiting, proceeds to failed_api",
-      _o3.get("status") == "failed_api" and not _o3.get("stock_waiting"),
-      "got %s waiting=%s" % (_o3.get("status"), _o3.get("stock_waiting")))
+_o2b = {"order_id": "GSB-S2B", "status": "awaiting_admin", "buyer_chat_id": 124,
+        "buyer_username": "u2", "product": "regular_1d", "product_name": "Regular 1 Hari",
+        "quantity": 10, "modal_total": 1500, "manual_total": 2005, "karuhun_amount": 2010,
+        "sell_total": 2000, "created_at": int(time.time()), "accounts": [],
+        "paid_source": "karuhun", "new_order_notified": True, "auto_paid": True}
+b._save_json(b.ORDERS_FILE, [_o2b])
+sent = []
+b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent.append((cid, text)) or {"ok": True}
+b._fulfill_paid_order_inner("GSB-S2B", "karuhun")
+_o3 = b.find_order(b.load_orders(), "GSB-S2B")
+check("S2 stock back + mm_create 5xx -> failed_api, no credit, 'dicek'",
+      _o3.get("status") == "failed_api"
+      and b.get_user_balance(124) == 0
+      and any("mengecek statusnya" in t for _, t in sent),
+      "got %s bal=%s" % (_o3.get("status"), b.get_user_balance(124)))
 
 # ---------- Cancel failed_api (race): no banned 'hubungi admin' wording ----------
 # Jalur ini hanya tercapai saat status order berubah jadi failed_api di
-# antara cek awal dan muat ulang fresh (balapan dengan retry). Pesan ke
+# antara cek awal dan muat ulang fresh (balapan dengan sapuan). Pesan ke
 # pembeli TIDAK boleh berisi 'hubungi admin' (tidak ada kanal kontak di
 # bot); permintaan batal diteruskan ke admin supaya bisa ditindaklanjuti.
 sent_cx = []
