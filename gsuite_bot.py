@@ -4893,6 +4893,106 @@ def daily_summary_loop():
             time.sleep(60)
 
 
+# ---------------- Broadcast ucapan selamat pagi ----------------
+# Sendy 3 Des 2026: broadcast otomatis tiap hari 07.00 WIB, ucapan
+# selamat pagi ke semua pembeli. 30 template (semua ada kata "bot kami",
+# disetujui Sendy 3 Des 2026), rotasi 1-30 lalu balik ke 1. Nomor urutan
+# + tanggal terakhir kirim disimpan di morning_broadcast_state.json
+# supaya restart bot tidak mengirim dobel di hari yang sama dan urutan
+# tidak balik ke 1. Template TIDAK menyebut stok dan tidak memaksa beli.
+MORNING_TEMPLATES = [
+    "😴 Akhirnya bisa bangun agak siang. Selamat pagi, nikmati harimu. Bot kami tetap standby kalau kamu butuh apa-apa. ☕",
+    "☀️ Pagi. Semoga harimu lancar, kerjaan beres semua, tidak ada drama. Bot kami di sini kalau kamu butuh akun GSuite hari ini. 😊",
+    "😄 Pagi! Kerjaan hari ini diberesin, besok bisa santai. Kalau akun GSuite kamu mau habis, bot kami siap sebelum libur. 🙌",
+    "🌤️ Pagi yang tenang. Semoga harimu damai dan sempat kumpul sama yang tersayang. Bot kami di sini menemani harimu. 🤗",
+    "🌅 Selamat pagi. Awal yang baru, fokus ke satu hal yang paling penting dulu. Kalau butuh akun GSuite buat mulai kerja, bot kami siap. 💪",
+    "☕ Pagi. Ngopi dulu, baru mulai. Semoga harimu enak. Kalau butuh akun GSuite hari ini, bot kami prosesnya cepat. ✨",
+    "😅 Pagi! Sudah setengah jalan, semangat sedikit lagi. Bot kami di sini, tinggal mampir kalau butuh akun GSuite. 🔥",
+    "💛 Pagi. Kalau harimu terasa panjang, tarik napas dulu sebentar, semua pasti beres. Akun GSuite di bot kami langsung aktif begitu bayar, tidak pakai nunggu.",
+    "🎉 Pagi! Kerjaan kelar, waktunya tarik napas. Akun GSuite di bot kami langsung aktif begitu bayar, jadi tidak pakai nunggu. 😊",
+    "🌿 Selamat pagi. Hari ini tidak usah buru-buru, nikmati saja pelan-pelan. Kalau sempat butuh akun GSuite, bot kami tetap buka. 😊",
+    "🕊️ Pagi. Semoga harimu tenang dan tidak banyak gangguan. Istirahat yang cukup ya, bot kami tetap di sini kalau kamu butuh apa-apa. 🌙",
+    "🎯 Selamat pagi. Awal yang baru lagi, susun rencana kecil hari ini dan selesaikan satu-satu. Buat yang butuh akun GSuite, bot kami prosesnya cepat. 🙌",
+    "🌼 Pagi! Suasana sudah mulai terasa santai. Semoga harimu tetap lancar. Kalau butuh akun GSuite, bot kami siap seperti biasa. 🍀",
+    "😂 Pagi! Jangan buka grup kerja sebelum sarapan, itu tips hidup. Makan dulu yang benar, bot kami sudah standby dari pagi. 🍳",
+    "📝 Pagi. Buat yang masih ngejar kerjaan, kerjakan satu-satu. Tidak usah panik, semua ada waktunya. Kalau akun GSuite habis di tengah jalan, bot kami siap. 🌿",
+    "😎 Pagi! Suasana liburan sudah terasa. Kerjaan diberesin dulu, habis itu santai. Bot kami di sini kalau kamu butuh akun GSuite buat liburan. ✨",
+    "🌸 Selamat pagi. Waktunya istirahat dan kumpul sama orang tersayang. Kalau butuh akun GSuite buat liburan, bot kami di sini. 💛",
+    "🤍 Pagi. Semoga harimu penuh hal baik dan sempat berkumpul sama keluarga. Kalau ada yang bisa bot kami bantu, tinggal mampir saja. 🏡",
+    "☀️ Pagi! Suasana liburan sudah terasa, kerjaan tetap jalan pelan-pelan. Buat pengguna baru, ada harga lebih hemat sampai 5% di bot kami. 😊",
+    "😋 Pagi! Sudah sarapan belum? Jangan kerja dengan perut kosong. Bot kami sudah standby, kalau butuh akun GSuite tinggal mampir. 🍞",
+    "🌟 Selamat pagi. Semoga harimu hangat dan penuh hal baik. Kalau butuh apa-apa, bot kami di sini, tinggal mampir saja. 🤗",
+    "🕯️ Pagi. Semoga harimu tenang dan hangat, sempat berkumpul sama orang-orang tersayang. Bot kami ikut senang menemani harimu. 💛",
+    "🎄 Pagi! Hari ini waktunya berkumpul dan berbagi cerita sama orang tersayang. Semoga harimu penuh kehangatan. Bot kami di sini kalau kamu butuh apa-apa. ❤️",
+    "😴 Pagi! Masih suasana santai, nikmati saja. Jangan buru-buru, hari ini buat istirahat. Bot kami tetap buka kalau kamu butuh akun GSuite. 🛋️",
+    "🌅 Pagi. Semoga harimu tenang. Sambil istirahat, boleh juga mikir pelan-pelan apa yang mau dicapai ke depan. Bot kami tetap di sini menemani. 🌱",
+    "📋 Selamat pagi. Tinggal beberapa hari lagi, beresin yang penting-penting saja. Kalau akun GSuite kamu habis, bot kami siap seperti biasa. 💪",
+    "☕ Pagi. Sambil ngopi, boleh mikir pelan-pelan apa yang mau dibawa ke depan. Bot kami tetap di sini kalau kamu butuh apa-apa. 🌿",
+    "🌤️ Pagi! Dua hari lagi berganti suasana baru. Semoga harimu lancar. Oh iya, saldo di bot kami bisa dipakai bayar, praktis. ✨",
+    "🙏 Selamat pagi. Terima kasih untuk semua hari yang sudah lewat. Semoga malam ini hangat dan besok penuh harapan. Bot kami di sini menemani harimu. 🌟",
+    "🌈 Pagi! Lembaran baru sudah dibuka. Semoga harimu penuh peluang baik. Kalau mau mulai tahun ini dengan akun GSuite baru, bot kami siap. ☀️",
+]
+MORNING_STATE_FILE = os.path.join(BASE_DIR, "morning_broadcast_state.json")
+
+
+def _load_morning_state():
+    """Baca state rotasi broadcast pagi (next_index + last_sent_date).
+    Rusak/hilang = mulai dari template 1."""
+    st = _load_json(MORNING_STATE_FILE, {})
+    if not isinstance(st, dict):
+        return {}
+    return st
+
+
+def _save_morning_state(state):
+    _save_json(MORNING_STATE_FILE, state)
+
+
+def morning_template_for_index(idx):
+    """Template nomor idx (0-based) dari rotasi 30; membungkus."""
+    return MORNING_TEMPLATES[int(idx) % len(MORNING_TEMPLATES)]
+
+
+def send_morning_broadcast(now=None):
+    """Kirim ucapan pagi hari ini (07.00 WIB) ke semua pembeli.
+    Pilih template dari nomor urutan tersimpan, lalu majukan nomor
+    (bungkus 30 -> 1). Pengaman tanggal: kalau hari ini sudah
+    terkirim, jangan kirim lagi (mis. bot restart sekitar jam 07.00).
+    Kembalikan (ok, gagal) atau None kalau hari ini sudah terkirim."""
+    now = int(time.time()) if now is None else int(now)
+    today = time.strftime("%Y-%m-%d", time.gmtime(now + WIB_OFFSET))
+    state = _load_morning_state()
+    if state.get("last_sent_date") == today:
+        return None
+    try:
+        idx = int(state.get("next_index") or 0)
+    except Exception:
+        idx = 0
+    text = morning_template_for_index(idx)
+    ok, fail = broadcast_message(text)
+    state["next_index"] = (idx + 1) % len(MORNING_TEMPLATES)
+    state["last_sent_date"] = today
+    _save_morning_state(state)
+    log("broadcast pagi #%s terkirim: ok %s, gagal %s" % (idx + 1, ok, fail))
+    return ok, fail
+
+
+def morning_broadcast_loop():
+    """Thread latar: kirim ucapan pagi tiap 07.00 WIB, pakai jadwal
+    yang sama dengan ringkasan harian."""
+    while True:
+        try:
+            wait = _seconds_until_next_0700_wib()
+            while wait > 0:
+                step = min(wait, 60)
+                time.sleep(step)
+                wait -= step
+            send_morning_broadcast()
+        except Exception as e:
+            log("broadcast pagi error %s" % e)
+            time.sleep(60)
+
+
 # ---------------- Batal otomatis order yang ditinggal ----------------
 # Review 2 Des 2026: order di layar pilih bayar / menunggu bukti bayar
 # yang tidak ada aktivitas selama 2 jam dibatalkan sendiri supaya
@@ -9640,6 +9740,8 @@ def main():
     log("sapuan order gagal saat restock aktif: order gagal berbayar langsung dikredit ke dompet (tidak ada retry lagi)")
     threading.Thread(target=daily_summary_loop, daemon=True).start()
     log("ringkasan harian jalan tiap 07.00 WIB")
+    threading.Thread(target=morning_broadcast_loop, daemon=True).start()
+    log("broadcast ucapan pagi jalan tiap 07.00 WIB (30 template, rotasi)")
     threading.Thread(target=stale_order_sweep_loop, daemon=True).start()
     log("batal otomatis order ditinggal jalan tiap %s detik" % STALE_ORDER_SWEEP_INTERVAL)
     threading.Thread(target=periodic_report_loop, daemon=True).start()
