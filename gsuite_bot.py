@@ -3607,7 +3607,21 @@ def is_paused(product_id):
 # Debounce broadcast restock (S1): maks 1x per jam.
 RESTOCK_BROADCAST_DEBOUNCE = 3600
 _LAST_RESTOCK_BROADCAST_AT = [0]
+# Debounce broadcast stok habis ke pembeli (Sendy 2 Des 2026):
+# maks 1x per jam, timer terpisah dari timer broadcast restock.
+STOCK_EMPTY_BROADCAST_DEBOUNCE = 3600
+_LAST_STOCK_EMPTY_BROADCAST_AT = [0]
 _FIRST_SYNC = True
+
+# Nama produk untuk pesan habis ke pembeli (teks preview yang disetujui
+# Sendy 2 Des 2026: Regular 1 Hari tampil sebagai "GSuite Regular").
+STOCK_EMPTY_DISPLAY_NAMES = {
+    "regular_1d": "GSuite Regular",
+    "regular_3d": "GSuite Regular 3 Hari",
+    "regular_7d": "GSuite Regular 7 Hari",
+    "hotmail": "Hotmail/Outlook",
+}
+_TRACKED_STOCK_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
 
 
 def sync_stock_once():
@@ -3647,6 +3661,7 @@ def sync_stock_once():
         return
     changes = []
     restocked = False
+    emptied_pids = []  # produk tracked yang baru habis, untuk broadcast ke pembeli
     for pid, cur in snap.items():
         old = prev.get(pid)
         if not old:
@@ -3659,12 +3674,24 @@ def sync_stock_once():
             changes.append("⚠️ %s habis (stok 0)." % name)
         # Tapi flag restock (pemicu broadcast) pakai stok EFEKTIF (T24).
         if (old.get("eff_stock") or 0) == 0 and (cur.get("eff_stock") or 0) > 0:
-            if pid in ("regular_1d", "regular_3d", "regular_7d", "hotmail"):
+            if pid in _TRACKED_STOCK_PRODUCTS:
                 restocked = True
+        # Flag habis (pemicu broadcast ke pembeli, Sendy 2 Des 2026)
+        # juga pakai stok EFEKTIF: supplier restock tapi saldo habis
+        # berarti pembeli tetap tidak bisa beli, jadi itu habis buat
+        # pembeli. Maintenance (available True -> False) juga habis
+        # walau stok efektifnya sudah 0 sebelumnya.
+        if pid in _TRACKED_STOCK_PRODUCTS:
+            eff_went_empty = (old.get("eff_stock") or 0) > 0 and (cur.get("eff_stock") or 0) == 0
+            became_unavailable = bool(old.get("available")) and not cur.get("available")
+            if (eff_went_empty or became_unavailable) and pid not in emptied_pids:
+                emptied_pids.append(pid)
         if not old.get("available") and cur.get("available"):
             changes.append("✅ %s bisa dibeli lagi." % name)
         elif old.get("available") and not cur.get("available"):
             changes.append("⛔ %s tidak tersedia (maintenance dari supplier)." % name)
+    emptied = [STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
+               for pid in _TRACKED_STOCK_PRODUCTS if pid in emptied_pids]
     if changes and ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID, "📦 Perubahan Stok Supplier\n\n" + "\n".join(changes))
     if restocked and not _FIRST_SYNC:
@@ -3681,6 +3708,17 @@ def sync_stock_once():
         else:
             log("restock broadcast di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_BROADCAST_AT[0]))
+    if emptied and not _FIRST_SYNC:
+        # Broadcast habis ke pembeli (Sendy 2 Des 2026): debounce sendiri
+        # 1 jam, timer terpisah dari timer broadcast restock, supaya
+        # stok yang naik turun sebentar tidak membanjiri pembeli.
+        _now = time.time()
+        if _now - _LAST_STOCK_EMPTY_BROADCAST_AT[0] >= STOCK_EMPTY_BROADCAST_DEBOUNCE:
+            _LAST_STOCK_EMPTY_BROADCAST_AT[0] = _now
+            broadcast_stock_empty(emptied)
+        else:
+            log("stock empty broadcast di-debounce (terakhir %ss lalu)"
+                % int(_now - _LAST_STOCK_EMPTY_BROADCAST_AT[0]))
     _FIRST_SYNC = False
 
 
@@ -3738,6 +3776,35 @@ def broadcast_message(text):
 def broadcast_stock_ready(products):
     """Broadcast stok ready ke semua pengguna (dipanggil saat restock)."""
     return broadcast_message(format_stock_ready_broadcast(products))
+
+
+def format_stock_empty_broadcast(empty_names):
+    """Teks broadcast 'INFO STOK' saat stok habis (Sendy 2 Des 2026).
+    Teks persis preview yang disetujui untuk satu produk; kalau lebih
+    dari satu produk habis bersamaan, namanya digabung dalam satu pesan
+    (bukan pesan terpisah per produk)."""
+    names = [n for n in (empty_names or []) if n]
+    if not names:
+        return ""
+    if len(names) == 1:
+        joined = names[0]
+    elif len(names) == 2:
+        joined = "%s dan %s" % (names[0], names[1])
+    else:
+        joined = "%s, dan %s" % (", ".join(names[:-1]), names[-1])
+    return ("📢 INFO STOK\n\n"
+            "Stok %s lagi habis. Order belum bisa dilakukan dulu ya. "
+            "Tenang, stok cepat kembali kok, dan begitu ready kamu bisa "
+            "langsung order lagi.\n\n"
+            "Bot akan kabari begitu stok ready. Terima kasih! 🙏" % joined)
+
+
+def broadcast_stock_empty(empty_names):
+    """Broadcast stok habis ke semua pengguna (dipanggil saat stok habis)."""
+    text = format_stock_empty_broadcast(empty_names)
+    if not text:
+        return (0, 0)
+    return broadcast_message(text)
 
 
 def stock_sync_loop():
