@@ -1,0 +1,237 @@
+"""Tests for the stock-update broadcast to all buyers (Sendy, 2 Des 2026).
+Mock-based, no RDP, no network, no Telegram. Run: python3 test_stock_broadcast.py
+
+Spec (approved preview 2 Des 2026 20:04 WIB):
+- When a tracked product's EFFECTIVE stock goes >0 -> 0, or it becomes
+  unavailable (maintenance), buyers get ONE "INFO STOK" broadcast naming
+  the product(s); admin still gets "Perubahan Stok Supplier" unchanged.
+- Ready broadcast (existing) is unchanged, debounce 1h, separate timer.
+- Empty broadcast: own 1h debounce, separate timer; never on first sync
+  after bot start; multiple products empty at once -> ONE message.
+- Exact approved text for one product (Regular 1 Hari):
+  "📢 INFO STOK\n\nStok GSuite Regular lagi habis. Order belum bisa
+  dilakukan dulu ya. Tenang, stok cepat kembali kok, dan begitu ready
+  kamu bisa langsung order lagi.\n\nBot akan kabari begitu stok ready.
+  Terima kasih! 🙏"
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gsuite_bot as b
+
+PASS = []
+FAIL = []
+
+
+def check(name, cond, extra=""):
+    if cond:
+        PASS.append(name)
+        print("PASS %s" % name)
+    else:
+        FAIL.append(name)
+        print("FAIL %s %s" % (name, extra))
+
+
+EXPECTED_ONE = ("📢 INFO STOK\n\n"
+                "Stok GSuite Regular lagi habis. Order belum bisa dilakukan dulu ya. "
+                "Tenang, stok cepat kembali kok, dan begitu ready kamu bisa "
+                "langsung order lagi.\n\n"
+                "Bot akan kabari begitu stok ready. Terima kasih! 🙏")
+
+# ---------- format_stock_empty_broadcast ----------
+check("empty: single Regular = approved preview exactly",
+      b.format_stock_empty_broadcast(["GSuite Regular"]) == EXPECTED_ONE,
+      repr(b.format_stock_empty_broadcast(["GSuite Regular"])))
+check("empty: Hotmail name",
+      b.format_stock_empty_broadcast(["Hotmail/Outlook"]).startswith(
+          "📢 INFO STOK\n\nStok Hotmail/Outlook lagi habis."))
+check("empty: Regular 3 Hari name",
+      "Stok GSuite Regular 3 Hari lagi habis." in
+      b.format_stock_empty_broadcast(["GSuite Regular 3 Hari"]))
+check("empty: Regular 7 Hari name",
+      "Stok GSuite Regular 7 Hari lagi habis." in
+      b.format_stock_empty_broadcast(["GSuite Regular 7 Hari"]))
+check("empty: two names joined with dan",
+      "Stok GSuite Regular dan Hotmail/Outlook lagi habis." in
+      b.format_stock_empty_broadcast(["GSuite Regular", "Hotmail/Outlook"]))
+check("empty: three names joined with commas + dan",
+      "Stok GSuite Regular, GSuite Regular 3 Hari, dan Hotmail/Outlook lagi habis." in
+      b.format_stock_empty_broadcast(
+          ["GSuite Regular", "GSuite Regular 3 Hari", "Hotmail/Outlook"]))
+check("empty: empty list -> empty text",
+      b.format_stock_empty_broadcast([]) == "")
+check("empty: display names mapping",
+      b.STOCK_EMPTY_DISPLAY_NAMES == {
+          "regular_1d": "GSuite Regular",
+          "regular_3d": "GSuite Regular 3 Hari",
+          "regular_7d": "GSuite Regular 7 Hari",
+          "hotmail": "Hotmail/Outlook"})
+check("empty: debounce constants are 3600 and timers separate",
+      b.STOCK_EMPTY_BROADCAST_DEBOUNCE == 3600
+      and b.RESTOCK_BROADCAST_DEBOUNCE == 3600
+      and b._LAST_STOCK_EMPTY_BROADCAST_AT is not b._LAST_RESTOCK_BROADCAST_AT)
+
+# ---------- broadcast_stock_empty: empty list sends nothing ----------
+_sent = []
+_orig_broadcast = b.broadcast_message
+b.broadcast_message = lambda text: _sent.append(text) or (1, 0)
+check("empty: broadcast_stock_empty([]) sends nothing",
+      b.broadcast_stock_empty([]) == (0, 0) and _sent == [])
+b.broadcast_message = _orig_broadcast
+
+# ---------- sync_stock_once with stubs ----------
+admin_msgs = []
+empty_calls = []
+ready_calls = []
+store = {}
+
+
+def prod(pid, name, eff, raw, avail=True):
+    return {"id": pid, "name": name, "stock": eff, "raw_stock": raw,
+            "available": avail, "price_per_account": 150}
+
+
+def snap_entry(pid, name, eff, raw, avail=True):
+    return {"stock": raw, "eff_stock": eff, "available": avail, "name": name}
+
+
+CATALOG_NAMES = {"regular_1d": "Regular 1 Hari", "regular_3d": "Regular 3 Hari",
+                 "regular_7d": "Regular 7 Hari", "hotmail": "Hotmail"}
+CATALOG_RAW = {"regular_1d": 500, "regular_3d": 0, "regular_7d": 0, "hotmail": 275}
+CATALOG_EFF = {"regular_1d": 400, "regular_3d": 0, "regular_7d": 0, "hotmail": 200}
+
+_products_now = {}
+
+
+def set_products(eff_map, avail_map=None, raw_map=None):
+    _products_now.clear()
+    for pid, name in CATALOG_NAMES.items():
+        eff = eff_map.get(pid, CATALOG_EFF[pid])
+        raw = (raw_map or {}).get(pid, CATALOG_RAW[pid])
+        avail = (avail_map or {}).get(pid, True)
+        _products_now[pid] = prod(pid, name, eff, raw, avail)
+
+
+def set_prev(eff_map, avail_map=None, raw_map=None):
+    store.clear()
+    for pid, name in CATALOG_NAMES.items():
+        eff = eff_map.get(pid, CATALOG_EFF[pid])
+        raw = (raw_map or {}).get(pid, CATALOG_RAW[pid])
+        avail = (avail_map or {}).get(pid, True)
+        store[pid] = snap_entry(pid, name, eff, raw, avail)
+
+
+b.refresh_balance_snapshot = lambda: 62500
+b.get_products = lambda force=False: [dict(p) for p in _products_now.values()]
+b.load_stock_snapshot = lambda: dict(store)
+b.save_stock_snapshot = lambda s: (store.clear(), store.update(s))
+b.send_message = lambda cid, text, **kw: admin_msgs.append(text) or {"ok": True}
+b.broadcast_stock_empty = lambda names: empty_calls.append(list(names)) or (1, 0)
+b.broadcast_stock_ready = lambda products: ready_calls.append(True) or (1, 0)
+
+
+def reset_run(first_sync=False):
+    admin_msgs.clear()
+    empty_calls.clear()
+    ready_calls.clear()
+    b._FIRST_SYNC = first_sync
+    b._LAST_STOCK_EMPTY_BROADCAST_AT[0] = 0
+    b._LAST_RESTOCK_BROADCAST_AT[0] = 0
+
+
+# 1. Effective stock 100 -> 0 triggers ONE empty broadcast, admin kept.
+reset_run()
+set_prev({"regular_1d": 100})
+set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+b.sync_stock_once()
+check("sync: eff 100->0 triggers empty broadcast",
+      empty_calls == [["GSuite Regular"]], repr(empty_calls))
+check("sync: admin still gets Perubahan Stok Supplier",
+      len(admin_msgs) == 1 and admin_msgs[0].startswith("📦 Perubahan Stok Supplier"),
+      repr(admin_msgs))
+check("sync: eff 100->0 does not trigger ready broadcast", ready_calls == [])
+
+# 2. Maintenance only (eff already 0, available True -> False) triggers.
+reset_run()
+set_prev({"regular_1d": 0}, avail_map={"regular_1d": True},
+         raw_map={"regular_1d": 100})
+set_products({"regular_1d": 0}, avail_map={"regular_1d": False},
+             raw_map={"regular_1d": 0})
+b.sync_stock_once()
+check("sync: maintenance True->False triggers empty broadcast",
+      empty_calls == [["GSuite Regular"]], repr(empty_calls))
+
+# 3. First sync never broadcasts to buyers (admin only).
+reset_run(first_sync=True)
+set_prev({"regular_1d": 100})
+set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+b.sync_stock_once()
+check("sync: first sync sends no buyer broadcast",
+      empty_calls == [] and ready_calls == [])
+check("sync: first sync still notifies admin", len(admin_msgs) == 1)
+
+# 4. Debounce: second empty event within 1h is suppressed (own timer).
+reset_run()
+set_prev({"regular_1d": 100})
+set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+b.sync_stock_once()
+check("sync: debounce setup, first empty sent", len(empty_calls) == 1)
+# Stock comes back then empties again inside the same hour.
+set_prev({"regular_1d": 100})
+set_products({"regular_1d": 100}, raw_map={"regular_1d": 500})
+b.sync_stock_once()  # restock: ready sent, empty timer untouched
+set_prev({"regular_1d": 100})
+set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+b.sync_stock_once()
+check("sync: second empty within 1h debounced", len(empty_calls) == 1,
+      repr(empty_calls))
+# After the hour passes, the same event broadcasts again.
+b._LAST_STOCK_EMPTY_BROADCAST_AT[0] = time.time() - 3601
+set_prev({"regular_1d": 100})
+set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+b.sync_stock_once()
+check("sync: empty broadcasts again after 1h", len(empty_calls) == 2,
+      repr(empty_calls))
+
+# 5. No change -> no broadcast at all.
+reset_run()
+set_prev({"regular_1d": 100})
+set_products({"regular_1d": 100}, raw_map={"regular_1d": 500})
+b.sync_stock_once()
+check("sync: no change sends no buyer broadcast",
+      empty_calls == [] and ready_calls == [])
+
+# 6. Restock 0 -> >0 still triggers ready only (existing behaviour).
+reset_run()
+set_prev({"regular_1d": 0}, raw_map={"regular_1d": 0})
+set_products({"regular_1d": 100}, raw_map={"regular_1d": 500})
+b.sync_stock_once()
+check("sync: restock triggers ready broadcast", len(ready_calls) == 1)
+check("sync: restock does not trigger empty broadcast", empty_calls == [])
+
+# 7. Two products empty together -> ONE broadcast naming both, tracked order.
+reset_run()
+set_prev({"regular_1d": 100, "hotmail": 200})
+set_products({"regular_1d": 0, "hotmail": 0},
+             raw_map={"regular_1d": 0, "hotmail": 0})
+b.sync_stock_once()
+check("sync: two products empty -> one broadcast, both named",
+      empty_calls == [["GSuite Regular", "Hotmail/Outlook"]],
+      repr(empty_calls))
+
+# 8. Untracked product empty -> no buyer broadcast.
+reset_run()
+store.clear()
+store["youtube_b_35d"] = snap_entry("youtube_b_35d", "YouTube B", 10, 10, True)
+_products_now.clear()
+_products_now["youtube_b_35d"] = prod("youtube_b_35d", "YouTube B", 0, 0, True)
+b.sync_stock_once()
+check("sync: untracked product empty sends no buyer broadcast",
+      empty_calls == [] and ready_calls == [])
+
+print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
+if FAIL:
+    print("FAILED:", FAIL)
+    sys.exit(1)
