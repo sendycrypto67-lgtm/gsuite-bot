@@ -327,7 +327,7 @@ def log(msg):
 def load_env():
     cfg = {}
     try:
-        with open(ENV_FILE) as f:
+        with open(ENV_FILE, encoding="utf-8") as f:
             for raw in f:
                 line = raw.strip()
                 if not line or line.startswith("#") or "=" not in line:
@@ -381,7 +381,7 @@ IPAYMU_ENABLED = (CFG.get("IPAYMU_ENABLED", "true").lower()
 # berisi kunci itu = dinamis ikut .env. Hanya bisa mematikan, tidak
 # bisa menyalakan kalau .env/kunci tidak mengizinkan.
 try:
-    with open(FLAGS_FILE) as _ff:
+    with open(FLAGS_FILE, encoding="utf-8") as _ff:
         _flags = json.load(_ff) or {}
     if _flags.get("ipaymu_enabled") is False:
         IPAYMU_ENABLED = False
@@ -2510,7 +2510,7 @@ def karuhun_reconcile_once():
         # baca langsung di sini (format baru dict, format lama list).
         try:
             with DATA_LOCK:
-                with open(KARUHUN_RECONCILE_FILE) as _f:
+                with open(KARUHUN_RECONCILE_FILE, encoding="utf-8") as _f:
                     _stored = json.load(_f)
         except Exception:
             _stored = None
@@ -2523,7 +2523,7 @@ def karuhun_reconcile_once():
         # bertipe sama dengan isi file).
         try:
             with DATA_LOCK:
-                with open(KARUHUN_RECONCILE_FILE + ".bak") as _f:
+                with open(KARUHUN_RECONCILE_FILE + ".bak", encoding="utf-8") as _f:
                     _bak = json.load(_f)
             if isinstance(_bak, dict):
                 handled = set(_bak.get("txids") or [])
@@ -3186,6 +3186,10 @@ def _load_json(path, default):
             return default
 
 
+_SAVE_RETRY_ATTEMPTS = 5
+_SAVE_RETRY_DELAYS = (0.1, 0.2, 0.3, 0.5)
+
+
 def _save_json(path, data):
     """Tulis JSON atomik (tmp + os.replace) di bawah DATA_LOCK.
     Perbaikan (audit 2 Des 2026, S14): fsync file tmp SEBELUM
@@ -3196,25 +3200,56 @@ def _save_json(path, data):
     Tanpa ini, di Windows open() memakai charmap dan json.dump dengan
     ensure_ascii=False melempar UnicodeEncodeError begitu ada karakter
     non-ASCII (nama pengguna dsb), sehingga tiap update gagal diproses
-    dan bot diam total."""
+    dan bot diam total.
+    Perbaikan (2 Des 2026, WinError 5): kalau os.replace gagal karena
+    file tujuan terkunci (salinan backup menyalin file saat bot
+    menyimpan), coba ulang sampai _SAVE_RETRY_ATTEMPTS kali dengan
+    jeda pendek. Di Windows, file yang sedang dibuka proses lain
+    membuat os.replace melempar PermissionError [WinError 5] (errno 13,
+    EACCES); insiden 08:50 (states.json, update 214446557 hilang) dan
+    20:39 (offset.json) 2 Des 2026 sama-sama dari tabrakan ini.
+    Kunci backup hanya dipegang sepersekian detik, jadi retry hampir
+    selalu berhasil. Kalau semua retry gagal, error dilempar seperti
+    sebelumnya dan bot tidak crash (pemanggil mencatatnya)."""
     with DATA_LOCK:
-        tmp = "%s.tmp.%s.%s" % (path, os.getpid(), secrets.token_hex(4))
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
+        for attempt in range(1, _SAVE_RETRY_ATTEMPTS + 1):
+            tmp = "%s.tmp.%s.%s" % (path, os.getpid(), secrets.token_hex(4))
             try:
-                os.fsync(f.fileno())
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+                    f.flush()
+                    try:
+                        os.fsync(f.fileno())
+                    except Exception:
+                        pass
+                os.replace(tmp, path)
+            except OSError as e:
+                # Hanya ulangi kalau benar-benar file terkunci
+                # (WinError 5 / EACCES). Galat lain (disk penuh dsb)
+                # langsung dilempar, retry tidak ada gunanya.
+                _locked = (getattr(e, "errno", None) == 13
+                           or getattr(e, "winerror", None) == 5)
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                if _locked and attempt < _SAVE_RETRY_ATTEMPTS:
+                    time.sleep(_SAVE_RETRY_DELAYS[
+                        min(attempt - 1, len(_SAVE_RETRY_DELAYS) - 1)])
+                    continue
+                raise
+            try:
+                _dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+                try:
+                    os.fsync(_dfd)
+                finally:
+                    os.close(_dfd)
             except Exception:
                 pass
-        os.replace(tmp, path)
-        try:
-            _dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
-            try:
-                os.fsync(_dfd)
-            finally:
-                os.close(_dfd)
-        except Exception:
-            pass
+            if attempt > 1:
+                log("_save_json: %s tersimpan setelah retry ke-%d "
+                    "(file terkunci sesaat)" % (path, attempt))
+            return
 
 
 def _rotate_backup(path, keep=2):
@@ -4855,7 +4890,7 @@ def clear_state(chat_id):
 
 def load_offset():
     try:
-        with open(OFFSET_FILE) as f:
+        with open(OFFSET_FILE, encoding="utf-8") as f:
             return int(json.load(f).get("offset", 0))
     except Exception:
         return 0
@@ -5653,7 +5688,7 @@ def admin_log(chat_id):
     """Kirim 15 baris terakhir bot.log ke admin."""
     path = os.path.join(BASE_DIR, "bot.log")
     try:
-        with open(path, "r", errors="replace") as f:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
     except OSError:
         send_message(chat_id, "📋 Log bot.log tidak ditemukan di server.")
@@ -8750,7 +8785,7 @@ def _acquire_single_instance():
     karena ImportError ditelan except dan main() mengira ada bot
     lain yang sedang jalan)."""
     try:
-        fp = open(_PID_FILE, "w")
+        fp = open(_PID_FILE, "w", encoding="utf-8")
         fp.write(str(os.getpid()))
         fp.flush()
         try:
