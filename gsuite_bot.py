@@ -7079,9 +7079,12 @@ def show_karuhun_qris(chat_id, order, orders):
         order["karuhun_expired_at"] = int(exp)
         order["qris_message_id"] = (qris_res.get("result") or {}).get("message_id")
         if via_photo:
-            btn_res = send_message(chat_id, "Tekan Batalkan kalau tidak jadi bayar.",
-                                   reply_markup=kb)
-            order["qris_buttons_message_id"] = (btn_res.get("result") or {}).get("message_id")
+            # (3 Des 2026, Sendy): pesan + tombol Batalkan di layar QRIS
+            # dihapus. QRIS sudah ada countdown 15 menit yang otomatis
+            # membatalkan kalau tidak dibayar, dan order yang belum
+            # dibayar tetap bisa dibatalkan lewat /batal / menu order.
+            # Jadi tidak ada lagi pesan tombol terpisah di sini.
+            order["qris_buttons_message_id"] = None
         else:
             order["qris_buttons_message_id"] = order["qris_message_id"]
         save_orders(orders)
