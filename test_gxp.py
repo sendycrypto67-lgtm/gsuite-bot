@@ -15,6 +15,13 @@ PASS = []
 FAIL = []
 
 _real_find_order = b.find_order
+_REAL_NAMES = ("mm_create_order", "deliver_accounts", "_poll_mm_order_once",
+               "_refund_balance_order_terminal", "mm_request", "load_orders",
+               "get_products", "get_prefs", "get_state", "set_state",
+               "clear_state", "is_paused", "send_message", "edit_nav",
+               "send_menu_photo", "tg_call", "track_user", "bot_stats",
+               "buyer_stats", "get_user_balance", "save_one_order", "load_users")
+_REAL = {n: getattr(b, n) for n in _REAL_NAMES if hasattr(b, n)}
 
 
 def check(name, cond, extra=""):
@@ -68,6 +75,11 @@ def fake_set_state(chat_id, input_state=None, draft=None):
 
 
 def install_stubs():
+    # Kembalikan fungsi asli bot (file tes lain bisa men-stub-nya;
+    # tiap grup tes lalu men-stub sendiri yang dibutuhkannya).
+    for _n, _v in _REAL.items():
+        setattr(b, _n, _v)
+    b.find_order = _real_find_order
     state_store.clear()
     sent.clear()
     edits.clear()
@@ -336,6 +348,34 @@ check("G32 fulfill GXP: pembeli TIDAK dijanjikan 1-4 menit / gagal",
       not any("tunggu 1-4 menit" in t for t in buyer_texts())
       and not any("gagal diproses supplier" in t for t in buyer_texts()),
       str(buyer_texts()))
+
+# ---------- G33/G34: pesan refund PO batal ----------
+install_stubs()
+_ro = {"order_id": "GSB-TEST-PO-6", "buyer_chat_id": CHAT, "buyer_username": "tester",
+       "product": "gxp_gpy", "quantity": 20, "karuhun_amount": 30500,
+       "manual_total": 30500, "status": "preorder_waiting"}
+b.load_orders = lambda: [_ro]
+b.find_order = lambda orders, oid: _ro
+b._refund_balance_order = lambda o, amount, reason: True
+b._refund_balance_order_terminal(_ro, "pre-order dibatalkan supplier (po_cancelled)")
+check("G33 refund PO batal: pesan pre-order dibatalkan, BUKAN stok habis",
+      any("pre-order GSuite X Payment kamu dibatalkan" in t for t in buyer_texts())
+      and not any("stok supplier lagi habis" in t for t in buyer_texts()),
+      str(buyer_texts()))
+install_stubs()
+_ro2 = dict(_ro, order_id="GSB-TEST-PO-7", product="regular_1d")
+b.load_orders = lambda: [_ro2]
+b.find_order = lambda orders, oid: _ro2
+b._refund_balance_order = lambda o, amount, reason: True
+b._refund_balance_order_terminal(_ro2, "http_502")
+check("G34 refund biasa: pesan stok habis tetap seperti yang disetujui",
+      any("stok supplier lagi habis" in t for t in buyer_texts()),
+      str(buyer_texts()))
+
+# Pulihkan fungsi asli bot untuk file tes berikutnya.
+for _n, _v in _REAL.items():
+    setattr(b, _n, _v)
+b.find_order = _real_find_order
 
 print("---")
 print("PASS %d FAIL %d" % (len(PASS), len(FAIL)))
