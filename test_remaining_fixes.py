@@ -771,6 +771,53 @@ check("R9 heartbeat tetap jalan setelah jam lompat mundur 7 jam",
       _hb2["ts"] != _hb1["ts"] and _hb2["ts"] <= int(_orig_time()) - 7 * 3600 + 5,
       "got ts=%r (hb1 ts=%r)" % (_hb2.get("ts"), _hb1.get("ts")))
 
+# ---------- ANALISA HARIAN 4 Des 2026: batas stok belajar tahan fluktuasi katalog ----------
+# Insiden 00:22-01:28 WIB: MM bilang "tersedia 9" (katalog 27), 4 order
+# berbayar gagal berurutan. Penyebab laten: _ceiling_fresh menghapus
+# batas kalau katalog naik 1 angka saja (27 -> 28), padahal itu
+# fluktuasi biasa, bukan restock. Batas baru basi kalau katalog naik
+# LEBIH dari max(n, 10) di atas base.
+_TMP_CEIL2 = "/tmp/test_remaining_ceiling.json"
+if os.path.exists(_TMP_CEIL2):
+    os.remove(_TMP_CEIL2)
+_ORIG_CEIL2 = b.STOCK_CEILING_FILE
+b.STOCK_CEILING_FILE = _TMP_CEIL2
+b._STOCK_CEILING_CACHE["at"] = 0
+
+
+def _ceil_prod(raw):
+    return {"id": "regular_1d", "raw_stock": raw, "stock": raw,
+            "price_per_account": 150, "min_quantity": 10}
+
+
+# D1: batas 9 (base 27) bertahan saat katalog tetap 27.
+b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+check("D1 ceiling 9 bertahan saat katalog tetap 27",
+      b.effective_stock(_ceil_prod(27), None, "acak") == 9)
+# D2: batas bertahan saat katalog naik 1 angka (27 -> 28, fluktuasi).
+check("D2 ceiling 9 bertahan saat katalog naik 1 (27->28)",
+      b.effective_stock(_ceil_prod(28), None, "acak") == 9)
+# D3: batas bertahan saat katalog naik 10 angka (27 -> 37).
+check("D3 ceiling 9 bertahan saat katalog naik 10 (27->37)",
+      b.effective_stock(_ceil_prod(37), None, "acak") == 9)
+# D4: batas basi saat katalog naik berarti (27 -> 38, naik 11 > max(9,10)).
+check("D4 ceiling 9 basi saat katalog naik 11 (27->38)",
+      b.effective_stock(_ceil_prod(38), None, "acak") == 38)
+# D5: restock besar (27 -> 5596) membebaskan batas.
+b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+check("D5 ceiling 9 basi saat restock besar (27->5596)",
+      b.effective_stock(_ceil_prod(5596), None, "acak") == 5596)
+# D6: gerbang efektif: qty 10 tertahan saat batas 9 bertahan (katalog 28).
+b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+check("D6 gerbang menahan qty 10 saat batas 9 bertahan (katalog 28)",
+      b.effective_stock(_ceil_prod(28), None, "acak") < 10)
+# D7: entri tanpa base tetap berlaku walau katalog naik.
+b._save_stock_ceiling({"regular_1d:acak": {"n": 9, "at": int(time.time())}})
+check("D7 ceiling tanpa base tetap berlaku saat katalog naik",
+      b.effective_stock(_ceil_prod(9999), None, "acak") == 9)
+b.STOCK_CEILING_FILE = _ORIG_CEIL2
+b._STOCK_CEILING_CACHE["at"] = 0
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
