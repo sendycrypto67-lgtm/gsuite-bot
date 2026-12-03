@@ -50,6 +50,9 @@ HARGA JUAL DIPUTUSKAN SENDY 29 NOV 2026 (markup ~33% dari modal):
   - Hotmail Rp1.050/akun (modal 800, untung 250, 31,2%, min 200).
   - YouTube B 35 Hari: jual Rp2.100/akun (modal 2.000) tapi sedang
     maintenance di supplier, jadi TIDAK dijual sampai tersedia lagi.
+  - GSuite X Payment GPY (Pre-Order, Sendy 3 Des 2026): jual Rp1.455/akun
+    (modal 1.000, untung 455, 45,5%, min 20). Pre-order: saldo dipotong
+    di depan, akun dikirim admin supplier begitu siap.
   Harga MODAL supplier TIDAK PERNAH tampil ke pembeli, hanya admin yang
   melihatnya di pesan konfirmasi. Teks internal tidak ada di pesan pembeli.
 
@@ -181,6 +184,7 @@ SELL_PRICE_PER_ACCOUNT = {
     "regular_7d": 800,      # jual 800/akun (modal 550, untung 250, 45,5%)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
     "hotmail": 1050,        # jual 1050/akun (modal 800, untung 250, 31,2%)
+    "gxp_gpy": 1455,        # jual 1455/akun (modal 1000, untung 455, 45,5%) - Sendy 3 Des 2026
 }
 # Jumlah akun yang ditawarkan saat Order (ikut bot MM GSuite):
 # GSuite: 10/20/50/100/200/300/500 (default 50, min 10). Hotmail: 200/500 (min 200).
@@ -194,6 +198,10 @@ DEFAULT_GSUITE_QTY = 50
 DEFAULT_HOTMAIL_QTY = 200
 MIN_GSUITE_QTY = 10
 MIN_HOTMAIL_QTY = 200
+# GSuite X Payment GPY (Pre-Order, Sendy 3 Des 2026): min 20 ikut API MM.
+GXP_QUANTITIES = [20, 50, 100, 200, 500]
+DEFAULT_GXP_QTY = 20
+MIN_GXP_QTY = 20
 
 # ---------- PROMO 10 PCS KHUSUS PENGGUNA BARU (Sendy, 2 Des 2026) ----------
 # 10 pcs adalah promo khusus pengguna baru, hanya bisa dibeli 1 kali.
@@ -1524,7 +1532,8 @@ def format_catalog(products):
 
 
 def mm_create_order(product, quantity, idempotency_key,
-                    domain=None, password=None, email_style="berurut"):
+                    domain=None, password=None, email_style="berurut",
+                    preorder=False):
     """POST /orders, sinkron, timeout 310 detik per percobaan. Total
     waktu dibatasi ~600 detik supaya satu order yang MM-nya lambat
     tidak menahan antrean sampai 33 menit (audit 1 Des 2026,
@@ -1535,7 +1544,11 @@ def mm_create_order(product, quantity, idempotency_key,
     (done/failed) alih-alih membuat order kedua. Kalau 202 tanpa
     trx_id, tunggu lalu cek daftar order MM terbaru sebelum re-POST:
     re-POST hanya kalau dipastikan belum ada order yang terbuat,
-    supaya modal tidak terpotong dua kali."""
+    supaya modal tidak terpotong dua kali.
+    preorder=True (GXP GPY, 3 Des 2026): akun dikirim admin manual,
+    bisa berjam-jam. JANGAN poll 5 menit di sini — balik sukses
+    dengan status processing supaya pemanggil langsung menandai
+    preorder_waiting; sapuan berkala yang mem-poll."""
     body = {"product": product, "quantity": quantity,
             "email_style": email_style, "idempotency_key": idempotency_key}
     if domain:
@@ -1553,6 +1566,15 @@ def mm_create_order(product, quantity, idempotency_key,
             _data202 = (res.get("json") or {}).get("data") or {}
             _tid = _data202.get("trx_id")
             if _tid:
+                if preorder:
+                    # Pre-order: trx sudah terbuat, akun dikirim admin
+                    # manual. Balik sukses dengan status processing;
+                    # JANGAN poll 5 menit di sini.
+                    log("order 202 pre-order, trx %s sudah terbuat, serahkan ke sapuan (percobaan %s)" % (_tid, attempt + 1))
+                    return {"ok": True, "json": {"data": {"status": "processing",
+                                                          "pre_order": "waiting",
+                                                          "trx_id": _tid,
+                                                          "product": product}}}
                 # Trx sudah ada di server: poll statusnya, jangan buat baru.
                 log("order 202, trx %s sudah terbuat, poll status (percobaan %s)" % (_tid, attempt + 1))
                 for _ in range(15):
@@ -1573,6 +1595,12 @@ def mm_create_order(product, quantity, idempotency_key,
             _found = _mm_recent_order(product, quantity, _posted_at - 60)
             if _found:
                 _tid2 = _found.get("trx_id")
+                if preorder:
+                    log("order 202 pre-order ternyata sudah terbuat (%s), serahkan ke sapuan" % _tid2)
+                    return {"ok": True, "json": {"data": {"status": "processing",
+                                                          "pre_order": "waiting",
+                                                          "trx_id": _tid2,
+                                                          "product": product}}}
                 log("order 202 ternyata sudah terbuat (%s), poll status" % _tid2)
                 for _ in range(15):
                     _st, _d = _poll_mm_order_once(_tid2)
@@ -4485,6 +4513,16 @@ def effective_stock(product, balance=None):
     mm_stock = product.get("raw_stock")
     if mm_stock is None:
         mm_stock = product.get("stock") or 0
+    if product.get("pre_order"):
+        # Pre-order (GXP GPY, 3 Des 2026): stok MM null = tidak
+        # dibatasi jumlah, hanya saldo yang membatasi. Kalau saldo
+        # belum diketahui, pakai stok MM apa adanya (0).
+        if balance is None:
+            return mm_stock
+        price_each = product.get("price_per_account") or 0
+        if not price_each:
+            return mm_stock
+        return int(balance // price_each)
     if balance is None:
         return mm_stock
     price_each = product.get("price_per_account") or 0
@@ -5477,21 +5515,77 @@ def retry_failed_orders_on_restock(restocked_pids):
     return tried
 
 
+def _resolve_preorder_waiting(order):
+    """Satu putaran sapuan untuk order pre-order (GXP GPY) yang
+    menunggu admin supplier. SATU poll per panggilan: loop sapuan
+    jalan tiap 15 menit, jadi tidak pernah lebih sering dari batas
+    MM (max 1x/menit). done -> kirim akun; failed (misal
+    po_cancelled) -> kredit dompet penuh + tutup; masih
+    processing/unknown -> False, tetap menunggu. TIDAK PERNAH
+    kredit selagi processing."""
+    if not order or not _is_wallet_paid_order(order):
+        return False
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh or fresh.get("status") != "preorder_waiting":
+        return False
+    if fresh.get("balance_refunded") or fresh.get("wallet_credited"):
+        if fresh.get("status") != "refunded":
+            fresh["status"] = "refunded"
+            save_one_order(fresh)
+        return True
+    trx = fresh.get("trx_id")
+    if not trx:
+        # Trx belum ketahuan (MM bilang processing tanpa trx_id):
+        # adopsi order MM lewat idempotency_key, seperti resolver
+        # order gagal.
+        try:
+            existing = _find_unclaimed_mm_order(fresh, load_orders())
+        except Exception as e:
+            log("sapuan preorder %s: cari order MM gagal (%s), tunggu berikut" % (fresh["order_id"], e))
+            return False
+        if existing:
+            trx = existing.get("trx_id")
+            fresh["trx_id"] = trx
+            save_one_order(fresh)
+            log("sapuan preorder %s: adopsi order MM %s" % (fresh["order_id"], trx))
+        else:
+            log("sapuan preorder %s: order MM belum ketemu, tunggu berikut" % fresh["order_id"])
+            return False
+    st, d = _poll_mm_order_once(trx)
+    if st == "done":
+        return _settle_mm_success(fresh, d)
+    if st == "failed":
+        if d.get("accounts"):
+            return _settle_mm_success(fresh, d)
+        _err = (d.get("error") or {}).get("code") or "po_cancelled"
+        return bool(_refund_balance_order_terminal(
+            fresh, "pre-order dibatalkan supplier (%s)" % _err))
+    log("sapuan preorder %s: MM %s masih processing, tunggu berikut" % (fresh["order_id"], trx))
+    return False
+
+
 def failed_order_retry_loop():
     """Thread latar: sapuan order gagal (DULU auto-retry 15 menit;
     Sendy 2 Des 2026 23:09: tidak ada retry lagi). Tiap
     AUTO_RETRY_INTERVAL detik, selesaikan order berbayar
     failed_api / failed_stock / failed_balance lewat
     _resolve_failed_paid_order (kredit dompet + tutup, TANPA order
-    MM baru)."""
+    MM baru). Order pre-order (preorder_waiting, GXP GPY, 3 Des 2026)
+    ikut disapukan lewat _resolve_preorder_waiting: satu poll per
+    putaran, kirim akun kalau done, kredit penuh kalau failed,
+    biarkan menunggu kalau masih processing."""
     while True:
         try:
             for order in load_orders():
-                if order.get("status") not in ("failed_api", "failed_stock", "failed_balance"):
-                    continue
-                if not _is_wallet_paid_order(order):
-                    continue
-                _resolve_failed_paid_order(order)
+                st = order.get("status")
+                if st in ("failed_api", "failed_stock", "failed_balance"):
+                    if not _is_wallet_paid_order(order):
+                        continue
+                    _resolve_failed_paid_order(order)
+                elif st == "preorder_waiting":
+                    if not _is_wallet_paid_order(order):
+                        continue
+                    _resolve_preorder_waiting(order)
         except Exception as e:
             log("sapuan order gagal error %s" % e)
         time.sleep(AUTO_RETRY_INTERVAL)
@@ -5876,6 +5970,7 @@ def welcome_text(chat_id, username, products):
     reg7 = find_product(products, "regular_7d")
     ytb = find_product(products, "youtube_b_35d")
     hot = find_product(products, "hotmail")
+    gxp = find_product(products, "gxp_gpy")
     first = html.escape((load_users().get(str(chat_id)) or {}).get("first_name") \
         or username or "Kamu")
     lines = ["Halo %s ✦" % first,
@@ -5924,12 +6019,20 @@ def welcome_text(chat_id, username, products):
                          % (fmt_n(hot_stock), "✅" if hot_stock > 0 else "❌"))
     else:
         lines.append("◈ Hotmail: <b>0</b> akun ❌")
+    if gxp:
+        if is_paused("gxp_gpy"):
+            lines.append("◈ GSuite X Payment: ⏸ Dijeda")
+        elif not gxp.get("available"):
+            lines.append("◈ GSuite X Payment: ⏸ <i>Maintenance</i>")
+        else:
+            lines.append("◈ GSuite X Payment: <b>Pre-Order</b> ✅")
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
               "◈ Regular 1 Hari: <b>%s</b> ⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
               "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 22%%)</i></b> ⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
               "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat 43%%)</i></b> ⚡⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
               "◈ Hotmail/Outlook: mulai <b>%s</b> 📬" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
+              "◈ GSuite X Payment GPY: mulai <b>%s</b> ✦ <i>(Pre-Order)</i>" % rp(SELL_PRICE_PER_ACCOUNT["gxp_gpy"]),
               "",
               "<blockquote>✦ Statistik ❞</blockquote>",
               "◈ <b>%s</b> order • <b>%s</b> user" % (fmt_n(n_order), fmt_n(n_user)),
@@ -6044,7 +6147,7 @@ SK_PAGES = [
     ("Tips & Disclaimer",
      "◈ Tips:\n"
      "• Segera login setelah akun dibuat\n"
-     "• Jangan spam/abuse akun\n"
+     "• Akun tidak boleh dipakai untuk spam, penipuan, atau pelanggaran lain. Kalau disalahgunakan, akun bisa dibekukan atau dihapus tanpa ganti rugi.\n"
      "• Gunakan sesuai kebutuhan\n"
      "• Simpan password dengan aman\n"
      "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -6124,6 +6227,7 @@ STATUS_LABEL = {
     "awaiting_2328": "⏳ MENUNGGU BAYAR (CRYPTO)",
     "awaiting_admin": "⏳ MENUNGGU KONFIRMASI",
     "placing_order": "⏳ DIPROSES",
+    "preorder_waiting": "⏳ PRE-ORDER (MENUNGGU SUPPLIER)",
     "expired_ipaymu": "❌ QRIS KEDALUWARSA",
     "expired_karuhun": "❌ QRIS KEDALUWARSA",
     "expired_2328": "❌ CRYPTO KEDALUWARSA",
@@ -6148,6 +6252,7 @@ HISTORY_STATUS = {
     "awaiting_2328": "⏳ Menunggu bayar (Crypto)",
     "awaiting_admin": "⏳ Menunggu konfirmasi",
     "placing_order": "⏳ Diproses",
+    "preorder_waiting": "⏳ Pre-order (menunggu supplier)",
     "expired_ipaymu": "✕ QRIS kedaluwarsa",
     "expired_karuhun": "✕ QRIS kedaluwarsa",
     "expired_2328": "✕ Crypto kedaluwarsa",
@@ -6317,7 +6422,8 @@ def show_admin_panel(chat_id):
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
         [("⏸ Jeda Regular 7H" if not paused.get("regular_7d") else "▶️ Jual Regular 7H", "pause:regular_7d"),
          ("⏸ Jeda YT B" if not paused.get("youtube_b_35d") else "▶️ Jual YT B", "pause:youtube_b_35d")],
-        [("⏸ Jeda Hotmail" if not paused.get("hotmail") else "▶️ Jual Hotmail", "pause:hotmail")],
+        [("⏸ Jeda Hotmail" if not paused.get("hotmail") else "▶️ Jual Hotmail", "pause:hotmail"),
+         ("⏸ Jeda GXP" if not paused.get("gxp_gpy") else "▶️ Jual GXP", "pause:gxp_gpy")],
         [("🔄 Restart Bot", "admin_restart"), ("🩺 Diagnosa QRIS", "admin_diag")],
         [("📊 Status", "admin_status"), ("📋 Log Terakhir", "admin_log")],
         [("← Kembali ke Menu", "menu")],
@@ -6564,6 +6670,7 @@ def show_order_menu(chat_id, message=None):
              reply_markup=inline_keyboard([
                  [("◈ GSuite", "order_gsuite", "primary")],
                  [("◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail", "success")],
+                 [("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp", "success")],
                  [("« Kembali", "menu", "primary")],
              ]))
 
@@ -6749,6 +6856,70 @@ def show_hotmail_order(chat_id, qty=None, message=None):
     edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
 
+def gxp_summary_text(chat_id, qty):
+    """Ringkasan pesanan GXP GPY (Pre-Order, Sendy 3 Des 2026)."""
+    product = find_product(get_products(force=True), "gxp_gpy")
+    sell_each = SELL_PRICE_PER_ACCOUNT["gxp_gpy"]
+    sell_total = sell_each * qty
+    avail = product.get("available") if product else False
+    lines = ["◈ Ringkasan Pesanan",
+             "┌ Paket: GSuite X Payment GPY (Pre-Order)",
+             "├ Jumlah: %s pcs" % qty,
+             "├ Format: email|password",
+             "├ Durasi: 1 hari",
+             "├ Garansi: hanya kalau akun tidak bisa login",
+             "└─────────────────────",
+             "✦ Harga Satuan: %s" % rp(sell_each),
+             "✦ Total Produk: %s" % rp(sell_total),
+             "<i>PRE-ORDER: bayar dulu, akun dikirim begitu admin supplier mengirimnya. Bisa makan waktu, bukan 1-4 menit. Kalau dibatalkan admin, uang balik penuh ke dompet kamu.</i>",
+             "<i>Tekan Bayar untuk membuat QRIS.</i>"]
+    if is_paused("gxp_gpy"):
+        lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
+    if not avail:
+        lines.append("⚠️ GSuite X Payment GPY sedang maintenance, tidak bisa dibeli.")
+    return "\n".join(lines)
+
+
+def show_gxp_intro(chat_id, message=None):
+    """Layar GSUITE X PAYMENT GPY ala supplier: info pre-order,
+    minimal order, harga, pilih jumlah."""
+    sell_each = SELL_PRICE_PER_ACCOUNT["gxp_gpy"]
+    text = ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)\n"
+            "◈ Pre-Order: bayar dulu, akun dikirim admin supplier begitu siap\n"
+            "◈ Minimal order: 20 akun\n"
+            "◈ Format: email|password\n"
+            "◈ Durasi: 1 hari\n"
+            "◈ Garansi: hanya kalau akun tidak bisa login\n"
+            "✦ Harga:\n"
+            "• 20+ akun: %s/akun\n"
+            "Pilih jumlah akun:" % rp(sell_each))
+    qrow = []
+    for q in GXP_QUANTITIES:
+        qrow.append(("%spcs" % q, "ogq:%s" % q, "primary"))
+    kb = inline_keyboard([qrow[:3], qrow[3:],
+                          [("« Kembali", "order", "primary")]])
+    edit_nav(chat_id, message, text, kb)
+
+
+def show_gxp_order(chat_id, qty=None, message=None):
+    """Ringkasan GXP GPY dengan tombol jumlah (edit pesan)."""
+    draft = get_state(chat_id).get("draft") or {}
+    if qty is None:
+        qty = draft.get("quantity") if draft.get("product") == "gxp_gpy" else DEFAULT_GXP_QTY
+        qty = qty or DEFAULT_GXP_QTY
+    text = gxp_summary_text(chat_id, qty)
+    qrow = []
+    for q in GXP_QUANTITIES:
+        label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
+        qrow.append((label, "ogq:%s" % q,
+                     "success" if q == qty else "primary"))
+    rows = [qrow[:3], qrow[3:],
+            [("✦ Bayar", "bayar", "success"), ("« Kembali", "order", "primary")]]
+    kb = inline_keyboard(rows)
+    set_state(chat_id, draft={"product": "gxp_gpy", "quantity": qty, "tipe": "urut"})
+    edit_nav(chat_id, message, text, kb, parse_mode="HTML")
+
+
 
 
 # Jeda QRIS Manual HARIAN (Sendy, 30 Nov 2026 08:03 WIB): QRIS Manual
@@ -6892,7 +7063,9 @@ def show_dynamic_qris(chat_id, order, orders):
         order["status"] = "awaiting_payment_choice"
         save_orders(orders)
         return False
-    if not product.get("available") or (product.get("stock") or 0) < quantity:
+    # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
+    # gerbang stok dilewati (saldo sudah dicek saat tekan Bayar).
+    if not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < quantity):
         _alt = _other_available_text(products, product_id)
         _alt_txt = (" " + _alt) if _alt else ""
         send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s\n"
@@ -7598,9 +7771,15 @@ def create_order_and_show_qris(chat_id, username):
         send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
         return
     # Minimum ikut API MM: Regular 10 akun (min_quantity 10, kelipatan
-    # 10), Hotmail 200 akun. Dicek lagi di sini sebagai pertahanan
-    # terakhir, selain validasi saat pilih jumlah dan saat ketik manual.
-    min_qty = MIN_HOTMAIL_QTY if product_id == "hotmail" else MIN_GSUITE_QTY
+    # 10), Hotmail 200 akun, GXP GPY 20 akun. Dicek lagi di sini
+    # sebagai pertahanan terakhir, selain validasi saat pilih jumlah
+    # dan saat ketik manual.
+    if product_id == "gxp_gpy":
+        min_qty = MIN_GXP_QTY
+    elif product_id == "hotmail":
+        min_qty = MIN_HOTMAIL_QTY
+    else:
+        min_qty = MIN_GSUITE_QTY
     if quantity < min_qty:
         send_message(chat_id, "Minimal pembelian %s adalah %s akun (kamu minta %s).\n"
                      "Pilih jumlah %s atau lebih." % (
@@ -7621,7 +7800,9 @@ def create_order_and_show_qris(chat_id, username):
         send_message(chat_id, "⏸ %s sedang dijeda oleh admin, belum bisa dibeli.\n"
                      "Coba lagi nanti atau cek paket lain." % product.get("name"))
         return
-    if not product.get("available") or (product.get("stock") or 0) < quantity:
+    # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
+    # gerbang stok dilewati; saldo live dicek di bawah (modal x jumlah).
+    if not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < quantity):
         _alt = _other_available_text(products, product_id)
         _alt_txt = (" " + _alt) if _alt else ""
         send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s\n"
@@ -7835,9 +8016,12 @@ def format_account_line(account, password):
     """Satu baris akun untuk pembeli: email:password. Password-nya
     password order yang sama untuk semua akun. Kalau akun dari supplier
     sudah lengkap (misal Hotmail: email:password:refresh_token:
-    client_id), dipakai apa adanya supaya tidak dobel."""
+    client_id, atau GXP: email|password), dipakai apa adanya supaya
+    tidak dobel / tidak rusak."""
     a = str(account)
-    if ":" in a:
+    # GXP GPY (3 Des 2026): akun "email|password" sudah lengkap;
+    # kalau ditempel ":password" lagi, barisnya jadi rusak.
+    if ":" in a or "|" in a:
         return a
     return "%s:%s" % (a, password) if password else a
 
@@ -7868,7 +8052,8 @@ def deliver_accounts(order):
     accounts = order.get("accounts") or []
     trx = order.get("trx_id") or "-"
     dur = {"regular_1d": "1 hari", "regular_3d": "3 hari",
-           "regular_7d": "7 hari", "youtube_b_35d": "35 hari"}.get(
+           "regular_7d": "7 hari", "youtube_b_35d": "35 hari",
+           "gxp_gpy": "1 hari"}.get(
                order["product"], "")
     if not order.get("delivery_header_sent"):
         header = ("✅ Order Selesai\n"
@@ -8247,6 +8432,28 @@ def fulfill_paid_order(order_id, source):
             FULFILL_IN_PROGRESS.discard(order_id)
 
 
+def _set_preorder_waiting(order, trx_id):
+    """Tandai order pre-order (GXP GPY) yang sudah dibuat di supplier
+    dan menunggu admin mengirim akun. Status 'preorder_waiting'
+    (BUKAN failed_api): sapuan hanya mem-poll berkala, tidak pernah
+    mengkredit selagi processing; kalau admin batalkan (failed, misal
+    po_cancelled) baru dikredit penuh ke dompet."""
+    if trx_id:
+        order["trx_id"] = trx_id
+    order["status"] = "preorder_waiting"
+    order["preorder_since"] = int(time.time())
+    order["api_error"] = ""
+    save_one_order(order)
+    send_message(order["buyer_chat_id"],
+                 "✅ Pre-Order %s diterima supplier.\n"
+                 "Akun dikirim begitu admin supplier mengirimnya, bisa makan waktu (bukan 1-4 menit seperti order biasa). Bot akan kabari kamu begitu akun sudah terkirim, jangan buat pesanan baru.\n"
+                 "Kalau pre-order dibatalkan admin, uangmu balik penuh ke dompet." % order["order_id"])
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "⏳ Order %s PRE-ORDER (GSuite X Payment GPY, trx %s): menunggu admin supplier kirim akun. Bot pantau otomatis." % (
+                         order["order_id"], trx_id or "belum ketahuan"))
+
+
 def _fulfill_paid_order_inner(order_id, source):
     """Worker fulfill (dipanggil fulfill_paid_order setelah klaim atomik).
     Cek saldo + stok, buat order ke MM, kirim akun. Balik True kalau
@@ -8368,7 +8575,9 @@ def _fulfill_paid_order_inner(order_id, source):
     product = find_product(products, order["product"])
     if product is not None:
         product["stock"] = effective_stock(product, balance)
-    if not product or not product.get("available") or (product.get("stock") or 0) < order["quantity"]:
+    # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
+    # gerbang stok dilewati (saldo live sudah dicek di atas).
+    if not product or not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < order["quantity"]):
         # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — stok habis
         # saat order diproses = gagal terminal: uang pembeli langsung
         # masuk dompet (kredit toko), order ditutup, jangan parkir
@@ -8380,11 +8589,16 @@ def _fulfill_paid_order_inner(order_id, source):
             order, "stok %s habis" % order.get("product_name"))
         fade_order_admin_msgs(order)
         return
+    is_preorder = bool(product and product.get("pre_order"))
     order["status"] = "placing_order"
     order["placing_since"] = int(time.time())
     order["stock_waiting"] = False
     save_one_order(order)
-    if source in ("ipaymu", "karuhun"):
+    if is_preorder:
+        # Pre-order (GXP GPY): JANGAN janji 1-4 menit — akun dikirim
+        # admin supplier manual, bisa makan waktu.
+        send_message(order["buyer_chat_id"], "Pembayaran %s terdeteksi. Bot sedang buatkan pre-order ke supplier, tunggu sebentar." % order_id)
+    elif source in ("ipaymu", "karuhun"):
         send_message(order["buyer_chat_id"], "Pembayaran QRIS %s terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
     elif source == "balance":
         send_message(order["buyer_chat_id"], "Pesanan %s dibayar pakai saldo. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
@@ -8398,7 +8612,8 @@ def _fulfill_paid_order_inner(order_id, source):
         # Kirim sekali saja per order: pesan Memproses sekarang persisten
         # (tidak dihapus lagi), jadi pengiriman ulang tiap percobaan akan
         # menumpuk duplikat di chat admin.
-        _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke supplier (timeout 300 detik, via %s)..." % (order_id, source))
+        _proc = send_message(ADMIN_CHAT_ID, "Memproses order %s ke supplier%s (via %s)..." % (
+            order_id, " (PRE-ORDER GXP, menunggu admin supplier)" if is_preorder else " (timeout 300 detik)", source))
         order["processing_message_id"] = ((_proc.get("result") or {}).get("message_id")
                                           if _proc.get("ok") else None)
         save_one_order(order)
@@ -8406,7 +8621,8 @@ def _fulfill_paid_order_inner(order_id, source):
     req_password = order.get("req_password") or None
     email_style = "berurut" if order.get("tipe") == "urut" else "acak"
     res = mm_create_order(order["product"], order["quantity"], order["order_id"],
-                          domain=domain, password=req_password, email_style=email_style)
+                          domain=domain, password=req_password, email_style=email_style,
+                          preorder=is_preorder)
     if not res.get("ok"):
         payload = res.get("json") or {}
         err = payload.get("error") or res.get("error") or {}
@@ -8430,6 +8646,16 @@ def _fulfill_paid_order_inner(order_id, source):
                          "Topup MM dulu ya: saldo reseller kurang saat buat order %s. "
                          "Order sudah dikredit ke dompet pembeli. "
                          "Topup di portal (min Rp10.000, biaya 6%% + Rp1.000) supaya order berikutnya bisa jalan." % order_id)
+            fade_order_admin_msgs(order)
+            save_one_order(order)
+            return
+        if is_preorder and order.get("trx_id"):
+            # Pre-order (GXP GPY): MM sudah terima order-nya (trx
+            # dibuat, pre_order waiting). BUKAN gagal: tandai
+            # preorder_waiting, sapuan yang mem-poll sampai admin
+            # supplier kirim akun / batalkan. Jangan pakai kalimat
+            # "gagal diproses supplier" untuk order yang hanya menunggu.
+            _set_preorder_waiting(order, order["trx_id"])
             fade_order_admin_msgs(order)
             save_one_order(order)
             return
@@ -8503,6 +8729,15 @@ def _fulfill_paid_order_inner(order_id, source):
         order["trx_id"] = _tid
         _record_mm_create(order, order.get("mm_idempotency_key") or order_id)
         save_one_order(order)
+        if is_preorder:
+            # Pre-order (GXP GPY): akun dikirim admin manual, bisa
+            # berjam-jam. JANGAN poll 5 menit di sini dan JANGAN
+            # jadikan failed_api — tandai preorder_waiting, sapuan
+            # yang mem-poll berkala (max 1x/menit per order).
+            _set_preorder_waiting(order, _tid)
+            fade_order_admin_msgs(order)
+            save_one_order(order)
+            return
         _resolved = None
         for _ in range(15):
             _st, _d = _poll_mm_order_once(_tid)
@@ -8541,6 +8776,14 @@ def _fulfill_paid_order_inner(order_id, source):
         # yang jadi tetap dikirim seperti biasa.
         _balance_partial_refund(order, data)
     else:
+        if is_preorder and status == "processing":
+            # Pre-order (GXP GPY): MM bilang processing tapi tidak
+            # bawa trx_id. Order sudah dibuat di supplier; sapuan
+            # akan adopsi order MM-nya lewat idempotency_key.
+            _set_preorder_waiting(order, order.get("trx_id"))
+            fade_order_admin_msgs(order)
+            save_one_order(order)
+            return
         # MM bilang gagal (atau status tidak dikenal): JANGAN kirim
         # "PESANAN API BERHASIL" (audit 2 Des 2026, K2). Gagal terminal
         # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) -> uang
@@ -8970,6 +9213,11 @@ def _reorder_params(chat_id, order):
             return None
         return {"product": "hotmail", "quantity": qty, "dur": None,
                 "tipe": order.get("tipe") or "urut"}
+    if pid == "gxp_gpy":
+        if qty < MIN_GXP_QTY:
+            return None
+        return {"product": "gxp_gpy", "quantity": qty, "dur": None,
+                "tipe": order.get("tipe") or "urut"}
     if pid in REORDER_DUR:
         if qty < MIN_GSUITE_QTY:
             return None
@@ -9170,6 +9418,9 @@ def handle_callback(query):
     if data == "order_hotmail":
         show_hotmail_intro(chat_id, message=msg)
         return
+    if data == "order_gxp":
+        show_gxp_intro(chat_id, message=msg)
+        return
     if data.startswith("reorder:"):
         _oid = data.split(":", 1)[1]
         _order = find_order(load_orders(), _oid)
@@ -9179,6 +9430,8 @@ def handle_callback(query):
             return
         if _params["product"] == "hotmail":
             show_hotmail_order(chat_id, qty=_params["quantity"], message=msg)
+        elif _params["product"] == "gxp_gpy":
+            show_gxp_order(chat_id, qty=_params["quantity"], message=msg)
         else:
             show_gsuite_order(chat_id, qty=_params["quantity"],
                               dur=_params["dur"], tipe=_params["tipe"],
@@ -9232,6 +9485,15 @@ def handle_callback(query):
         if qty == draft.get("quantity"):
             return
         show_hotmail_order(chat_id, qty=qty, message=msg)
+        return
+    if data.startswith("ogq:"):
+        try:
+            qty = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        if qty not in GXP_QUANTITIES:
+            return
+        show_gxp_order(chat_id, qty=qty, message=msg)
         return
     if data == "oqty_custom":
         set_state(chat_id, input_state="qty_gsuite")
