@@ -4774,23 +4774,28 @@ def broadcast_stock_ready(products):
 
 
 def format_stock_empty_broadcast(empty_names):
-    """Teks broadcast 'INFO STOK' saat stok habis (Sendy 2 Des 2026).
-    Teks persis preview yang disetujui untuk satu produk; kalau lebih
-    dari satu produk habis bersamaan, namanya digabung dalam satu pesan
-    (bukan pesan terpisah per produk)."""
+    """Teks broadcast 'STOK HABIS' saat stok habis (Sendy 4 Des 2026).
+    Teks persis preview yang disetujui; kalau lebih dari satu produk
+    habis bersamaan, namanya digabung dalam satu pesan (bukan pesan
+    terpisah per produk). Kalau ketiga varian Regular habis bersamaan,
+    namanya diringkas jadi satu 'GSuite Regular' saja supaya tidak
+    membingungkan."""
     names = [n for n in (empty_names or []) if n]
     if not names:
         return ""
+    regular_all = {"GSuite Regular", "GSuite Regular 3 Hari",
+                   "GSuite Regular 7 Hari"}
+    if regular_all <= set(names):
+        names = ["GSuite Regular"] + [n for n in names
+                                      if n not in regular_all]
     if len(names) == 1:
         joined = names[0]
     elif len(names) == 2:
         joined = "%s dan %s" % (names[0], names[1])
     else:
         joined = "%s, dan %s" % (", ".join(names[:-1]), names[-1])
-    return ("📢 INFO STOK\n\n"
-            "Stok %s lagi habis. Order belum bisa dilakukan dulu ya. "
-            "Tenang, stok cepat kembali kok, dan begitu ready kamu bisa "
-            "langsung order lagi.\n\n"
+    return ("❌ STOK HABIS\n\n"
+            "Stok %s lagi habis, order belum bisa dulu ya.\n\n"
             "Bot akan kabari begitu stok ready. Terima kasih! 🙏" % joined)
 
 
