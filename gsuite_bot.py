@@ -6050,7 +6050,7 @@ def welcome_text(chat_id, username, products):
               "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 22%%)</i></b> ⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
               "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat 43%%)</i></b> ⚡⚡⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
               "◈ Hotmail/Outlook: mulai <b>%s</b> 📬" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
-              "◈ GSuite X Payment GPY: mulai <b>%s</b> ⭐🌟⭐ <i>(Pre-Order)</i>" % rp(SELL_PRICE_PER_ACCOUNT["gxp_gpy"]),
+              "◈ 🏷️ GSuite X Payment GPY: <b>%s</b> ⭐⭐⭐ <i>(Pre-Order)</i>" % rp(SELL_PRICE_PER_ACCOUNT["gxp_gpy"]),
               "",
               "<blockquote>✦ Statistik ❞</blockquote>",
               "◈ <b>%s</b> order • <b>%s</b> user" % (fmt_n(n_order), fmt_n(n_user)),
