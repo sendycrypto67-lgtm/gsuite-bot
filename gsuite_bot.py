@@ -108,6 +108,17 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
+# Template notifikasi stok 365 hari (Sendy 4 Des 2026): satu template
+# per hari, 365 habis + 365 ready, dibuat dari stock_templates_365.md
+# oleh gen_stock_templates.py. Kalau file-nya hilang/rusak, bot tetap
+# jalan dengan teks lama (fallback di format_*_broadcast), jadi import
+# ini sengaja tidak boleh mematikan bot.
+try:
+    from stock_templates import STOCK_EMPTY_TEMPLATES, STOCK_READY_TEMPLATES
+except Exception:
+    STOCK_EMPTY_TEMPLATES = []
+    STOCK_READY_TEMPLATES = []
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.path.join(BASE_DIR, ".env")
 ORDERS_FILE = os.path.join(BASE_DIR, "orders.json")
@@ -4934,7 +4945,10 @@ def sync_stock_once():
         _now = time.time()
         if _now - _LAST_RESTOCK_BROADCAST_AT[0] >= RESTOCK_BROADCAST_DEBOUNCE:
             _LAST_RESTOCK_BROADCAST_AT[0] = _now
-            broadcast_stock_ready(products)
+            restocked_names = [
+                STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
+                for pid in _TRACKED_STOCK_PRODUCTS if pid in restocked_pids]
+            broadcast_stock_ready(products, restocked_names)
         else:
             log("restock broadcast di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_BROADCAST_AT[0]))
@@ -4980,9 +4994,48 @@ def _dispatch_restock_credit(restocked_pids):
         log("dispatch restock credit gagal: %s" % e)
 
 
-def format_stock_ready_broadcast(products):
-    """Teks broadcast 'STOK GSUITE READY' ala MM, dengan harga JUAL.
-    No renewal promise: the MM reseller portal has no renewal feature."""
+def _stock_template_day_index(now=None):
+    """Nomor template stok hari ini (0-based): hari ke-n dalam setahun
+    (WIB), 1 Jan = 0, membungkus 365 -> 1 (31 Des di tahun kabisat,
+    hari ke-366, pakai template 1 lagi)."""
+    now = int(time.time()) if now is None else int(now)
+    doy = time.gmtime(now + WIB_OFFSET).tm_yday
+    return (doy - 1) % 365
+
+
+def _join_stock_names(names):
+    """Gabung nama produk untuk pesan stok: kalau ketiga varian Regular
+    ada semua, diringkas jadi satu 'GSuite Regular' (disetujui Sendy
+    4 Des 2026); dua nama pakai 'dan', tiga atau lebih pakai koma +
+    'dan'. Kosong -> ''."""
+    names = [n for n in (names or []) if n]
+    if not names:
+        return ""
+    regular_all = {"GSuite Regular", "GSuite Regular 3 Hari",
+                   "GSuite Regular 7 Hari"}
+    if regular_all <= set(names):
+        names = ["GSuite Regular"] + [n for n in names
+                                      if n not in regular_all]
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return "%s dan %s" % (names[0], names[1])
+    return "%s, dan %s" % (", ".join(names[:-1]), names[-1])
+
+
+def format_stock_ready_broadcast(products, ready_names=None, now=None):
+    """Teks broadcast 'STOK GSUITE READY' (Sendy 4 Des 2026): template
+    hari ini dari 365 template ready, {produk} diisi nama produk yang
+    baru restock. Tanpa angka stok dan tanpa harga (kata Sendy, tidak
+    perlu terfokus pada jumlah dan nilai stok). Kalau nama produk tidak
+    dikasih atau template tidak ada, pakai format lama (gabungan
+    Regular 1 Hari + Hotmail dengan harga jual). No renewal promise:
+    the MM reseller portal has no renewal feature."""
+    joined = _join_stock_names(ready_names)
+    if joined and STOCK_READY_TEMPLATES:
+        tpl = STOCK_READY_TEMPLATES[
+            _stock_template_day_index(now) % len(STOCK_READY_TEMPLATES)]
+        return tpl.replace("{produk}", joined)
     reg1 = find_product(products, "regular_1d")
     hot = find_product(products, "hotmail")
     domains = get_domains()
@@ -5031,32 +5084,26 @@ def broadcast_message(text):
     return ok, fail
 
 
-def broadcast_stock_ready(products):
+def broadcast_stock_ready(products, ready_names=None):
     """Broadcast stok ready ke semua pengguna (dipanggil saat restock)."""
-    return broadcast_message(format_stock_ready_broadcast(products))
+    return broadcast_message(
+        format_stock_ready_broadcast(products, ready_names))
 
 
-def format_stock_empty_broadcast(empty_names):
-    """Teks broadcast 'STOK HABIS' saat stok habis (Sendy 4 Des 2026).
-    Teks persis preview yang disetujui; kalau lebih dari satu produk
-    habis bersamaan, namanya digabung dalam satu pesan (bukan pesan
-    terpisah per produk). Kalau ketiga varian Regular habis bersamaan,
-    namanya diringkas jadi satu 'GSuite Regular' saja supaya tidak
-    membingungkan."""
-    names = [n for n in (empty_names or []) if n]
-    if not names:
+def format_stock_empty_broadcast(empty_names, now=None):
+    """Teks broadcast 'STOK HABIS' saat stok habis (Sendy 4 Des 2026):
+    template hari ini dari 365 template habis, {produk} diisi nama
+    produk yang habis (digabung seperti biasa). Kalau template tidak
+    ada, pakai teks persis preview yang disetujui 4 Des 2026. Kalau
+    lebih dari satu produk habis bersamaan, namanya digabung dalam
+    satu pesan (bukan pesan terpisah per produk)."""
+    joined = _join_stock_names(empty_names)
+    if not joined:
         return ""
-    regular_all = {"GSuite Regular", "GSuite Regular 3 Hari",
-                   "GSuite Regular 7 Hari"}
-    if regular_all <= set(names):
-        names = ["GSuite Regular"] + [n for n in names
-                                      if n not in regular_all]
-    if len(names) == 1:
-        joined = names[0]
-    elif len(names) == 2:
-        joined = "%s dan %s" % (names[0], names[1])
-    else:
-        joined = "%s, dan %s" % (", ".join(names[:-1]), names[-1])
+    if STOCK_EMPTY_TEMPLATES:
+        tpl = STOCK_EMPTY_TEMPLATES[
+            _stock_template_day_index(now) % len(STOCK_EMPTY_TEMPLATES)]
+        return tpl.replace("{produk}", joined)
     return ("❌ STOK HABIS\n\n"
             "Stok %s lagi habis, order belum bisa dulu ya.\n\n"
             "Bot akan kabari begitu stok ready. Terima kasih! 🙏" % joined)
