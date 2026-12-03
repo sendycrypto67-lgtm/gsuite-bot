@@ -3793,19 +3793,37 @@ def _refund_balance_order_terminal(order, reason):
     # Pesan pembeli memakai teks permohonan maaf pertama yang sudah
     # disetujui (pembuka + penutup sama); kalimat tengahnya diganti:
     # uang sudah masuk dompet (bukan "akan dikirim begitu stok kembali").
+    # Pre-order dibatalkan admin supplier (GXP GPY, 3 Des 2026): pesannya
+    # beda — bukan "stok supplier lagi habis", karena PO batal bukan
+    # soal stok. Teks biasa (yang sudah disetujui) tidak berubah.
+    _po_cancel = "pre-order dibatalkan" in str(reason)
     if order.get("paid_via_balance"):
-        _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
-                       "supplier lagi habis. Rp%s sudah kembali ke saldo kamu. "
-                       "Saldo sekarang: %s. Bisa dipakai order lagi. "
-                       "Terima kasih sudah sabar menunggu 🙏" % (
-                           _hello, rp(amount), rp(bal)))
+        if _po_cancel:
+            _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
+                           "dibatalkan admin supplier. Rp%s sudah kembali ke saldo kamu. "
+                           "Saldo sekarang: %s. Bisa dipakai order lagi. "
+                           "Terima kasih sudah sabar menunggu 🙏" % (
+                               _hello, rp(amount), rp(bal)))
+        else:
+            _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
+                           "supplier lagi habis. Rp%s sudah kembali ke saldo kamu. "
+                           "Saldo sekarang: %s. Bisa dipakai order lagi. "
+                           "Terima kasih sudah sabar menunggu 🙏" % (
+                               _hello, rp(amount), rp(bal)))
         _via = "bayar pakai saldo"
     else:
-        _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
-                       "supplier lagi habis. Rp%s sudah masuk ke dompet kamu sebagai "
-                       "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi. "
-                       "Terima kasih sudah sabar menunggu 🙏" % (
-                           _hello, rp(amount), rp(bal)))
+        if _po_cancel:
+            _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
+                           "dibatalkan admin supplier. Rp%s sudah masuk ke dompet kamu sebagai "
+                           "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi. "
+                           "Terima kasih sudah sabar menunggu 🙏" % (
+                               _hello, rp(amount), rp(bal)))
+        else:
+            _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
+                           "supplier lagi habis. Rp%s sudah masuk ke dompet kamu sebagai "
+                           "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi. "
+                           "Terima kasih sudah sabar menunggu 🙏" % (
+                               _hello, rp(amount), rp(bal)))
         _via = "bayar QRIS"
     send_message(order["buyer_chat_id"], _buyer_text)
     if ADMIN_CHAT_ID:
