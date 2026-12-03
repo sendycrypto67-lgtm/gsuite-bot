@@ -6571,6 +6571,11 @@ def show_order_menu(chat_id, message=None):
 DUR_TO_PRODUCT = {"1": "regular_1d", "3": "regular_3d",
                   "7": "regular_7d", "35": "youtube_b_35d"}
 
+# Payload /start dari tombol Pesan di website Sendy Store (3 Des 2026):
+# t.me/Bahangarapan_bot?start=web_1d dst. langsung masuk layar order
+# produk itu, tanpa lewat menu sambutan. Payload tidak dikenal -> menu biasa.
+WEB_START_TO_DUR = {"web_1d": "1", "web_3d": "3", "web_7d": "7"}
+
 
 def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
     """Teks ringkasan pesanan GSuite ala supplier. Total dihitung live
@@ -8787,6 +8792,15 @@ def handle_message(msg):
     cmd = _cmd(text)
     if cmd == "/start":
         clear_state(chat_id)
+        _parts = text.strip().split()
+        _payload = _parts[1].lower() if len(_parts) > 1 else ""
+        if _payload in WEB_START_TO_DUR:
+            # Deep link dari website: langsung layar order produk itu.
+            show_gsuite_order(chat_id, dur=WEB_START_TO_DUR[_payload])
+            return
+        if _payload == "web_hotmail":
+            show_hotmail_intro(chat_id)
+            return
         show_menu(chat_id, username)
         return
     if cmd == "/info":
