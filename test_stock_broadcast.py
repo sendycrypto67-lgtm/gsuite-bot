@@ -37,41 +37,59 @@ def check(name, cond, extra=""):
 EXPECTED_ONE = ("❌ STOK HABIS\n\n"
                 "Stok GSuite Regular lagi habis, order belum bisa dulu ya.\n\n"
                 "Bot akan kabari begitu stok ready. Terima kasih! 🙏")
+# 4 Des 2026: teks habis kini memakai template harian dari 365 template
+# (disetujui Sendy 02:58 WIB). Teks persis di atas hanya dipakai sebagai
+# fallback kalau daftar template tidak ada. Tes di sini memakai tanggal
+# tetap supaya template yang dipakai bisa diprediksi.
+import calendar as _cal
+NOW = _cal.timegm((2026, 12, 4, 5, 0, 0, 0, 0, 0))  # 2026-12-04 12:00 WIB
+DAY_TPL = b.STOCK_EMPTY_TEMPLATES[337]  # hari ke-338 dalam setahun
 
 # ---------- format_stock_empty_broadcast ----------
-check("empty: single Regular = approved preview exactly",
-      b.format_stock_empty_broadcast(["GSuite Regular"]) == EXPECTED_ONE,
-      repr(b.format_stock_empty_broadcast(["GSuite Regular"])))
+check("empty: single Regular = today's template with product filled",
+      b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW) ==
+      DAY_TPL.replace("{produk}", "GSuite Regular"),
+      repr(b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW)))
 check("empty: Hotmail name",
-      b.format_stock_empty_broadcast(["Hotmail/Outlook"]).startswith(
-          "❌ STOK HABIS\n\nStok Hotmail/Outlook lagi habis,"))
+      b.format_stock_empty_broadcast(["Hotmail/Outlook"], now=NOW).startswith(
+          "❌ STOK HABIS")
+      and "Hotmail/Outlook" in b.format_stock_empty_broadcast(
+          ["Hotmail/Outlook"], now=NOW))
 check("empty: three Regular variants collapse to one name",
       b.format_stock_empty_broadcast(
           ["GSuite Regular", "GSuite Regular 3 Hari",
-           "GSuite Regular 7 Hari"]) == EXPECTED_ONE,
-      repr(b.format_stock_empty_broadcast(
+           "GSuite Regular 7 Hari"], now=NOW).count("GSuite Regular") == 1
+      and "GSuite Regular 3 Hari" not in b.format_stock_empty_broadcast(
           ["GSuite Regular", "GSuite Regular 3 Hari",
-           "GSuite Regular 7 Hari"])))
+           "GSuite Regular 7 Hari"], now=NOW))
 check("empty: three Regular + Hotmail collapse Regular only",
-      "Stok GSuite Regular dan Hotmail/Outlook lagi habis," in
+      "GSuite Regular dan Hotmail/Outlook" in
       b.format_stock_empty_broadcast(
           ["GSuite Regular", "GSuite Regular 3 Hari",
-           "GSuite Regular 7 Hari", "Hotmail/Outlook"]))
+           "GSuite Regular 7 Hari", "Hotmail/Outlook"], now=NOW))
 check("empty: Regular 3 Hari name",
-      "Stok GSuite Regular 3 Hari lagi habis," in
-      b.format_stock_empty_broadcast(["GSuite Regular 3 Hari"]))
+      "GSuite Regular 3 Hari" in
+      b.format_stock_empty_broadcast(["GSuite Regular 3 Hari"], now=NOW))
 check("empty: Regular 7 Hari name",
-      "Stok GSuite Regular 7 Hari lagi habis," in
-      b.format_stock_empty_broadcast(["GSuite Regular 7 Hari"]))
+      "GSuite Regular 7 Hari" in
+      b.format_stock_empty_broadcast(["GSuite Regular 7 Hari"], now=NOW))
 check("empty: two names joined with dan",
-      "Stok GSuite Regular dan Hotmail/Outlook lagi habis," in
-      b.format_stock_empty_broadcast(["GSuite Regular", "Hotmail/Outlook"]))
+      "GSuite Regular dan Hotmail/Outlook" in
+      b.format_stock_empty_broadcast(["GSuite Regular", "Hotmail/Outlook"],
+                                     now=NOW))
 check("empty: three names joined with commas + dan",
-      "Stok GSuite Regular, GSuite Regular 3 Hari, dan Hotmail/Outlook lagi habis," in
+      "GSuite Regular, GSuite Regular 3 Hari, dan Hotmail/Outlook" in
       b.format_stock_empty_broadcast(
-          ["GSuite Regular", "GSuite Regular 3 Hari", "Hotmail/Outlook"]))
+          ["GSuite Regular", "GSuite Regular 3 Hari", "Hotmail/Outlook"],
+          now=NOW))
 check("empty: empty list -> empty text",
-      b.format_stock_empty_broadcast([]) == "")
+      b.format_stock_empty_broadcast([], now=NOW) == "")
+_orig_templates = b.STOCK_EMPTY_TEMPLATES
+b.STOCK_EMPTY_TEMPLATES = []
+check("empty: fallback to approved text when templates missing",
+      b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW)
+      == EXPECTED_ONE)
+b.STOCK_EMPTY_TEMPLATES = _orig_templates
 check("empty: display names mapping",
       b.STOCK_EMPTY_DISPLAY_NAMES == {
           "regular_1d": "GSuite Regular",
@@ -139,7 +157,7 @@ b.load_stock_snapshot = lambda: dict(store)
 b.save_stock_snapshot = lambda s: (store.clear(), store.update(s))
 b.send_message = lambda cid, text, **kw: admin_msgs.append(text) or {"ok": True}
 b.broadcast_stock_empty = lambda names: empty_calls.append(list(names)) or (1, 0)
-b.broadcast_stock_ready = lambda products: ready_calls.append(True) or (1, 0)
+b.broadcast_stock_ready = lambda products, ready_names=None: ready_calls.append(True) or (1, 0)
 
 
 def reset_run(first_sync=False):
