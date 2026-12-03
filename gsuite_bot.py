@@ -3916,7 +3916,7 @@ def _settle_mm_success(order, data):
     save_one_order(order)
     # Order berhasil dibuat: katalog terbukti benar, hapus batas
     # stok belajar produk ini (Sendy 4 Des 2026).
-    clear_stock_ceiling(order.get("product"))
+    clear_stock_ceiling(order.get("product"), order.get("tipe"))
     _balance_partial_refund(order, data)
     created = order.get("accounts_created") or len(order.get("accounts") or [])
     bonus = order.get("bonus_accounts") or 0
@@ -4537,7 +4537,7 @@ def refresh_balance_snapshot():
     return load_balance_snapshot()
 
 
-def effective_stock(product, balance=None):
+def effective_stock(product, balance=None, tipe=None):
     """Stok yang benar-benar bisa dibeli pembeli (Sendy 1 Des 2026):
     yang lebih kecil antara stok MM dan saldo dibagi modal per akun.
     Kalau saldo belum diketahui (None), pakai stok MM apa adanya
@@ -4545,7 +4545,14 @@ def effective_stock(product, balance=None):
     (stok MM asli) kalau ada, karena kunci "stock" bisa sudah dibatasi
     snapshot saldo oleh get_products. Sejak 4 Des 2026: dibatasi juga
     oleh batas stok belajar (get_stock_ceiling) — katalog MM bisa
-    menampilkan angka lebih besar dari yang benar-benar bisa dibuat."""
+    menampilkan angka lebih besar dari yang benar-benar bisa dibuat.
+    Sejak 4 Des 2026 (per-tipe): batas belajar dicatat per tipe
+    (Berurut/Acak) karena stok MM juga per tipe (Urut 0 di semua
+    domain sementara Random masih ada). Kalau tipe diberikan, pakai
+    batas tipe itu; kalau tidak (tampilan menu), pakai batas paling
+    besar di antara tipe-tipe produk itu supaya pembeli yang tipenya
+    masih bisa order tidak tertahan tampilan — gerbang order tetap
+    menegakkan batas tipe pembeli sendiri sebelum bayar."""
     mm_stock = product.get("raw_stock")
     if mm_stock is None:
         mm_stock = product.get("stock") or 0
@@ -4559,7 +4566,7 @@ def effective_stock(product, balance=None):
         if not price_each:
             return mm_stock
         return int(balance // price_each)
-    ceiling = get_stock_ceiling(product.get("id"))
+    ceiling = get_stock_ceiling(product.get("id"), tipe)
     if ceiling is not None:
         mm_stock = min(mm_stock, ceiling)
     if balance is None:
@@ -4618,45 +4625,80 @@ def _save_stock_ceiling(data):
     _STOCK_CEILING_CACHE["data"] = dict(data)
 
 
-def get_stock_ceiling(product_id):
-    """Batas stok belajar yang masih berlaku untuk satu produk, atau None."""
+def _ceiling_key(product_id, tipe=None):
+    """Kunci batas stok belajar: 'pid:tipe' kalau tipenya Berurut/Acak,
+    'pid' polos untuk entri lama (sebelum per-tipe, 4 Des 2026) atau
+    kalau tipe tidak diketahui."""
+    if tipe in ("urut", "acak"):
+        return "%s:%s" % (product_id, tipe)
+    return product_id
+
+
+def get_stock_ceiling(product_id, tipe=None):
+    """Batas stok belajar yang masih berlaku untuk satu produk, atau None.
+    Kalau tipe diberikan: batas tipe itu, jatuh ke entri lama polos
+    kalau belum ada batas per-tipe. Kalau tipe tidak diberikan
+    (tampilan menu): batas paling BESAR di antara semua entri produk
+    itu, supaya pembeli yang tipenya masih bisa order tidak tertahan
+    tampilan — gerbang order tetap menegakkan batas tipenya sendiri."""
     if not product_id:
         return None
-    entry = load_stock_ceiling().get(product_id) or {}
-    n = entry.get("n")
-    at = entry.get("at") or 0
-    if n is None or time.time() - at > STOCK_CEILING_TTL:
+    data = load_stock_ceiling()
+    now = time.time()
+    if tipe in ("urut", "acak"):
+        for key in (_ceiling_key(product_id, tipe), product_id):
+            entry = data.get(key) or {}
+            n = entry.get("n")
+            at = entry.get("at") or 0
+            if n is not None and now - at <= STOCK_CEILING_TTL:
+                return int(n)
         return None
-    return int(n)
+    best = None
+    for key, entry in data.items():
+        if key != product_id and not key.startswith(product_id + ":"):
+            continue
+        n = (entry or {}).get("n")
+        at = (entry or {}).get("at") or 0
+        if n is not None and now - at <= STOCK_CEILING_TTL:
+            best = n if best is None else max(best, n)
+    return int(best) if best is not None else None
 
 
-def record_stock_ceiling(product_id, n):
-    """Simpan angka 'tersedia N' dari MM sebagai batas stok produk."""
+def record_stock_ceiling(product_id, n, tipe=None):
+    """Simpan angka 'tersedia N' dari MM sebagai batas stok produk
+    (per tipe kalau tipenya diketahui)."""
     if not product_id or n is None:
         return
     data = load_stock_ceiling()
-    data[product_id] = {"n": int(n), "at": int(time.time())}
+    data[_ceiling_key(product_id, tipe)] = {"n": int(n), "at": int(time.time())}
     _save_stock_ceiling(data)
-    log("batas stok %s = %s (dari MM)" % (product_id, n))
+    log("batas stok %s = %s (dari MM)" % (_ceiling_key(product_id, tipe), n))
 
 
-def clear_stock_ceiling(product_id):
-    """Hapus batas stok belajar (order produk itu berhasil dibuat)."""
+def clear_stock_ceiling(product_id, tipe=None):
+    """Hapus batas stok belajar (order produk itu berhasil dibuat).
+    Kalau tipenya diketahui, hapus batas tipe itu DAN entri lama
+    polosnya; batas tipe yang lain dibiarkan (order Berurut yang
+    berhasil tidak membuktikan stok Acak sudah balik)."""
     if not product_id:
         return
     data = load_stock_ceiling()
-    if product_id in data:
-        del data[product_id]
+    changed = False
+    for key in ({_ceiling_key(product_id, tipe), product_id} if tipe in ("urut", "acak") else {product_id}):
+        if key in data:
+            del data[key]
+            changed = True
+    if changed:
         _save_stock_ceiling(data)
 
 
-def note_mm_out_of_stock(product_id, code, msg):
+def note_mm_out_of_stock(product_id, code, msg, tipe=None):
     """Catat batas stok dari error MM (dipakai fulfill saat create gagal)."""
     if str(code or "").strip().lower() != "out_of_stock":
         return
     n = _parse_available_count(msg)
     if n is not None:
-        record_stock_ceiling(product_id, n)
+        record_stock_ceiling(product_id, n, tipe)
 
 
 # True sampai putaran pertama stock sync selesai setelah bot nyala.
@@ -7154,6 +7196,12 @@ def _other_available_text(products, exclude_pid):
         balance = load_balance_snapshot()
     except Exception:
         balance = None
+    # Minimum order per produk (Sendy 4 Des 2026): jangan sarankan
+    # produk yang stoknya di atas 0 tapi di bawah minimum order
+    # (misal Hotmail 103 akun padahal minimum 200) — pembeli tidak
+    # bisa membelinya.
+    _MIN_QTY = {"regular_1d": MIN_GSUITE_QTY, "regular_3d": MIN_GSUITE_QTY,
+                "regular_7d": MIN_GSUITE_QTY, "hotmail": MIN_HOTMAIL_QTY}
     parts = []
     for pid, label in (("regular_1d", "1 Hari"), ("regular_3d", "3 Hari"),
                        ("regular_7d", "7 Hari"), ("hotmail", "Hotmail")):
@@ -7166,11 +7214,27 @@ def _other_available_text(products, exclude_pid):
             st = effective_stock(p, balance)
         except Exception:
             st = 0
-        if st and st > 0:
+        if st and st >= _MIN_QTY.get(pid, 0):
             parts.append("%s masih ada %s akun" % (label, fmt_n(st)))
     if not parts:
         return ""
     return "Tapi " + ", ".join(parts) + "."
+
+
+def _stock_out_message(product_name, stock, min_qty, alt_txt, tipe=None):
+    """Pesan stok habis untuk pembeli (Sendy 4 Des 2026): sebut angka
+    stok DAN minimum order supaya pembeli paham kenapa 'habis' padahal
+    angkanya bukan 0 (misal stok 9 < minimum order 10). Kalau tipenya
+    diketahui dan itu yang habis, sebut tipenya supaya pembeli tahu
+    dia bisa coba tipe yang lain."""
+    _tipe_txt = ""
+    if tipe == "urut":
+        _tipe_txt = " (tipe Berurut)"
+    elif tipe == "acak":
+        _tipe_txt = " (tipe Acak)"
+    return ("%s%s sedang HABIS (stok %s, minimum order %s).%s\n"
+            "Coba paket lain atau cek /stok lagi nanti." % (
+                product_name, _tipe_txt, fmt_n(stock), fmt_n(min_qty), alt_txt))
 
 
 def show_dynamic_qris(chat_id, order, orders):
@@ -7198,15 +7262,33 @@ def show_dynamic_qris(chat_id, order, orders):
         return False
     # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
     # gerbang stok dilewati (saldo sudah dicek saat tekan Bayar).
+    _min_qty = MIN_HOTMAIL_QTY if product_id == "hotmail" else MIN_GSUITE_QTY
     if not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < quantity):
         _alt = _other_available_text(products, product_id)
         _alt_txt = (" " + _alt) if _alt else ""
-        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s\n"
-                     "Coba paket lain atau cek /stok lagi nanti." % (
-                         product.get("name") or product_name, product.get("stock"), quantity, _alt_txt))
+        send_message(chat_id, _stock_out_message(
+            product.get("name") or product_name, product.get("stock") or 0,
+            _min_qty, _alt_txt))
         order["status"] = "cancelled"
         save_orders(orders)
         return False
+    # Batas stok belajar per tipe (Sendy 4 Des 2026): katalog bisa
+    # menampilkan stok yang cukup, tapi tipe yang dipilih pembeli
+    # (Berurut/Acak) stoknya lebih kecil dari jumlah yang diminta.
+    # Gerbang ini yang melindungi pembeli itu — tampilan menu memakai
+    # batas paling besar supaya tipe yang masih bisa order tidak
+    # tertahan.
+    if not product.get("pre_order"):
+        _ceiling = get_stock_ceiling(product_id, order.get("tipe"))
+        if _ceiling is not None and _ceiling < quantity:
+            _alt = _other_available_text(products, product_id)
+            _alt_txt = (" " + _alt) if _alt else ""
+            send_message(chat_id, _stock_out_message(
+                product.get("name") or product_name, _ceiling,
+                _min_qty, _alt_txt, order.get("tipe")))
+            order["status"] = "cancelled"
+            save_orders(orders)
+            return False
     if KARUHUN_ENABLED:
         return show_karuhun_qris(chat_id, order, orders)
     pay_total = order.get("pay_total") or order.get("sell_total") or 0
@@ -8738,7 +8820,7 @@ def _fulfill_paid_order_inner(order_id, source):
         return
     product = find_product(products, order["product"])
     if product is not None:
-        product["stock"] = effective_stock(product, balance)
+        product["stock"] = effective_stock(product, balance, order.get("tipe"))
     # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
     # gerbang stok dilewati (saldo live sudah dicek di atas).
     if not product or not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < order["quantity"]):
@@ -8829,7 +8911,7 @@ def _fulfill_paid_order_inner(order_id, source):
         # Batas stok belajar (Sendy 4 Des 2026): kalau MM bilang stok
         # tidak cukup, angka "tersedia N"-nya dicatat supaya pembeli
         # berikut tidak bisa bayar untuk stok yang tidak ada.
-        note_mm_out_of_stock(order.get("product"), code, msg)
+        note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"))
         if code == "invalid_api_key":
             # Kunci supplier salah: kabari admin cara perbaikinya
             # (pesan ini tetap dikirim walau order langsung dikredit).
@@ -8941,7 +9023,7 @@ def _fulfill_paid_order_inner(order_id, source):
         save_one_order(order)
         # Order berhasil dibuat: katalog terbukti benar, hapus batas
         # stok belajar produk ini (Sendy 4 Des 2026).
-        clear_stock_ceiling(order.get("product"))
+        clear_stock_ceiling(order.get("product"), order.get("tipe"))
         # KREDIT PARSIAL DOMPET: akun yang gagal dibuat supplier
         # masuk ke dompet pembeli (harga jual per akun); akun
         # yang jadi tetap dikirim seperti biasa.
@@ -8967,7 +9049,7 @@ def _fulfill_paid_order_inner(order_id, source):
         save_one_order(order)
         note_mm_out_of_stock(order.get("product"),
                              _merr.get("code", status or "failed"),
-                             _merr.get("message", ""))
+                             _merr.get("message", ""), order.get("tipe"))
         if _refund_balance_order_terminal(order, order["api_error"]):
             fade_order_admin_msgs(order)
             save_one_order(order)
