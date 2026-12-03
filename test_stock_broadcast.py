@@ -241,6 +241,35 @@ b.sync_stock_once()
 check("sync: untracked product empty sends no buyer broadcast",
       empty_calls == [] and ready_calls == [])
 
+# 9. Di bawah minimum order = habis (review 4 Des 2026): efektif 27
+# -> 9 (batas belajar) harus memicu broadcast habis, karena 9 < 10
+# tidak bisa dibeli — dulu tidak memicu apa pun (9 bukan 0).
+reset_run()
+set_prev({"regular_1d": 27}, raw_map={"regular_1d": 27})
+set_products({"regular_1d": 9}, raw_map={"regular_1d": 27})
+b.sync_stock_once()
+check("sync: eff 27->9 (di bawah min 10) memicu broadcast habis",
+      empty_calls == [["GSuite Regular"]], repr(empty_calls))
+check("sync: eff 27->9 tidak memicu ready", ready_calls == [])
+
+# 10. Efektif 9 (di bawah min) BUKAN restock: dari habis ke 9 tidak
+# boleh memicu ready — pembeli tetap tidak bisa beli.
+reset_run()
+set_prev({"regular_1d": 0}, raw_map={"regular_1d": 27})
+set_products({"regular_1d": 9}, raw_map={"regular_1d": 27})
+b.sync_stock_once()
+check("sync: habis -> 9 (masih di bawah min) tidak memicu ready",
+      ready_calls == [])
+check("sync: habis -> 9 tidak memicu habis lagi", empty_calls == [])
+
+# 11. Restock beneran setelah batas terbuka: 0 -> 28 memicu ready.
+reset_run()
+set_prev({"regular_1d": 0}, raw_map={"regular_1d": 27})
+set_products({"regular_1d": 28}, raw_map={"regular_1d": 28})
+b.sync_stock_once()
+check("sync: habis -> 28 memicu ready", len(ready_calls) == 1)
+check("sync: habis -> 28 tidak memicu habis", empty_calls == [])
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
