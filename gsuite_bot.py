@@ -225,25 +225,35 @@ MIN_GXP_QTY = 20
 # karena itu minimum API supplier; 10 di sini hanya DISEMBUNYIKAN
 # untuk pembeli lama, bukan dilarang di API.
 PROMO10_QTY = 10
-PROMO10_DURS = ("1", "3", "7")
-PROMO10_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d")
+# Promo 10 pcs HANYA untuk Regular 1 Hari (Sendy, 4 Des 2026 01:53 WIB:
+# "fitur beli 10 khusus pengguna baru hanya untuk beli 10 pcs 1 hari.
+# 3 dan 7 hari tidak bisa"). Dulu promo berlaku untuk 1/3/7 Hari
+# (harga 190/440/740) — itu KESALAHAN: pembeli baru bisa dapat harga
+# promo di 3/7 Hari. Sekarang: durasi 3/7 Hari qty 10 adalah jumlah
+# NORMAL (harga normal 470/800) untuk semua pengguna, bukan promo.
+PROMO10_DURS = ("1",)
+PROMO10_PRODUCTS = ("regular_1d",)
 PROMO10_LABEL = "🔥 10 PROMO"
 PROMO10_LINE = "🔥 10 pcs PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!"
 PROMO10_REJECT_MSG = ("Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. "
                       "Silakan pilih 20 ke atas.")
 PROMO10_FALLBACK_QTY = 20
-# HARGA PROMO 10 PCS (Sendy, 2 Des 2026): harga per akun khusus
-# pengguna baru yang beli 10 pcs (hanya qty 10, hanya pengguna baru,
-# hanya produk Regular). Untung dikurangi sedikit dari normal
-# (~30% jadi ~29%): 1 Hari 190 (normal 200, modal 150), 3 Hari 440
-# (normal 470, modal 350), 7 Hari 740 (normal 800, modal 550).
+# Durasi yang TIDAK PUNYA jumlah 10 pcs sama sekali (Sendy 4 Des 2026
+# 01:55 WIB: "Tidak ada 10pcs untuk 3 dan 7 hari"): jumlah terkecil
+# untuk 3/7 Hari adalah 20, untuk semua pengguna.
+QTY10_FORBIDDEN_DURS = ("3", "7")
+QTY10_FORBIDDEN_PRODUCTS = ("regular_3d", "regular_7d")
+QTY10_ONLY_1D_MSG = ("10 pcs hanya tersedia untuk 1 Hari. "
+                     "Silakan pilih 20 ke atas.")
+# HARGA PROMO 10 PCS (Sendy, 2 Des 2026; dibatasi ke 1 Hari saja 4 Des
+# 2026): harga per akun khusus pengguna baru yang beli 10 pcs 1 Hari
+# (hanya qty 10, hanya pengguna baru, hanya Regular 1 Hari). Untung
+# dikurangi sedikit dari normal: 1 Hari 190 (normal 200, modal 150).
 # MODAL TIDAK BERUBAH: biaya topup 7% dan cek saldo/stok tetap dari
 # modal; hanya harga jual per akun yang turun. Hemat Rp100 per 10 pcs
-# (total bayar 1 Hari Rp2.005, 3 Hari Rp4.645, 7 Hari Rp7.785).
+# (total bayar 1 Hari Rp2.005).
 PROMO10_PRICE = {
     "regular_1d": 190,
-    "regular_3d": 440,
-    "regular_7d": 740,
 }
 
 
@@ -6195,8 +6205,15 @@ def has_completed_order(chat_id):
 
 def gsuite_quantities_for_user(chat_id, dur):
     """Daftar jumlah GSuite yang ditampilkan ke pengguna ini.
-    10 pcs hanya untuk pengguna baru di durasi Regular (1/3/7 hari);
-    pembeli lama tidak lagi melihat 10."""
+    10 pcs HANYA untuk 1 Hari (Sendy 4 Des 2026): di durasi 3/7 Hari
+    tidak ada 10 pcs sama sekali untuk siapa pun (jumlah terkecil
+    20). Di durasi 1 Hari, 10 adalah promo pengguna baru — pembeli
+    lama tidak melihatnya."""
+    if dur in QTY10_FORBIDDEN_DURS:
+        return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
+    if dur in PROMO10_DURS and has_completed_order(chat_id):
+        return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
+    return list(GSUITE_QUANTITIES)
     if dur in PROMO10_DURS and has_completed_order(chat_id):
         return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
     return list(GSUITE_QUANTITIES)
@@ -6204,9 +6221,10 @@ def gsuite_quantities_for_user(chat_id, dur):
 
 def sell_price_for_user(product_id, quantity, chat_id):
     """Harga jual per akun untuk order ini. Promo 10 pcs (Sendy,
-    2 Des 2026): qty 10 + pengguna baru (belum pernah order selesai)
-    + produk Regular -> harga promo (PROMO10_PRICE); selain itu harga
-    normal (SELL_PRICE_PER_ACCOUNT). Hotmail tidak pernah promo.
+    2 Des 2026, dibatasi ke 1 Hari saja 4 Des 2026): qty 10 +
+    pengguna baru (belum pernah order selesai) + Regular 1 Hari
+    -> harga promo (PROMO10_PRICE); selain itu harga normal
+    (SELL_PRICE_PER_ACCOUNT). Hotmail tidak pernah promo.
     Pertahanan berlapis: fungsi ini TIDAK menggantikan gerbang
     penolakan di create_order_and_show_qris — pembeli lama tidak
     bisa sampai ke harga promo karena order 10-nya ditolak duluan;
@@ -7160,8 +7178,9 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
              "<i>* Fee payment akan ditampilkan di langkah berikutnya.</i>"]
     if is_new_user is None:
         is_new_user = not has_completed_order(chat_id)
-    # Promo 10 pcs (Sendy, 2 Des 2026): baris promo hanya untuk
-    # pengguna baru di durasi Regular; pembeli lama tidak melihatnya.
+    # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026):
+    # baris promo hanya untuk pengguna baru di durasi 1 Hari; pembeli
+    # lama tidak melihatnya.
     if dur in PROMO10_DURS and is_new_user:
         lines.append(PROMO10_LINE)
     if is_paused(product_id):
@@ -7193,18 +7212,24 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         dur = "1"
     if tipe is None:
         tipe = prefs.get("tipe") or "urut"
-    # Promo 10 pcs (Sendy, 2 Des 2026): pembeli lama (sudah pernah
-    # order selesai) tidak lagi melihat tombol 10 di semua durasi
-    # Regular. Draft lama berisi 10 dinormalkan ke 20 supaya ringkasan
-    # tidak menampilkan jumlah yang tidak bisa dibeli.
+    # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026):
+    # pembeli lama (sudah pernah order selesai) tidak lagi melihat
+    # tombol 10 di durasi 1 Hari. Di durasi 3/7 Hari TIDAK ADA 10 pcs
+    # sama sekali untuk siapa pun (jumlah terkecil 20), jadi draft
+    # berisi 10 dinormalkan ke 20 untuk semua pengguna di sana, dan
+    # untuk pembeli lama di 1 Hari.
     is_new_user = not has_completed_order(chat_id)
-    if dur in PROMO10_DURS and not is_new_user and qty == PROMO10_QTY:
+    if qty == PROMO10_QTY and (dur in QTY10_FORBIDDEN_DURS
+                               or (dur in PROMO10_DURS and not is_new_user)):
         qty = PROMO10_FALLBACK_QTY
     text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe,
                                            is_new_user=is_new_user)
     qrow = []
     for q in gsuite_quantities_for_user(chat_id, dur):
-        if q == PROMO10_QTY:
+        # Tombol 10 hanya berlabel PROMO kalau promo benar-benar
+        # berlaku (durasi 1 Hari + pengguna baru); di durasi 3/7 Hari
+        # itu tombol 10pcs biasa dengan harga normal.
+        if q == PROMO10_QTY and dur in PROMO10_DURS and is_new_user:
             label = ("✓ " + PROMO10_LABEL) if q == qty else PROMO10_LABEL
         else:
             label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
@@ -8265,6 +8290,17 @@ def create_order_and_show_qris(chat_id, username):
         send_message(chat_id, "Minimal pembelian %s adalah %s akun (kamu minta %s).\n"
                      "Pilih jumlah %s atau lebih." % (
                          product.get("name"), min_qty, quantity, min_qty))
+        return
+    # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): pertahanan
+    # terakhir. Kalau ada yang lolos sampai sini (mis. keyboard lama),
+    # tolak dan tampilkan lagi layar jumlah dengan 20, JANGAN buat
+    # order.
+    if (product_id in QTY10_FORBIDDEN_PRODUCTS
+            and quantity == PROMO10_QTY):
+        send_message(chat_id, QTY10_ONLY_1D_MSG)
+        show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
+                          dur=draft.get("dur") or "1",
+                          tipe=draft.get("tipe") or "urut")
         return
     # Promo 10 pcs (Sendy, 2 Des 2026): pertahanan terakhir. 10 pcs
     # hanya untuk pengguna baru; kalau pembeli yang sudah pernah order
@@ -9527,6 +9563,17 @@ def handle_input_state(chat_id, username, text):
                          "Ketik jumlah %s atau lebih, atau /start untuk kembali." % (
                              min_qty, qty, min_qty))
             return True
+        # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): 10 yang
+        # diketik manual di durasi 3/7 ditolak juga, bukan diam-diam
+        # diubah.
+        if (not is_hotmail and qty == PROMO10_QTY
+                and (draft.get("dur") or "1") in QTY10_FORBIDDEN_DURS):
+            send_message(chat_id, QTY10_ONLY_1D_MSG)
+            clear_state(chat_id)
+            show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
+                              dur=draft.get("dur") or "1",
+                              tipe=draft.get("tipe") or "urut")
+            return True
         # Promo 10 pcs (Sendy, 2 Des 2026): 10 yang diketik manual
         # oleh pembeli lama ditolak juga, bukan diam-diam diubah.
         if (not is_hotmail and qty == PROMO10_QTY
@@ -9989,6 +10036,15 @@ def handle_callback(query):
         except ValueError:
             return
         draft = get_state(chat_id).get("draft") or {}
+        # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): tombol
+        # 10 dari keyboard lama yang masih tampil di HP pembeli
+        # ditolak di sini, sebelum layar jumlah dimuat ulang tanpa 10.
+        if qty == PROMO10_QTY and (draft.get("dur") or "1") in QTY10_FORBIDDEN_DURS:
+            send_message(chat_id, QTY10_ONLY_1D_MSG)
+            show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
+                              dur=draft.get("dur") or "1",
+                              tipe=draft.get("tipe") or "urut", message=msg)
+            return
         # Promo 10 pcs (Sendy, 2 Des 2026): tombol 10 dari keyboard
         # lama yang masih tampil di HP pembeli lama ditolak di sini,
         # sebelum layar jumlah dimuat ulang tanpa 10.
