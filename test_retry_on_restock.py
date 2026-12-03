@@ -11,7 +11,7 @@ NOT create a new MM order. Same for the old 15-minute timer loop:
 it is now a credit sweep, not a retry loop.
 - Trigger is the restock TRANSITION only: one episode = one dispatch,
   later syncs with no transition do not sweep again.
-- An order whose normal count already reached AUTO_RETRY_MAX (5x) is
+- An order whose old retry count already reached 5x is
   still swept (count is ignored now; there is no retry left to count).
 - failed_stock orders are resolved the same way (credit + close), not
   parked to awaiting_admin.
@@ -29,10 +29,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
-# Section A stubs retry_failed_order / _resolve_failed_paid_order with
+# Section A stubs credit_failed_order / _resolve_failed_paid_order with
 # lambdas; section B needs the real functions back, so keep references
 # before stubbing.
-_REAL_RETRY_FAILED_ORDER = b.retry_failed_order
+_REAL_CREDIT_FAILED_ORDER = b.credit_failed_order
 _REAL_RESOLVE_FAILED_PAID_ORDER = b._resolve_failed_paid_order
 
 PASS = []
@@ -63,7 +63,7 @@ def paid_failed(oid, product="regular_1d", count=0, err="http_502",
     return o
 
 
-# ================= A. retry_failed_orders_on_restock: selection ==============
+# ================= A. credit_failed_orders_on_restock: selection ==============
 # (nama fungsi dipertahankan; kini sapuan kredit, bukan retry)
 store_a = {}
 retry_calls = []
@@ -81,7 +81,7 @@ def _save_a(order):
 
 b.load_orders = _load_a
 b.save_one_order = _save_a
-b.retry_failed_order = lambda oid, restock=False: retry_calls.append((oid, restock)) or True
+b.credit_failed_order = lambda oid, restock=False: retry_calls.append((oid, restock)) or True
 b._resolve_failed_paid_order = lambda o: resolve_calls.append(o["order_id"]) or True
 b._queue_fulfill = lambda oid, src: queue_calls.append((oid, src)) or True
 
@@ -98,39 +98,39 @@ def reset_a(orders):
 # A1: failed_api paid, restocked product -> swept with restock=True.
 reset_a([paid_failed("O1", count=0)])
 check("restock: failed_api paid restocked -> sweep restock=True",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 1
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 1
       and retry_calls == [("O1", True)], repr(retry_calls))
 
 # A2: failed_api paid, count already 5 (exhausted) -> still swept
 # (count is ignored now; there is no retry left to count).
 reset_a([paid_failed("O2", count=5)])
 check("restock: exhausted (5x) failed_api still swept once",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 1
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 1
       and retry_calls == [("O2", True)], repr(retry_calls))
 
 # A3: product still at 0 -> not swept.
 reset_a([paid_failed("O3", product="regular_3d", count=0)])
 check("restock: product still 0 not swept",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 0
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 0
       and retry_calls == [], repr(retry_calls))
 
 # A4: unpaid failed_api -> not swept.
 reset_a([paid_failed("O4", karuhun_amount=None)])
 check("restock: unpaid failed_api not swept",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 0
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 0
       and retry_calls == [], repr(retry_calls))
 
 # A5: non-retryable error -> still resolved (credited), not skipped.
 reset_a([paid_failed("O5", err="out_of_stock")])
 check("restock: non-retryable error still swept (credited)",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 1
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 1
       and retry_calls == [("O5", True)], repr(retry_calls))
 
 # A6: failed_stock paid -> resolved via _resolve (credit + close),
 # no direct retry, no queue to worker.
 reset_a([paid_failed("O6", status="failed_stock")])
 check("restock: failed_stock paid resolved, no queue",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 1
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 1
       and retry_calls == []
       and resolve_calls == ["O6"]
       and queue_calls == [],
@@ -139,7 +139,7 @@ check("restock: failed_stock paid resolved, no queue",
 # A7: failed_stock unpaid -> untouched.
 reset_a([paid_failed("O7", status="failed_stock", karuhun_amount=None)])
 check("restock: failed_stock unpaid untouched",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 0
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 0
       and resolve_calls == [] and queue_calls == []
       and store_a["O7"]["status"] == "failed_stock",
       repr((resolve_calls, queue_calls, store_a.get("O7"))))
@@ -147,19 +147,19 @@ check("restock: failed_stock unpaid untouched",
 # A8: done / cancelled paid orders -> untouched.
 reset_a([paid_failed("O8", status="done"), paid_failed("O9", status="cancelled")])
 check("restock: done/cancelled untouched",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 0
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 0
       and retry_calls == [] and resolve_calls == [] and queue_calls == [],
       repr((retry_calls, resolve_calls, queue_calls)))
 
 # A9: empty restocked list -> 0, no calls.
 reset_a([paid_failed("O10", count=0)])
 check("restock: empty restocked list -> 0",
-      b.retry_failed_orders_on_restock([]) == 0 and retry_calls == [])
+      b.credit_failed_orders_on_restock([]) == 0 and retry_calls == [])
 
 # A10: two failed paid orders for the same restocked product -> both.
 reset_a([paid_failed("O11", count=1), paid_failed("O12", count=5)])
 check("restock: two failed paid orders both swept",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 2
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 2
       and retry_calls == [("O11", True), ("O12", True)], repr(retry_calls))
 
 # A11: failed_stock with delivery_parked -> untouched (accounts exist).
@@ -167,12 +167,12 @@ _o11 = paid_failed("O13", status="failed_stock")
 _o11["delivery_parked"] = True
 reset_a([_o11])
 check("restock: delivery_parked failed_stock untouched",
-      b.retry_failed_orders_on_restock(["regular_1d"]) == 0
+      b.credit_failed_orders_on_restock(["regular_1d"]) == 0
       and resolve_calls == [] and queue_calls == []
       and store_a["O13"]["status"] == "failed_stock",
       repr((resolve_calls, queue_calls, store_a.get("O13"))))
 
-# ================= B. retry_failed_order is now a credit sweep (real fn) ===
+# ================= B. credit_failed_order is now a credit sweep (real fn) ===
 # (nama fungsi dipertahankan; TIDAK ADA lagi order MM baru di sini)
 store_b = {}
 admin_b = []
@@ -191,7 +191,7 @@ def _save_b(order):
     store_b[order["order_id"]] = dict(order)
 
 
-b.retry_failed_order = _REAL_RETRY_FAILED_ORDER
+b.credit_failed_order = _REAL_CREDIT_FAILED_ORDER
 b._resolve_failed_paid_order = _REAL_RESOLVE_FAILED_PAID_ORDER
 b.load_orders = _load_b
 b.save_one_order = _save_b
@@ -225,7 +225,7 @@ def reset_b(order):
 # karuhun_amount, status refunded, NO mm_create call.
 reset_b(paid_failed("R1", count=5))
 check("sweep: QRIS failed no-trx -> credited 2010, refunded, no MM create",
-      b.retry_failed_order("R1", restock=True) is True
+      b.credit_failed_order("R1", restock=True) is True
       and store_b["R1"]["status"] == "refunded"
       and b.get_user_balance(6652444871) == 2010
       and mm_calls == []
@@ -238,7 +238,7 @@ _o2["paid_via_balance"] = True
 _o2["balance_paid"] = 2005
 reset_b(_o2)
 check("sweep: balance failed_api -> refunded 2005 to wallet",
-      b.retry_failed_order("R2") is True
+      b.credit_failed_order("R2") is True
       and store_b["R2"]["status"] == "refunded"
       and b.get_user_balance(6652444871) == 2005
       and mm_calls == [], repr(store_b.get("R2")))
@@ -248,7 +248,7 @@ _o3 = paid_failed("R3", count=1)
 _o3["trx_id"] = "RS-B3"
 reset_b(_o3)
 check("sweep: trx poll failed -> credited, no MM create",
-      b.retry_failed_order("R3") is True
+      b.credit_failed_order("R3") is True
       and store_b["R3"]["status"] == "refunded"
       and b.get_user_balance(6652444871) == 2010
       and mm_calls == [], repr(store_b.get("R3")))
@@ -264,7 +264,7 @@ _o4 = paid_failed("R4", count=0)
 _o4["trx_id"] = "RS-B4"
 reset_b(_o4)
 check("sweep: trx poll done -> delivered, no credit",
-      b.retry_failed_order("R4") is True
+      b.credit_failed_order("R4") is True
       and store_b["R4"]["status"] == "done"
       and b.get_user_balance(6652444871) == 0
       and mm_calls == []
@@ -281,7 +281,7 @@ try:
     _o5["trx_id"] = "RS-B5"
     reset_b(_o5)
     check("sweep: trx still processing -> False, no credit, stays failed_api",
-          b.retry_failed_order("R5") is False
+          b.credit_failed_order("R5") is False
           and store_b["R5"]["status"] == "failed_api"
           and b.get_user_balance(6652444871) == 0
           and mm_calls == [], repr(store_b.get("R5")))
@@ -294,7 +294,7 @@ b._poll_mm_order_once = lambda trx: ("failed", {
     "error": {"code": "provision_incomplete", "message": "0/10"}})
 reset_b(paid_failed("R6", karuhun_amount=None))
 check("sweep: unpaid failed_api untouched",
-      b.retry_failed_order("R6") is False
+      b.credit_failed_order("R6") is False
       and store_b["R6"]["status"] == "failed_api"
       and b.get_user_balance(6652444871) == 0, repr(store_b.get("R6")))
 
@@ -305,7 +305,7 @@ _o7["wallet_credited"] = 2010
 reset_b(_o7)
 b._credit_balance(6652444871, 2010, "sebelumnya")
 check("sweep: already credited -> refunded, no double credit",
-      b.retry_failed_order("R7") is True
+      b.credit_failed_order("R7") is True
       and store_b["R7"]["status"] == "refunded"
       and b.get_user_balance(6652444871) == 2010, repr(store_b.get("R7")))
 
@@ -323,7 +323,7 @@ b._poll_mm_order_once = lambda trx: ("failed", {
     "error": {"code": "provision_incomplete", "message": "8/10"}})
 reset_b(_o8)
 check("sweep: trx failed with 8 accounts -> done + partial credit 380",
-      b.retry_failed_order("R8") is True
+      b.credit_failed_order("R8") is True
       and store_b["R8"]["status"] == "done"
       and b.get_user_balance(6652444871) == 380
       and mm_calls == [], repr((store_b.get("R8"), b.get_user_balance(6652444871))))
@@ -334,7 +334,7 @@ b._poll_mm_order_once = lambda trx: ("failed", {
     "error": {"code": "provision_incomplete", "message": "0/10"}})
 reset_b(paid_failed("R9", count=0))
 check("sweep: restock=True same as False (credit, no MM create)",
-      b.retry_failed_order("R9", restock=True) is True
+      b.credit_failed_order("R9", restock=True) is True
       and store_b["R9"]["status"] == "refunded"
       and b.get_user_balance(6652444871) == 2010
       and mm_calls == [], repr(store_b.get("R9")))
@@ -388,7 +388,7 @@ b.save_stock_snapshot = lambda s: (store_c.clear(), store_c.update(s))
 b.send_message = lambda cid, text, **kw: admin_c.append(text) or {"ok": True}
 b.broadcast_stock_empty = lambda names: empty_c.append(list(names)) or (1, 0)
 b.broadcast_stock_ready = lambda products: ready_c.append(True) or (1, 0)
-b.retry_failed_orders_on_restock = lambda pids: retry_c.append(list(pids)) or 1
+b.credit_failed_orders_on_restock = lambda pids: retry_c.append(list(pids)) or 1
 
 
 def reset_c(first_sync=False, enabled=True):
@@ -399,7 +399,7 @@ def reset_c(first_sync=False, enabled=True):
     b._FIRST_SYNC = first_sync
     b._LAST_STOCK_EMPTY_BROADCAST_AT[0] = 0
     b._LAST_RESTOCK_BROADCAST_AT[0] = 0
-    b._RESTOCK_RETRY_ENABLED[0] = enabled
+    b._RESTOCK_CREDIT_ENABLED[0] = enabled
 
 
 def wait_dispatch():
@@ -464,7 +464,7 @@ check("sync: first sync still dispatches sweep (recovery after restart)",
 check("sync: first sync still suppresses ready broadcast",
       ready_c == [], repr(ready_c))
 
-b._RESTOCK_RETRY_ENABLED[0] = False
+b._RESTOCK_CREDIT_ENABLED[0] = False
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
