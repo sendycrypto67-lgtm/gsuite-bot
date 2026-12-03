@@ -255,10 +255,15 @@ check("C9: partial refund also credits QRIS orders (store credit)",
 
 # ================= D. pay with balance =================
 reset_all()
-# Gerbang stok di pay_with_balance (Sendy 4 Des 2026): tanpa produk,
-# gerbang dilewati (sama seperti sebelum gerbang ada). Gerbangnya
-# sendiri diuji deterministik di bagian J di bawah.
-b.get_products = lambda force=False: []
+# Gerbang stok + modal di pay_with_balance (Sendy 4 Des 2026): produk
+# + saldo supplier stub cukup, jadi gerbang lolos dan D menguji alur
+# bayar-saldo seperti biasa. Gerbangnya sendiri diuji di bagian J.
+b.get_products = lambda force=False: [
+    {"id": "regular_1d", "stock": 100, "raw_stock": 100, "available": True,
+     "price_per_account": 150, "min_quantity": 10,
+     "name": "GSuite Regular 1 Hari", "pre_order": False}]
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 100000}}}
 b._credit_balance(CHAT, 10000, "topup")
 o = balance_order("ORD-P1")
 store_o["ORD-P1"] = dict(o)
@@ -605,6 +610,8 @@ b.get_products = lambda force=False: [
     {"id": "gxp_gpy", "stock": None, "raw_stock": 0, "available": True,
      "price_per_account": 1000, "min_quantity": 20,
      "name": "GSuite X Payment GPY", "pre_order": True}]
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 100000}}}
 b._credit_balance(CHAT, 10000, "topup")
 # J1: batas acak 9 < 10 -> ditolak, saldo utuh, order batal.
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
@@ -650,6 +657,62 @@ check("J4: GXP pre-order lolos gerbang stok",
       b.pay_with_balance(CHAT, "ORD-J4") is True
       and store_o["ORD-J4"]["status"] == "awaiting_admin",
       repr(store_o["ORD-J4"]))
+# J5: saldo reseller kurang dari modal -> ditolak, saldo utuh, order
+# tetap di pilihan bayar (bukan dibatalkan) supaya bisa coba lagi.
+sent.clear()
+queue_calls.clear()
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 100}}}
+o = balance_order("ORD-J5", qty=10, manual_total=2005)
+store_o["ORD-J5"] = dict(o)
+check("J5: modal reseller kurang -> bayar-saldo ditolak, order tetap",
+      b.pay_with_balance(CHAT, "ORD-J5") is False
+      and b.get_user_balance(CHAT) == 7495
+      and store_o["ORD-J5"]["status"] == "awaiting_payment_choice"
+      and queue_calls == []
+      and any("melebihi batas pembelian" in t for _, t in sent),
+      repr((b.get_user_balance(CHAT), store_o["ORD-J5"], sent)))
+# J6: saldo reseller tidak bisa dicek -> ditolak, saldo utuh.
+sent.clear()
+b.mm_get_account = lambda: {"ok": False, "json": {}}
+o = balance_order("ORD-J6", qty=10, manual_total=2005)
+store_o["ORD-J6"] = dict(o)
+check("J6: saldo supplier tidak bisa dicek -> bayar-saldo ditolak",
+      b.pay_with_balance(CHAT, "ORD-J6") is False
+      and b.get_user_balance(CHAT) == 7495
+      and store_o["ORD-J6"]["status"] == "awaiting_payment_choice"
+      and any("tidak bisa dicek" in t for _, t in sent),
+      repr((b.get_user_balance(CHAT), store_o["ORD-J6"], sent)))
+# J7: katalog tidak termuat -> ditolak, saldo utuh.
+sent.clear()
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 100000}}}
+b.get_products = lambda force=False: []
+o = balance_order("ORD-J7", qty=10, manual_total=2005)
+store_o["ORD-J7"] = dict(o)
+check("J7: katalog tidak termuat -> bayar-saldo ditolak",
+      b.pay_with_balance(CHAT, "ORD-J7") is False
+      and b.get_user_balance(CHAT) == 7495
+      and store_o["ORD-J7"]["status"] == "awaiting_payment_choice"
+      and any("Katalog sedang tidak bisa dimuat" in t for _, t in sent),
+      repr((b.get_user_balance(CHAT), store_o["ORD-J7"], sent)))
+# J8: semua gerbang lolos -> bayar jalan.
+sent.clear()
+queue_calls.clear()
+b.get_products = lambda force=False: [
+    {"id": "regular_1d", "stock": 27, "raw_stock": 27, "available": True,
+     "price_per_account": 150, "min_quantity": 10,
+     "name": "GSuite Regular 1 Hari", "pre_order": False},
+    {"id": "gxp_gpy", "stock": None, "raw_stock": 0, "available": True,
+     "price_per_account": 1000, "min_quantity": 20,
+     "name": "GSuite X Payment GPY", "pre_order": True}]
+o = balance_order("ORD-J8", qty=10, manual_total=2005)
+store_o["ORD-J8"] = dict(o)
+check("J8: semua gerbang lolos -> bayar-saldo jalan",
+      b.pay_with_balance(CHAT, "ORD-J8") is True
+      and b.get_user_balance(CHAT) == 5490
+      and store_o["ORD-J8"]["status"] == "awaiting_admin",
+      repr((b.get_user_balance(CHAT), store_o["ORD-J8"])))
 if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
 b.STOCK_CEILING_FILE = _ORIG_CEIL_FILE
