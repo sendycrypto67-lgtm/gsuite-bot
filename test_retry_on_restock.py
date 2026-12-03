@@ -387,7 +387,7 @@ b.load_stock_snapshot = lambda: dict(store_c)
 b.save_stock_snapshot = lambda s: (store_c.clear(), store_c.update(s))
 b.send_message = lambda cid, text, **kw: admin_c.append(text) or {"ok": True}
 b.broadcast_stock_empty = lambda names: empty_c.append(list(names)) or (1, 0)
-b.broadcast_stock_ready = lambda products: ready_c.append(True) or (1, 0)
+b.broadcast_stock_ready = lambda products, ready_names=None: ready_c.append(True) or (1, 0)
 b.credit_failed_orders_on_restock = lambda pids: retry_c.append(list(pids)) or 1
 
 
