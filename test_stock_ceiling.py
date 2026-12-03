@@ -7,10 +7,10 @@ Spec:
   failed three times with "tersedia 9"). The number in MM's
   "tersedia N" error is the real ceiling and must gate buyers.
 - _parse_available_count pulls N from the error message.
-- record/get/clear round-trip; entries older than STOCK_CEILING_TTL
-  (1800s) are ignored; wrong error codes are not recorded.
-- effective_stock caps at the ceiling (balance limit still applies);
-  pre-order products (GXP) ignore the ceiling.
+- record/get/clear round-trip; NO time expiry (Sendy 4 Des 2026
+  01:32 WIB): an entry lives until an order succeeds or the catalog
+  stock for that product rises above the 'base' recorded with it
+  (proof the supplier restocked).
 - Per-tipe (Sendy 4 Des 2026, review): the ceiling is recorded per
   (product, tipe) because MM stock is per tipe too (Urut 0 everywhere
   while Random still has stock); display uses the max across tipes,
@@ -82,16 +82,39 @@ b.clear_stock_ceiling("regular_1d")  # clearing absent key is safe
 check("ceiling: clear absent key is safe",
       b.get_stock_ceiling("regular_1d") is None)
 
-# ---------- expiry ----------
+# ---------- no time expiry + catalog rise (Sendy 4 Des 2026 01:32 WIB) ----------
+# Batas 30 menit sempat membuat pembeli haranasX bayar lalu gagal lagi
+# (01:29 WIB). Sekarang entri TIDAK kedaluwarsa oleh waktu: hanya hilang
+# kalau order berhasil, atau kalau stok katalog naik di atas 'base'.
 reset_cache()
 b._save_stock_ceiling({"regular_1d": {"n": 9,
-                                      "at": int(time.time()) - 1801}})
-check("ceiling: older than TTL -> None",
-      b.get_stock_ceiling("regular_1d") is None)
-b._save_stock_ceiling({"regular_1d": {"n": 9,
-                                      "at": int(time.time()) - 1799}})
-check("ceiling: inside TTL -> 9",
+                                      "at": int(time.time()) - 100000}})
+check("rise: entri lama sekali tanpa base tetap berlaku",
       b.get_stock_ceiling("regular_1d") == 9)
+check("rise: entri tanpa base tetap berlaku walau katalog naik",
+      b.get_stock_ceiling("regular_1d", catalog_stock=100) == 9)
+b._save_stock_ceiling({"regular_1d": {"n": 9, "base": 27,
+                                      "at": int(time.time()) - 100000}})
+check("rise: katalog sama dengan base -> batas tetap berlaku",
+      b.get_stock_ceiling("regular_1d", catalog_stock=27) == 9)
+check("rise: katalog di bawah base -> batas tetap berlaku",
+      b.get_stock_ceiling("regular_1d", catalog_stock=26) == 9)
+check("rise: katalog naik di atas base -> batas hilang",
+      b.get_stock_ceiling("regular_1d", catalog_stock=28) is None)
+check("rise: entri yang basi sudah dihapus dari file",
+      "regular_1d" not in b.load_stock_ceiling())
+reset_cache()
+b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+_entry = b.load_stock_ceiling().get("regular_1d:acak") or {}
+check("rise: record menyimpan base katalog",
+      _entry.get("n") == 9 and _entry.get("base") == 27,
+      "got %r" % (_entry,))
+check("rise: get acak dengan katalog 27 -> 9",
+      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=27) == 9)
+check("rise: get acak dengan katalog 28 -> None (restock)",
+      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=28) is None)
+check("rise: sesudah restock, get tanpa katalog juga None",
+      b.get_stock_ceiling("regular_1d", "acak") is None)
 
 # ---------- note_mm_out_of_stock ----------
 reset_cache()
@@ -178,25 +201,29 @@ check("tipe: entri lama polos dipakai fallback untuk urut",
       b.get_stock_ceiling("regular_1d", "urut") == 9)
 check("tipe: entri lama polos dipakai untuk tampilan",
       b.get_stock_ceiling("regular_1d") == 9)
-# Expiry per entri: yang basi diabaikan, yang segar dipakai.
+# Entri per tipe dengan base: yang katalognya naik jadi basi,
+# yang tidak naik tetap dipakai.
 reset_cache()
-b._save_stock_ceiling({"regular_1d:acak": {"n": 9,
-                                          "at": int(time.time()) - 1801},
-                       "regular_1d:urut": {"n": 0,
+b._save_stock_ceiling({"regular_1d:acak": {"n": 9, "base": 27,
+                                          "at": int(time.time())},
+                       "regular_1d:urut": {"n": 0, "base": 27,
                                           "at": int(time.time())}})
-check("tipe: entri acak basi diabaikan",
-      b.get_stock_ceiling("regular_1d", "acak") is None)
-check("tipe: entri urut segar tetap dipakai",
-      b.get_stock_ceiling("regular_1d", "urut") == 0)
+check("tipe: entri acak basi saat katalog naik ke 28",
+      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=28) is None)
+check("tipe: entri urut segar tetap dipakai saat katalog 27",
+      b.get_stock_ceiling("regular_1d", "urut", catalog_stock=27) == 0)
 check("tipe: tampilan pakai max dari yang segar saja (0)",
-      b.get_stock_ceiling("regular_1d") == 0)
+      b.get_stock_ceiling("regular_1d", catalog_stock=27) == 0)
 # note_mm_out_of_stock meneruskan tipe.
 reset_cache()
 b.note_mm_out_of_stock("regular_1d", "out_of_stock",
-                       "stok tidak cukup (tersedia 3).", "urut")
+                       "stok tidak cukup (tersedia 3).", "urut",
+                       catalog_stock=27)
 check("tipe: note dengan tipe urut -> batas urut 3",
       b.get_stock_ceiling("regular_1d", "urut") == 3
       and b.get_stock_ceiling("regular_1d", "acak") is None)
+check("tipe: note menyimpan base katalog 27",
+      (b.load_stock_ceiling().get("regular_1d:urut") or {}).get("base") == 27)
 # effective_stock dengan tipe.
 if os.path.exists(TMP):
     os.remove(TMP)
@@ -213,6 +240,22 @@ check("eff tipe: tanpa tipe -> max = 15 (tampilan)",
 b.clear_stock_ceiling("regular_1d", "urut")
 check("eff tipe: clear urut, urut kembali ke katalog 27",
       b.effective_stock(prod, 83000, "urut") == 27)
+# Naiknya katalog membuka batas (restock), tanpa naik batas tetap.
+if os.path.exists(TMP):
+    os.remove(TMP)
+reset_cache()
+b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+check("eff rise: katalog 27 (sama base) -> batas 9 dipakai",
+      b.effective_stock(prod, 83000, "acak") == 9)
+check("eff rise: katalog naik ke 28 -> batas dibuka, eff 28",
+      b.effective_stock({"id": "regular_1d", "raw_stock": 28,
+                         "price_per_account": 150}, 83000, "acak") == 28)
+# (Pemeriksaan naik di atas menghapus entri yang basi; catat lagi
+# untuk pemeriksaan turun.)
+b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+check("eff rise: katalog turun ke 20 -> batas 9 tetap dipakai",
+      b.effective_stock({"id": "regular_1d", "raw_stock": 20,
+                         "price_per_account": 150}, 83000, "acak") == 9)
 
 # ---------- pesan stok habis + alternatif (Sendy 4 Des 2026) ----------
 check("msg: stok 9 minimum 10 -> jelas kenapa habis",
