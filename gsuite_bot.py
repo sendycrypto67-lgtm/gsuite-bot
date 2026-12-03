@@ -164,6 +164,13 @@ KARUHUN_PROVIDER_NAMES = {"shopee:shopee-1": "ShopeePay",
 # Penanda laporan mingguan/bulanan yang sudah dikirim (review 2 Des 2026).
 PERIOD_REPORT_FILE = os.path.join(BASE_DIR, "period_report_sent.json")
 PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
+# Batas stok belajar dari supplier (Sendy 4 Des 2026): kalau MM menolak
+# buat order dengan "tersedia N", angka N itu stok asli yang bisa dibuat
+# (katalog /products bisa menampilkan angka lebih besar, terbukti 27 vs 9
+# pada 4 Des 00:24-00:31 WIB). Disimpan per produk dengan waktu, berlaku
+# 30 menit, supaya pembeli tidak bisa bayar untuk stok yang tidak ada.
+STOCK_CEILING_FILE = os.path.join(BASE_DIR, "stock_ceiling.json")
+STOCK_CEILING_TTL = 1800  # detik
 FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
 PREFS_FILE = os.path.join(BASE_DIR, "prefs.json")
@@ -1444,7 +1451,7 @@ def get_products(force=False):
             _pid = p.get("id")
             if now - _SELL_BELOW_MODAL_ALERT.get(_pid, 0) > 3600:
                 _SELL_BELOW_MODAL_ALERT[_pid] = now
-                _msg = ("⚠️ HARGA JUAL <= MODAL: %s jual Rp%s, modal live Rp%s. "
+                _msg = ("⚠️ HARGA JUAL <= MODAL: %s jual %s, modal live %s. "
                         "Tiap akun terjual RUGI. Perbaiki harga di kode bot."
                         % (_pid, rp(_sell), rp(_modal)))
                 log(_msg)
@@ -2703,7 +2710,7 @@ def karuhun_reconcile_once():
                 log("karuhun reconcile: pembayaran yatim Rp%s (%s) dipulihkan ke order %s" % (amt, tid, o["order_id"]))
                 if ADMIN_CHAT_ID:
                     send_message(ADMIN_CHAT_ID,
-                                 "♻️ Pembayaran Karuhun yatim Rp%s ditemukan dan dipulihkan ke order %s "
+                                 "♻️ Pembayaran Karuhun yatim %s ditemukan dan dipulihkan ke order %s "
                                  "(ID transaksi: %s). Bot akan buatkan akun otomatis." % (
                                      rp(amt), o["order_id"], tid))
                 _queue_fulfill(o["order_id"], "karuhun")
@@ -3759,7 +3766,7 @@ def _refund_balance_order(order, amount, reason):
             % (rp(amount), order.get("order_id"), order.get("buyer_chat_id"), e))
         if ADMIN_CHAT_ID:
             send_message(ADMIN_CHAT_ID,
-                         "⚠️ Refund saldo order %s (Rp%s) SUDAH ditandai tapi gagal masuk "
+                         "⚠️ Refund saldo order %s (%s) SUDAH ditandai tapi gagal masuk "
                          "ke saldo pembeli %s. Kredit manual ke saldonya." % (
                              order.get("order_id"), rp(amount), order.get("buyer_chat_id")))
         return False
@@ -3800,36 +3807,42 @@ def _refund_balance_order_terminal(order, reason):
     if order.get("paid_via_balance"):
         if _po_cancel:
             _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
-                           "dibatalkan admin supplier. Rp%s sudah kembali ke saldo kamu. "
-                           "Saldo sekarang: %s. Bisa dipakai order lagi. "
+                           "dibatalkan admin supplier. %s sudah kembali ke saldo kamu. "
+                           "Saldo sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
                            "Terima kasih sudah sabar menunggu 🙏" % (
                                _hello, rp(amount), rp(bal)))
         else:
             _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
-                           "supplier lagi habis. Rp%s sudah kembali ke saldo kamu. "
-                           "Saldo sekarang: %s. Bisa dipakai order lagi. "
+                           "supplier lagi habis. %s sudah kembali ke saldo kamu. "
+                           "Saldo sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
                            "Terima kasih sudah sabar menunggu 🙏" % (
                                _hello, rp(amount), rp(bal)))
         _via = "bayar pakai saldo"
     else:
         if _po_cancel:
             _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
-                           "dibatalkan admin supplier. Rp%s sudah masuk ke dompet kamu sebagai "
-                           "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi. "
+                           "dibatalkan admin supplier. %s sudah masuk ke dompet kamu sebagai "
+                           "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
                            "Terima kasih sudah sabar menunggu 🙏" % (
                                _hello, rp(amount), rp(bal)))
         else:
             _buyer_text = ("Hai %s, maaf banget ya order kamu sempat tertunda karena stok "
-                           "supplier lagi habis. Rp%s sudah masuk ke dompet kamu sebagai "
-                           "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi. "
+                           "supplier lagi habis. %s sudah masuk ke dompet kamu sebagai "
+                           "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
                            "Terima kasih sudah sabar menunggu 🙏" % (
                                _hello, rp(amount), rp(bal)))
         _via = "bayar QRIS"
-    send_message(order["buyer_chat_id"], _buyer_text)
+    # Tombol Order Lagi (Sendy 4 Des 2026): pembeli yang ordernya gagal
+    # bisa langsung order ulang produk + jumlah yang sama, tanpa cari
+    # tombol "Bayar pakai Saldo" sendiri.
+    send_message(order["buyer_chat_id"], _buyer_text,
+                 reply_markup=inline_keyboard(
+                     [[("🛒 Order Lagi", "reorder:%s" % order.get("order_id"),
+                       "success")]]))
     if ADMIN_CHAT_ID:
         _label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         send_message(ADMIN_CHAT_ID,
-                     "↩️ Order %s (%s) gagal total, Rp%s otomatis masuk ke dompet "
+                     "↩️ Order %s (%s) gagal total, %s otomatis masuk ke dompet "
                      "pembeli %s sebagai kredit toko (bukan refund ShopeePay)." % (
                          order.get("order_id"), _via, rp(amount), _label))
     return True
@@ -3861,12 +3874,12 @@ def _balance_partial_refund(order, mm_data):
     bal = get_user_balance(order["buyer_chat_id"])
     if order.get("paid_via_balance"):
         send_message(order["buyer_chat_id"],
-                     "⚠️ Order %s: %s akun gagal dibuat supplier, Rp%s sudah kembali "
+                     "⚠️ Order %s: %s akun gagal dibuat supplier, %s sudah kembali "
                      "ke saldo kamu. Saldo sekarang: %s. Akun yang jadi tetap terkirim." % (
                          order.get("order_id"), failed, rp(amount), rp(bal)))
     else:
         send_message(order["buyer_chat_id"],
-                     "⚠️ Order %s: %s akun gagal dibuat supplier, Rp%s sudah masuk "
+                     "⚠️ Order %s: %s akun gagal dibuat supplier, %s sudah masuk "
                      "ke dompet kamu sebagai kredit toko. Saldo dompet sekarang: %s. "
                      "Akun yang jadi tetap terkirim." % (
                          order.get("order_id"), failed, rp(amount), rp(bal)))
@@ -3875,7 +3888,7 @@ def _balance_partial_refund(order, mm_data):
         _label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         send_message(ADMIN_CHAT_ID,
                      "↩️ Order %s: %s akun gagal dibuat supplier, "
-                     "Rp%s otomatis masuk ke dompet pembeli %s sebagai kredit toko." % (
+                     "%s otomatis masuk ke dompet pembeli %s sebagai kredit toko." % (
                          order.get("order_id"), failed, rp(amount), _label))
     log("refund parsial saldo %s order %s (%s akun gagal)"
         % (rp(amount), order.get("order_id"), failed))
@@ -3901,6 +3914,9 @@ def _settle_mm_success(order, data):
     order["status"] = "done"
     order["api_error"] = ""
     save_one_order(order)
+    # Order berhasil dibuat: katalog terbukti benar, hapus batas
+    # stok belajar produk ini (Sendy 4 Des 2026).
+    clear_stock_ceiling(order.get("product"))
     _balance_partial_refund(order, data)
     created = order.get("accounts_created") or len(order.get("accounts") or [])
     bonus = order.get("bonus_accounts") or 0
@@ -4057,7 +4073,7 @@ def pay_with_balance(chat_id, order_id):
         fresh["paid_source"] = "balance"
         save_one_order(fresh)
         send_message(chat_id,
-                     "Saldo Rp%s terpotong untuk pesanan %s. Bot sedang buatkan akun "
+                     "Saldo %s terpotong untuk pesanan %s. Bot sedang buatkan akun "
                      "ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % (
                          rp(charge), order_id))
         _queue_fulfill(order_id, "balance")
@@ -4405,7 +4421,7 @@ def _topup_recover_from_tx(tx):
         return False
     t = cands[0]
     if _credit_topup(t, tid):
-        log("karuhun reconcile: pembayaran top up %s Rp%s dipulihkan (tx %s)"
+        log("karuhun reconcile: pembayaran top up %s %s dipulihkan (tx %s)"
             % (t["topup_id"], rp(amt), tid))
         return True
     return False
@@ -4527,7 +4543,9 @@ def effective_stock(product, balance=None):
     Kalau saldo belum diketahui (None), pakai stok MM apa adanya
     (fallback aman, jangan tampilkan angka ngawur). Pakai raw_stock
     (stok MM asli) kalau ada, karena kunci "stock" bisa sudah dibatasi
-    snapshot saldo oleh get_products."""
+    snapshot saldo oleh get_products. Sejak 4 Des 2026: dibatasi juga
+    oleh batas stok belajar (get_stock_ceiling) — katalog MM bisa
+    menampilkan angka lebih besar dari yang benar-benar bisa dibuat."""
     mm_stock = product.get("raw_stock")
     if mm_stock is None:
         mm_stock = product.get("stock") or 0
@@ -4541,6 +4559,9 @@ def effective_stock(product, balance=None):
         if not price_each:
             return mm_stock
         return int(balance // price_each)
+    ceiling = get_stock_ceiling(product.get("id"))
+    if ceiling is not None:
+        mm_stock = min(mm_stock, ceiling)
     if balance is None:
         return mm_stock
     price_each = product.get("price_per_account") or 0
@@ -4559,6 +4580,83 @@ def save_paused(paused):
 
 def is_paused(product_id):
     return bool(load_paused().get(product_id))
+
+
+# Batas stok belajar dari supplier (Sendy 4 Des 2026, lihat
+# STOCK_CEILING_FILE): katalog /products MM bisa menampilkan stok lebih
+# besar dari yang benar-benar bisa dibuat (27 vs 9 pada 4 Des 2026),
+# jadi angka "tersedia N" dari error MM dipakai sebagai batas atas
+# stok yang bisa dibeli sampai terbukti sebaliknya (order berhasil
+# dibuat) atau 30 menit berlalu.
+_STOCK_CEILING_CACHE = {"at": 0, "data": {}}
+
+
+def _parse_available_count(msg):
+    """Ambil angka 'tersedia N' dari pesan error MM ('... (tersedia 9).').
+    Balik int atau None kalau tidak ada angkanya."""
+    import re as _re
+    m = _re.search(r"tersedia\s+(\d+)", str(msg or ""))
+    return int(m.group(1)) if m else None
+
+
+def load_stock_ceiling():
+    """Baca batas stok belajar dari file (cache 30 detik di memori)."""
+    now = time.time()
+    if now - _STOCK_CEILING_CACHE["at"] < 30:
+        return dict(_STOCK_CEILING_CACHE["data"])
+    data = _load_json(STOCK_CEILING_FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    _STOCK_CEILING_CACHE["at"] = now
+    _STOCK_CEILING_CACHE["data"] = data
+    return dict(data)
+
+
+def _save_stock_ceiling(data):
+    _save_json(STOCK_CEILING_FILE, data)
+    _STOCK_CEILING_CACHE["at"] = time.time()
+    _STOCK_CEILING_CACHE["data"] = dict(data)
+
+
+def get_stock_ceiling(product_id):
+    """Batas stok belajar yang masih berlaku untuk satu produk, atau None."""
+    if not product_id:
+        return None
+    entry = load_stock_ceiling().get(product_id) or {}
+    n = entry.get("n")
+    at = entry.get("at") or 0
+    if n is None or time.time() - at > STOCK_CEILING_TTL:
+        return None
+    return int(n)
+
+
+def record_stock_ceiling(product_id, n):
+    """Simpan angka 'tersedia N' dari MM sebagai batas stok produk."""
+    if not product_id or n is None:
+        return
+    data = load_stock_ceiling()
+    data[product_id] = {"n": int(n), "at": int(time.time())}
+    _save_stock_ceiling(data)
+    log("batas stok %s = %s (dari MM)" % (product_id, n))
+
+
+def clear_stock_ceiling(product_id):
+    """Hapus batas stok belajar (order produk itu berhasil dibuat)."""
+    if not product_id:
+        return
+    data = load_stock_ceiling()
+    if product_id in data:
+        del data[product_id]
+        _save_stock_ceiling(data)
+
+
+def note_mm_out_of_stock(product_id, code, msg):
+    """Catat batas stok dari error MM (dipakai fulfill saat create gagal)."""
+    if str(code or "").strip().lower() != "out_of_stock":
+        return
+    n = _parse_available_count(msg)
+    if n is not None:
+        record_stock_ceiling(product_id, n)
 
 
 # True sampai putaran pertama stock sync selesai setelah bot nyala.
@@ -7924,6 +8022,37 @@ def create_order_and_show_qris(chat_id, username):
     show_payment_choice(chat_id, order, orders)
 
 
+def handle_reorder(chat_id, username, order_id, message=None):
+    """Tombol '🛒 Order Lagi' dari pesan kredit dompet (Sendy 4 Des 2026):
+    buatkan order baru dengan produk + jumlah yang sama seperti order
+    lama yang gagal, lalu tampilkan layar pilih bayar (di situ ada tombol
+    'Bayar pakai Saldo' kalau saldo cukup). Harga dihitung ulang seperti
+    order baru (promo 10 pcs tetap berlaku karena order lama yang gagal
+    tidak dihitung sebagai order selesai). Gerbang yang sama seperti
+    order baru (dijeda / maintenance / stok termasuk batas stok belajar
+    / saldo reseller) dipakai ulang lewat create_order_and_show_qris —
+    kalau tidak lolos, pembeli diberi tahu dan order tidak dibuat."""
+    orders = load_orders()
+    old = find_order(orders, order_id)
+    if not old or old.get("buyer_chat_id") != chat_id:
+        send_message(chat_id, "Pesanan itu tidak ditemukan.")
+        return
+    if old.get("status") != "refunded":
+        send_message(chat_id, "Pesanan %s tidak bisa diorder lagi (status: %s)." % (
+            order_id, STATUS_LABEL.get(old.get("status"), old.get("status"))))
+        return
+    product_id = old.get("product")
+    quantity = old.get("quantity") or 0
+    if not product_id or not quantity:
+        send_message(chat_id, "Pesanan itu tidak bisa diorder lagi.")
+        return
+    _dur_map = {"regular_1d": "1", "regular_3d": "3", "regular_7d": "7"}
+    set_state(chat_id, draft={"product": product_id, "quantity": quantity,
+                              "dur": _dur_map.get(product_id) or "",
+                              "tipe": old.get("tipe") or "urut"})
+    create_order_and_show_qris(chat_id, username)
+
+
 # ---------------- Bukti bayar dan konfirmasi admin ----------------
 
 def handle_proof(chat_id, message):
@@ -8685,6 +8814,10 @@ def _fulfill_paid_order_inner(order_id, source):
         order["status"] = "failed_api"
         order["api_error"] = "%s %s" % (code, msg)
         save_one_order(order)
+        # Batas stok belajar (Sendy 4 Des 2026): kalau MM bilang stok
+        # tidak cukup, angka "tersedia N"-nya dicatat supaya pembeli
+        # berikut tidak bisa bayar untuk stok yang tidak ada.
+        note_mm_out_of_stock(order.get("product"), code, msg)
         if code == "invalid_api_key":
             # Kunci supplier salah: kabari admin cara perbaikinya
             # (pesan ini tetap dikirim walau order langsung dikredit).
@@ -8794,6 +8927,9 @@ def _fulfill_paid_order_inner(order_id, source):
         order["refunded"] = data.get("refunded")
         order["status"] = "done"
         save_one_order(order)
+        # Order berhasil dibuat: katalog terbukti benar, hapus batas
+        # stok belajar produk ini (Sendy 4 Des 2026).
+        clear_stock_ceiling(order.get("product"))
         # KREDIT PARSIAL DOMPET: akun yang gagal dibuat supplier
         # masuk ke dompet pembeli (harga jual per akun); akun
         # yang jadi tetap dikirim seperti biasa.
@@ -8817,6 +8953,9 @@ def _fulfill_paid_order_inner(order_id, source):
         order["api_error"] = "%s %s" % (_merr.get("code", status or "failed"),
                                         _merr.get("message", ""))
         save_one_order(order)
+        note_mm_out_of_stock(order.get("product"),
+                             _merr.get("code", status or "failed"),
+                             _merr.get("message", ""))
         if _refund_balance_order_terminal(order, order["api_error"]):
             fade_order_admin_msgs(order)
             save_one_order(order)
@@ -9536,6 +9675,10 @@ def handle_callback(query):
     if data.startswith("pay:balance:"):
         order_id = data.split(":", 2)[2]
         pay_with_balance(chat_id, order_id)
+        return
+    if data.startswith("reorder:"):
+        order_id = data.split(":", 1)[1]
+        handle_reorder(chat_id, username, order_id, message=msg)
         return
     if data == "bayar":
         create_order_and_show_qris(chat_id, username)
