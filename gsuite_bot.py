@@ -4038,6 +4038,27 @@ def pay_with_balance(chat_id, order_id):
         if order.get("status") != "awaiting_payment_choice":
             send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
             return False
+        # Gerbang stok SEBELUM potong saldo (Sendy 4 Des 2026 01:32 WIB):
+        # jalur QRIS sudah punya gerbang per tipe di show_dynamic_qris,
+        # tapi bayar-saldo dulu memotong dulu, baru fulfill yang cek stok
+        # — order 005 damsmarlong membuktikan pembeli sempat kehilangan
+        # uang lalu dikredit balik. Sekarang: stok tidak cukup = tidak
+        # bisa bayar sama sekali, saldo tidak terpotong, order dibatalkan.
+        _products = get_products(force=True)
+        _product = find_product(_products, order.get("product")) if _products else None
+        if _product and not _product.get("pre_order"):
+            _eff = effective_stock(_product, None, order.get("tipe"))
+            _qty = int(order.get("quantity") or 0)
+            if _eff < _qty:
+                _min = _product.get("min_quantity") or MIN_GSUITE_QTY
+                _alt = _other_available_text(_products, order.get("product"))
+                _alt_txt = (" " + _alt) if _alt else ""
+                send_message(chat_id, _stock_out_message(
+                    _product.get("name") or order.get("product_name"),
+                    _eff, _min, _alt_txt, order.get("tipe")))
+                order["status"] = "cancelled"
+                save_one_order(order)
+                return False
         # Tagihan saldo = target bersih (harga jual + 7% modal, promo
         # sudah termasuk di manual_total). Sama dengan pay_total saat
         # Karuhun dipakai (tanpa gross-up fee); saldo tidak kena fee
