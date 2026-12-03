@@ -6079,6 +6079,36 @@ def bot_stats():
 
 # ---------------- Layar utama dan menu ----------------
 
+def _stock_line(label, product, min_qty):
+    """Satu baris stok per produk di menu sambutan (Sendy 4 Des 2026):
+    jangan digabung, tiap produk tampil dengan stok aslinya. Kalau stok
+    efektif di bawah minimum order, produk itu tidak bisa dibeli —
+    tampil Habis saja, bukan angka, supaya pembeli tidak merasa dibohongi
+    (total gabungan pernah membuat 1 Hari terbaca punya stok 45)."""
+    if product is None:
+        return "◈ %s: ❌ Habis" % label
+    if is_paused(product.get("id")):
+        return "◈ %s: ⏸ Dijeda" % label
+    stock = product.get("stock") or 0
+    if not product.get("available") or stock < min_qty:
+        return "◈ %s: ❌ Habis" % label
+    return "◈ %s: <b>%s</b> ✅" % (label, fmt_n(stock))
+
+
+def _stock_section(label, product, min_qty):
+    """Satu bagian stok per produk di layar Info Stok (Sendy 4 Des 2026):
+    jangan digabung, tiap produk tampil dengan stok aslinya. Stok di bawah
+    minimum order = Habis (tidak bisa dibeli), tanpa angka."""
+    if product is None or not product.get("available"):
+        return "◈ %s\n! Maintenance" % label
+    if is_paused(product.get("id")):
+        return "◈ %s\n⏸ Dijeda" % label
+    stock = product.get("stock") or 0
+    if stock < min_qty:
+        return "◈ %s\n✦ Stok Habis" % label
+    return "◈ %s\n✦ Stok Tersedia\nTersedia: %s akun" % (label, fmt_n(stock))
+
+
 def welcome_text(chat_id, username, products):
     """Sambutan gaya supplier MM (UI baru 29 Nov 2026): sapaan + tanggal,
     judul, info user, Stok, Harga, Statistik. Harga yang tampil adalah
@@ -6105,18 +6135,12 @@ def welcome_text(chat_id, username, products):
              "◈ Tier: Bronze",
              "",
              "<blockquote>✦ Stok ❞</blockquote>"]
-    reg_total = sum((p.get("stock") or 0) for p in (reg1, reg3, reg7) if p)
     if reg1 or reg3 or reg7:
-        if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
-            lines.append("◈ GSUITE REGULAR: ⏸ Dijeda")
-        else:
-            # ✅ kalau stok tersedia, ❌ kalau stok habis.
-            # Stok sudah dibatasi saldo reseller (effective stock), jadi kalau
-            # saldo habis, reg_total = 0 dan otomatis tampil ❌ (Sendy 1 Des 2026).
-            reg_ok = reg_total > 0 and any(
-                (p or {}).get("available") for p in (reg1, reg3, reg7) if p)
-            lines.append("◈ GSUITE REGULAR: <b>%s</b> %s"
-                         % (fmt_n(reg_total), "✅" if reg_ok else "❌"))
+        # Per produk, jangan digabung (Sendy 4 Des 2026): total gabungan
+        # membuat pembeli kira stok 1 Hari sebanyak total semua durasi.
+        lines.append(_stock_line("GSUITE REGULAR 1 HARI", reg1, MIN_GSUITE_QTY))
+        lines.append(_stock_line("GSUITE REGULAR 3 HARI", reg3, MIN_GSUITE_QTY))
+        lines.append(_stock_line("GSUITE REGULAR 7 HARI", reg7, MIN_GSUITE_QTY))
     lines.append("◈ YouTube: ⏸ <i>Maintenance</i>")
     if ytb:
         if is_paused("youtube_b_35d"):
@@ -6133,11 +6157,13 @@ def welcome_text(chat_id, username, products):
         elif not hot.get("available"):
             lines.append("◈ Hotmail: ⏸ <i>Maintenance</i>")
         else:
-            # Hotmail ikut pola yang sama: ✅ kalau stok ada, ❌ kalau habis.
-            # Stok sudah dibatasi saldo reseller, jadi saldo habis -> 0 -> ❌.
+            # Aturan yang sama seperti Regular (Sendy 4 Des 2026): stok
+            # di bawah minimum order tidak bisa dibeli — tampil Habis.
             hot_stock = hot.get("stock") or 0
-            lines.append("◈ Hotmail: <b>%s</b> akun %s"
-                         % (fmt_n(hot_stock), "✅" if hot_stock > 0 else "❌"))
+            if hot_stock < MIN_HOTMAIL_QTY:
+                lines.append("◈ Hotmail: ❌ Habis")
+            else:
+                lines.append("◈ Hotmail: <b>%s</b> akun ✅" % fmt_n(hot_stock))
     else:
         lines.append("◈ Hotmail: <b>0</b> akun ❌")
     if gxp:
@@ -6427,35 +6453,26 @@ def show_stock(chat_id, message=None):
     reg7 = find_product(products, "regular_7d")
     ytb = find_product(products, "youtube_b_35d")
 
-    reg_total = sum((p.get("stock") or 0) for p in (reg1, reg3, reg7) if p)
-    reg_available = any(p and p.get("available")
-                        for p in (reg1, reg3, reg7))
-    if any(is_paused(pid) for pid in ("regular_1d", "regular_3d", "regular_7d")):
-        reg_section = "◈ Regular (1 Hari)\n⏸ Dijeda"
-    elif reg_available and reg_total > 0:
-        reg_section = ("◈ Regular (1 Hari)\n"
-                       "✦ Stok Melimpah\n"
-                       "Tersedia: %s akun" % fmt_n(reg_total))
-    elif reg_available:
-        reg_section = ("◈ Regular (1 Hari)\n"
-                       "✦ Stok Habis\n"
-                       "Tersedia: 0 akun")
-    else:
-        reg_section = "◈ Regular (1 Hari)\n! Maintenance"
+    # Per produk, jangan digabung (Sendy 4 Des 2026): total gabungan di
+    # bawah judul "Regular (1 Hari)" membuat pembeli kira 1 Hari punya
+    # stok sebanyak total semua durasi.
+    reg_section = "\n".join((
+        _stock_section("Regular (1 Hari)", reg1, MIN_GSUITE_QTY),
+        _stock_section("Regular (3 Hari)", reg3, MIN_GSUITE_QTY),
+        _stock_section("Regular (7 Hari)", reg7, MIN_GSUITE_QTY),
+    ))
 
     if is_paused("youtube_b_35d"):
         ytb_section = "◈ YouTube B\n! Maintenance"
-        ytb_stock = 0
     elif ytb and ytb.get("available"):
-        ytb_stock = ytb.get("stock") or 0
         ytb_section = ("◈ YouTube B\n"
                        "✦ Stok Melimpah\n"
-                       "Tersedia: %s akun" % fmt_n(ytb_stock))
+                       "Tersedia: %s akun" % fmt_n(ytb.get("stock") or 0))
     else:
-        ytb_stock = 0
         ytb_section = "◈ YouTube B\n! Maintenance"
 
-    total = reg_total + ytb_stock
+    # Total gabungan dihapus (Sendy 4 Des 2026): angka total membuat
+    # pembeli kira satu produk punya stok sebanyak total semua produk.
     text = ("◈ Info Stok Google Workspace\n"
             "───────────────────────────────────\n"
             "%s\n"
@@ -6465,14 +6482,9 @@ def show_stock(chat_id, message=None):
             "───────────────────────────────────\n"
             "%s\n"
             "═══════════════════════════════════\n"
-            "◈ Total Tersedia\n"
-            "Regular: %s • YT: 0 • YTB: %s\n"
-            "Total: %s akun\n"
-            "═══════════════════════════════════\n"
             "◈ Update: %s WIB\n"
             "◈ Data fresh (baru di-refresh)" % (
                 reg_section, ytb_section,
-                fmt_n(reg_total), fmt_n(ytb_stock), fmt_n(total),
                 wib_str("%d/%m/%Y %H:%M")))
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
         [("« Kembali", "menu", "primary")],
