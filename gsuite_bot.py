@@ -1301,7 +1301,7 @@ def cancel_pending_order(chat_id, button_message_id=None):
         if fst == "failed_api":
             # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — order
             # gagal langsung dikredit ke dompet; batal tidak perlu
-            # menunggu retry.
+            # menunggu sapuan kredit.
             send_message(chat_id,
                          "Pesanan %s gagal diproses supplier. Uangnya akan masuk ke dompet kamu, "
                          "bisa dipakai order lagi. Permintaan batal kamu sudah diteruskan ke admin." % order["order_id"])
@@ -4822,7 +4822,7 @@ _FIRST_SYNC = True
 # menyalakan flag ini sebelum stock_sync_loop. Tes unit tidak
 # menyalakannya, supaya menjalankan tes tidak pernah memicu retry
 # sungguhan ke supplier.
-_RESTOCK_RETRY_ENABLED = [False]
+_RESTOCK_CREDIT_ENABLED = [False]
 
 # Nama produk untuk pesan habis ke pembeli (teks preview yang disetujui
 # Sendy 2 Des 2026: Regular 1 Hari tampil sebagai "GSuite Regular").
@@ -4960,24 +4960,24 @@ def sync_stock_once():
         # Sengaja TIDAK dicek _FIRST_SYNC: sapuan adalah penyelesaian
         # order berbayar, bukan broadcast — kalau bot restart tepat
         # saat stok balik, order yang menunggu tetap harus diselesaikan.
-        _dispatch_restock_retry(restocked_pids)
+        _dispatch_restock_credit(restocked_pids)
     _FIRST_SYNC = False
 
 
-def _dispatch_restock_retry(restocked_pids):
+def _dispatch_restock_credit(restocked_pids):
     """Antrekan sapuan order gagal saat restock ke thread sendiri
     (daemon). Dulu retry; kini sapuan kredit (Sendy 2 Des 2026 23:09:
     tidak ada retry lagi). Hanya jalan kalau bot benar-benar jalan
-    (_RESTOCK_RETRY_ENABLED dinyalakan main()); tes unit yang tidak
+    (_RESTOCK_CREDIT_ENABLED dinyalakan main()); tes unit yang tidak
     menyalakannya tidak akan memicu sapuan sungguhan ke supplier."""
-    if not _RESTOCK_RETRY_ENABLED[0]:
+    if not _RESTOCK_CREDIT_ENABLED[0]:
         return
     try:
-        threading.Thread(target=retry_failed_orders_on_restock,
+        threading.Thread(target=credit_failed_orders_on_restock,
                          args=(list(restocked_pids),), daemon=True,
-                         name="restock-retry").start()
+                         name="restock-credit").start()
     except Exception as e:
-        log("dispatch restock retry gagal: %s" % e)
+        log("dispatch restock credit gagal: %s" % e)
 
 
 def format_stock_ready_broadcast(products):
@@ -5569,8 +5569,8 @@ def periodic_report_loop():
         time.sleep(600)
 
 
-# ---------------- Auto-retry order gagal ----------------
-# Interval sapuan order (failed_order_retry_loop): 1 menit (Sendy,
+# ---------------- Sapuan kredit order gagal ----------------
+# Interval sapuan order (failed_order_credit_loop): 1 menit (Sendy,
 # 3 Des 2026 21:04 WIB — 15 menit terlalu lama, pembeli pre-order
 # menunggu kasian). Tiap putaran: selesaikan order berbayar yang
 # gagal (kredit dompet, TANPA retry, sejak 2 Des 2026 23:09 WIB)
@@ -5578,19 +5578,18 @@ def periodic_report_loop():
 # 1x/menit per order; jeda 60 detik + waktu poll sendiri (~1-2
 # detik) jadi sekitar 61-62 detik antar poll, masih aman.
 # DULU 900 detik (15 menit, sejak 30 Nov 2026).
-AUTO_RETRY_INTERVAL = 60
-AUTO_RETRY_MAX = 5  # DULU batas retry (Sendy 2 Des 2026); sejak 23:09 WIB 2 Des 2026 TIDAK ADA retry lagi — order gagal langsung dikredit ke dompet. Konstanta dipertahankan supaya kode/test lama tidak rusak.
-AUTO_RETRYABLE_MARKERS = ("http_5", "http_429", "provision_incomplete",
+CREDIT_SWEEP_INTERVAL = 60
+_TEMPORARY_FAILURE_MARKERS = ("http_5", "http_429", "provision_incomplete",
                           "still_processing", "validation_error",
                           "domain tidak tersedia", "network", "timeout",
                           "connection", "catalog_unreadable")
-# Kode error retry yang sudah diperingatkan sekali (T5, anti-spam).
-_UNKNOWN_RETRY_CODES = set()
+# Kode error sementara yang sudah diperingatkan sekali (T5, anti-spam).
+_UNKNOWN_FAILURE_CODES = set()
 
 
-def _is_retryable_failure(order):
-    """True kalau order failed_api ini layak di-retry otomatis (error sementara).
-    Marker retryable (audit 2 Des 2026, T5): "network", "timeout",
+def _is_temporary_failure(order):
+    """True kalau error order failed_api ini SEMENTARA (bukan penolakan
+    jelas). Marker sementara (audit 2 Des 2026, T5): "network", "timeout",
     "connection", semua 5xx (500-599) dan 429, plus provision_incomplete /
     still_processing / validation_error / domain tidak tersedia /
     catalog_unreadable. Kode yang TIDAK dikenali di-log (sekali per nilai
@@ -5598,22 +5597,22 @@ def _is_retryable_failure(order):
     err = str(order.get("api_error") or "").lower()
     if not err:
         return True
-    for m in AUTO_RETRYABLE_MARKERS:
+    for m in _TEMPORARY_FAILURE_MARKERS:
         if m in err:
             return True
-    # 5xx apa pun (500-599) dan 429 retryable walau tidak ada markernya.
+    # 5xx apa pun (500-599) dan 429 sementara walau tidak ada markernya.
     import re as _re
     if _re.search(r"\b(?:http_)?(?:429|5\d\d)\b", err):
         return True
-    if err not in _UNKNOWN_RETRY_CODES:
-        _UNKNOWN_RETRY_CODES.add(err)
-        log("retryable? kode error tidak dikenali (dianggap TIDAK retryable): %r" % err)
+    if err not in _UNKNOWN_FAILURE_CODES:
+        _UNKNOWN_FAILURE_CODES.add(err)
+        log("kode error tidak dikenali (dianggap gagal terminal): %r" % err)
     return False
 
 
 def _is_paid_order(order):
     """True kalau order ini sudah dibayar pembeli (Karuhun / manual).
-    Dipakai retry saat restock: hanya order berbayar yang dicoba lagi.
+    Dipakai sapuan kredit saat restock: hanya order berbayar yang diselesaikan.
     Order yang belum bayar tidak pernah masuk failed_api/failed_stock,
     tapi pertahanan ini menjaga dari data aneh."""
     return bool(order.get("karuhun_transaction_id")
@@ -5626,7 +5625,7 @@ def _find_unclaimed_mm_order(order, orders):
     tidak sempat membaca trx-nya (misal timeout 524). Cocokkan produk,
     jumlah, dan waktu pembuatan (dalam 15 menit setelah order dibuat),
     dan jangan ambil trx yang sudah diklaim order lain. Balik dict order
-    MM atau None. Dipakai retry anti-duplikat (Sendy 1 Des 2026 19:45
+    MM atau None. Dipakai sapuan anti-duplikat (Sendy 1 Des 2026 19:45
     WIB: order 1D31AC duplikat 6KDCO + AKBEH, modal terpotong 2x)."""
     try:
         res = mm_request("GET", "/orders", timeout=30)
@@ -5647,9 +5646,9 @@ def _find_unclaimed_mm_order(order, orders):
             claimed.add(o.get("trx_id"))
     # Jendela adopsi (audit 2 Des 2026, K4): jangkarkan ke waktu create MM
     # TERAKHIR (mm_last_create_at), bukan created_at order bot. Order bot
-    # bisa dibuat berjam-jam sebelum retry membuat order MM-nya, jadi
+    # bisa dibuat berjam-jam sebelum order MM-nya dibuat, jadi
     # jendela created_at+900 detik sudah lewat dan order MM yang sah
-    # tidak pernah diadopsi — retry malah membuat order baru (duplikat).
+    # tidak pernah diadopsi — malah membuat order baru (duplikat).
     # Fallback ke created_at kalau mm_last_create_at belum tersimpan
     # (order dari sebelum perbaikan ini).
     anchor = int(order.get("mm_last_create_at") or order.get("created_at") or 0)
@@ -5734,7 +5733,7 @@ def _record_mm_create(order, key, when_epoch=None):
     order["mm_last_create_at"] = int(when_epoch or time.time())
 
 
-def retry_failed_order(order_id, restock=False):
+def credit_failed_order(order_id, restock=False):
     """Selesaikan order failed_api berbayar (DULU auto-retry; Sendy
     2 Des 2026 23:09: TIDAK ADA retry lagi). Kredit dompet pembeli +
     tutup order, TANPA membuat order MM baru. Parameter restock hanya
@@ -5750,7 +5749,7 @@ def retry_failed_order(order_id, restock=False):
 
 
 
-def retry_failed_orders_on_restock(restocked_pids):
+def credit_failed_orders_on_restock(restocked_pids):
     """Sapuan order gagal saat restock (DULU retry; Sendy 2 Des 2026
     23:09: tidak ada retry lagi). Dipicu sync_stock_once saat transisi
     efektif 0 -> >0. Untuk tiap order berbayar failed_api /
@@ -5781,7 +5780,7 @@ def retry_failed_orders_on_restock(restocked_pids):
                 continue
             if order.get("status") == "failed_api":
                 log("sapuan restock %s: selesaikan order gagal (kredit dompet)" % _oid)
-                if retry_failed_order(_oid, restock=True):
+                if credit_failed_order(_oid, restock=True):
                     log("sapuan restock %s: selesai" % _oid)
                 tried += 1
             elif order.get("status") == "failed_stock":
@@ -5850,10 +5849,10 @@ def _resolve_preorder_waiting(order):
     return False
 
 
-def failed_order_retry_loop():
+def failed_order_credit_loop():
     """Thread latar: sapuan order gagal (DULU auto-retry 15 menit;
     Sendy 2 Des 2026 23:09: tidak ada retry lagi). Tiap
-    AUTO_RETRY_INTERVAL detik, selesaikan order berbayar
+    CREDIT_SWEEP_INTERVAL detik, selesaikan order berbayar
     failed_api / failed_stock / failed_balance lewat
     _resolve_failed_paid_order (kredit dompet + tutup, TANPA order
     MM baru). Order pre-order (preorder_waiting, GXP GPY, 3 Des 2026)
@@ -5874,16 +5873,16 @@ def failed_order_retry_loop():
                     _resolve_preorder_waiting(order)
         except Exception as e:
             log("sapuan order gagal error %s" % e)
-        time.sleep(AUTO_RETRY_INTERVAL)
+        time.sleep(CREDIT_SWEEP_INTERVAL)
 
 
 # Interval cek pesanan sudah dibayar tapi menunggu saldo (Sendy,
 # 1 Des 2026): tiap 60 detik, bukan 15 menit, supaya begitu saldo
 # reseller cukup, akun langsung dibuat tanpa menunggu lama.
-PAID_WAITING_RETRY_INTERVAL = 60
+PAID_WAITING_RESUME_INTERVAL = 60
 
 
-def paid_waiting_retry_once():
+def paid_waiting_resume_once():
     """Satu putaran: order awaiting_admin yang SUDAH dibayar via QRIS
     otomatis (Karuhun/iPaymu, auto_paid=True) dicoba penuhi lagi.
     Manual QRIS (auto_paid tidak ada) TIDAK ikut, karena uangnya belum
@@ -5904,7 +5903,7 @@ def paid_waiting_retry_once():
         # ulang (modal dobel). Admin kirim manual lewat admin_confirm.
         if o.get("delivery_parked"):
             continue
-        log("paid waiting retry %s (saldo dicek di fulfill)" % o["order_id"])
+        log("paid waiting resume %s (saldo dicek di fulfill)" % o["order_id"])
         _queue_fulfill(o["order_id"], o.get("paid_source") or "karuhun")
     # failed_balance: gagal terminal (saldo reseller kurang saat
     # create) — langsung dikredit ke dompet pembeli dan ditutup
@@ -5918,7 +5917,7 @@ def paid_waiting_retry_once():
         _resolve_failed_paid_order(o)
 
 
-def paid_waiting_retry_loop():
+def paid_waiting_resume_loop():
     """Thread latar: cek tiap 60 detik order sudah dibayar tapi
     menunggu saldo. Jalan hanya kalau ada QRIS dinamis (Karuhun atau
     iPaymu), karena hanya order otomatis yang bisa auto_paid."""
@@ -5926,10 +5925,10 @@ def paid_waiting_retry_loop():
         return
     while True:
         try:
-            time.sleep(PAID_WAITING_RETRY_INTERVAL)
-            paid_waiting_retry_once()
+            time.sleep(PAID_WAITING_RESUME_INTERVAL)
+            paid_waiting_resume_once()
         except Exception as e:
-            log("paid waiting retry error %s" % e)
+            log("paid waiting resume error %s" % e)
 
 
 DEFAULT_PREFS = {"workspace": "regular_1d",
@@ -8722,17 +8721,17 @@ def deliver_accounts(order):
 
 
 # Interval retry delivery_failed (T3) + jumlah percobaan sebelum parkir.
-DELIVERY_RETRY_INTERVAL = 300  # 5 menit
-DELIVERY_RETRY_MAX = 3
+DELIVERY_RESEND_INTERVAL = 300  # 5 menit
+DELIVERY_RESEND_MAX = 3
 
 
-def delivery_failed_retry_once():
+def delivery_failed_resend_once():
     """Satu sapuan order delivery_failed (audit 2 Des 2026, T3): coba
     kirim ulang akunnya. Berhasil -> status done. Masih gagal setelah
     3 sapuan -> parkir di awaiting_admin (tanpa auto_paid, uang sudah
     lunas tapi akun belum sampai) dengan akun tersimpan di order,
     supaya admin bisa kirim manual ke pembeli. Dijalankan saat startup
-    dan tiap 5 menit oleh delivery_failed_retry_loop."""
+    dan tiap 5 menit oleh delivery_failed_resend_loop."""
     orders = load_orders()
     for o in list(orders):
         if o.get("status") != "delivery_failed":
@@ -8744,14 +8743,14 @@ def delivery_failed_retry_once():
         tries = int(o.get("delivery_retry_count") or 0) + 1
         o["delivery_retry_count"] = tries
         save_one_order(o)
-        log("delivery retry %s (percobaan %s/%s)" % (o["order_id"], tries, DELIVERY_RETRY_MAX))
+        log("kirim ulang akun %s (percobaan %s/%s)" % (o["order_id"], tries, DELIVERY_RESEND_MAX))
         if deliver_accounts(o):
             o["status"] = "done"
             o["delivery_failed_notified"] = False
             save_one_order(o)
-            log("delivery retry %s berhasil, order done" % o["order_id"])
+            log("kirim ulang akun %s berhasil, order done" % o["order_id"])
             continue
-        if tries >= DELIVERY_RETRY_MAX:
+        if tries >= DELIVERY_RESEND_MAX:
             # Pembeli kemungkinan memblokir bot / menghapus akun:
             # parkir ke admin dengan akun tersimpan untuk kirim manual.
             # Jangan spam admin tiap sapuan — hanya sekali saat parkir.
@@ -8767,26 +8766,26 @@ def delivery_failed_retry_once():
                                  "Order diparkir ke admin. Akun tersimpan di order — "
                                  "kirim manual ke pembeli, lalu konfirmasi order ini."
                                  % (o["order_id"], o.get("accounts_created") or len(o.get("accounts") or []),
-                                    DELIVERY_RETRY_MAX))
+                                    DELIVERY_RESEND_MAX))
             else:
                 o["status"] = "awaiting_admin"
                 save_one_order(o)
 
 
-def delivery_failed_retry_loop():
+def delivery_failed_resend_loop():
     """Thread berkala delivery_failed (T3): sapuan startup + tiap 5 menit."""
     # Sapuan pertama langsung saat bot nyala (order yang gagal terkirim
     # sebelum bot mati tidak menunggu 5 menit).
     try:
-        delivery_failed_retry_once()
+        delivery_failed_resend_once()
     except Exception as e:
-        log("delivery retry startup gagal: %s" % e)
+        log("kirim ulang akun startup gagal: %s" % e)
     while True:
         try:
-            time.sleep(DELIVERY_RETRY_INTERVAL)
-            delivery_failed_retry_once()
+            time.sleep(DELIVERY_RESEND_INTERVAL)
+            delivery_failed_resend_once()
         except Exception as e:
-            log("delivery retry loop error %s" % e)
+            log("kirim ulang akun loop error %s" % e)
 
 
 def send_emails_only(chat_id, order_id):
@@ -9263,7 +9262,7 @@ def _fulfill_paid_order_inner(order_id, source):
                 fade_order_admin_msgs(order)
                 save_one_order(order)
                 return
-        elif not _is_retryable_failure(order):
+        elif not _is_temporary_failure(order):
             # Penolakan jelas (stok habis, validasi, maintenance,
             # kunci salah, dsb): gagal terminal -> kredit dompet
             # langsung, jangan tunggu sapuan.
@@ -10616,7 +10615,7 @@ def main():
             save_orders(_orders)
     except Exception:
         pass
-    _RESTOCK_RETRY_ENABLED[0] = True
+    _RESTOCK_CREDIT_ENABLED[0] = True
     threading.Thread(target=stock_sync_loop, daemon=True).start()
     log("stock sync jalan tiap %s detik" % STOCK_SYNC_INTERVAL)
     log("sapuan order gagal saat restock aktif: order gagal berbayar langsung dikredit ke dompet (tidak ada retry lagi)")
@@ -10628,12 +10627,12 @@ def main():
     log("batal otomatis order ditinggal jalan tiap %s detik" % STALE_ORDER_SWEEP_INTERVAL)
     threading.Thread(target=periodic_report_loop, daemon=True).start()
     log("laporan mingguan/bulanan jalan (Senin + tanggal 1, 07.00 WIB)")
-    threading.Thread(target=failed_order_retry_loop, daemon=True).start()
-    log("sapuan order gagal (kredit dompet, tanpa retry) jalan tiap %s detik" % AUTO_RETRY_INTERVAL)
+    threading.Thread(target=failed_order_credit_loop, daemon=True).start()
+    log("sapuan order gagal (kredit dompet, tanpa retry) jalan tiap %s detik" % CREDIT_SWEEP_INTERVAL)
     # Sapuan startup delivery_failed (T3): coba kirim ulang akun yang
     # gagal terkirim sebelum bot mati, lalu loop berkala menjaganya.
-    threading.Thread(target=delivery_failed_retry_loop, daemon=True).start()
-    log("delivery-failed retry jalan tiap %s detik" % DELIVERY_RETRY_INTERVAL)
+    threading.Thread(target=delivery_failed_resend_loop, daemon=True).start()
+    log("kirim ulang akun gagal jalan tiap %s detik" % DELIVERY_RESEND_INTERVAL)
     if IPAYMU_ENABLED:
         threading.Thread(target=ipaymu_poll_loop, daemon=True).start()
         log("ipaymu poll jalan tiap 30 detik (%s)" % (
@@ -10647,8 +10646,8 @@ def main():
         log("karuhun reconcile jalan tiap %s detik" % KARUHUN_RECONCILE_INTERVAL)
     log("saldo pembeli aktif: top up QRIS + bayar pakai saldo + kredit dompet otomatis kalau order gagal (tanpa retry)")
     if is_dynamic_enabled():
-        threading.Thread(target=paid_waiting_retry_loop, daemon=True).start()
-        log("paid waiting retry jalan tiap %s detik" % PAID_WAITING_RETRY_INTERVAL)
+        threading.Thread(target=paid_waiting_resume_loop, daemon=True).start()
+        log("paid waiting resume jalan tiap %s detik" % PAID_WAITING_RESUME_INTERVAL)
     if PAY2328_ENABLED:
         threading.Thread(target=pay2328_poll_loop, daemon=True).start()
         log("2328 poll jalan tiap 30 detik")
