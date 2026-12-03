@@ -5302,15 +5302,15 @@ def periodic_report_loop():
 
 
 # ---------------- Auto-retry order gagal ----------------
-# Sendy 30 Nov 2026 18:56 WIB: kalau order gagal generate akun (misal
-# MM 502 / provisioning gagal), bot harus coba lagi OTOMATIS, jangan
-# tunggu admin retry manual atau refund. Buktinya 30 Nov 2026 18:41 WIB:
-# order GSB-20261130-20C456 gagal 2x di galrut.com (0/20), lalu pulih
-# dan berhasil di percobaan ke-6 (gommeil.com, 25 akun). Retry otomatis
-# tiap 15 menit, maksimal 8x (2 jam), hanya untuk error sementara
-# (server 5xx / provisioning gagal). Error permanen (stok habis, saldo
-# kurang, API key salah) TIDAK di-retry, admin yang urus.
-AUTO_RETRY_INTERVAL = 900
+# Interval sapuan order (failed_order_retry_loop): 1 menit (Sendy,
+# 3 Des 2026 21:04 WIB — 15 menit terlalu lama, pembeli pre-order
+# menunggu kasian). Tiap putaran: selesaikan order berbayar yang
+# gagal (kredit dompet, TANPA retry, sejak 2 Des 2026 23:09 WIB)
+# dan poll order pre-order (GXP) ke MM. MM mengizinkan poll maks
+# 1x/menit per order; jeda 60 detik + waktu poll sendiri (~1-2
+# detik) jadi sekitar 61-62 detik antar poll, masih aman.
+# DULU 900 detik (15 menit, sejak 30 Nov 2026).
+AUTO_RETRY_INTERVAL = 60
 AUTO_RETRY_MAX = 5  # DULU batas retry (Sendy 2 Des 2026); sejak 23:09 WIB 2 Des 2026 TIDAK ADA retry lagi — order gagal langsung dikredit ke dompet. Konstanta dipertahankan supaya kode/test lama tidak rusak.
 AUTO_RETRYABLE_MARKERS = ("http_5", "http_429", "provision_incomplete",
                           "still_processing", "validation_error",
