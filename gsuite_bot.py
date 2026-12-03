@@ -5266,11 +5266,12 @@ def daily_summary_loop():
 
 # ---------------- Broadcast ucapan selamat pagi ----------------
 # Sendy 3 Des 2026: broadcast otomatis tiap hari 07.00 WIB, ucapan
-# selamat pagi ke semua pembeli. 30 template (semua ada kata "bot kami",
-# disetujui Sendy 3 Des 2026), rotasi 1-30 lalu balik ke 1. Nomor urutan
-# + tanggal terakhir kirim disimpan di morning_broadcast_state.json
-# supaya restart bot tidak mengirim dobel di hari yang sama dan urutan
-# tidak balik ke 1. Template TIDAK menyebut stok dan tidak memaksa beli.
+# selamat pagi ke semua pembeli. 365 template sejak 4 Des 2026 (30
+# lama + 335 baru, semua ada kata "bot kami", disetujui Sendy),
+# rotasi 1-365 lalu balik ke 1. Nomor urutan + tanggal terakhir
+# kirim disimpan di morning_broadcast_state.json supaya restart bot
+# tidak mengirim dobel di hari yang sama dan urutan tidak balik ke 1.
+# Template TIDAK menyebut stok dan tidak memaksa beli.
 MORNING_TEMPLATES = [
     "😴 Akhirnya bisa bangun agak siang. Selamat pagi, nikmati harimu. Bot kami tetap standby kalau kamu butuh apa-apa. ☕",
     "☀️ Pagi. Semoga harimu lancar, kerjaan beres semua, tidak ada drama. Bot kami di sini kalau kamu butuh akun GSuite hari ini. 😊",
@@ -5303,6 +5304,18 @@ MORNING_TEMPLATES = [
     "🙏 Selamat pagi. Terima kasih untuk semua hari yang sudah lewat. Semoga malam ini hangat dan besok penuh harapan. Bot kami di sini menemani harimu. 🌟",
     "🌈 Pagi! Lembaran baru sudah dibuka. Semoga harimu penuh peluang baik. Kalau mau mulai tahun ini dengan akun GSuite baru, bot kami siap. ☀️",
 ]
+# 365 template sapaan pagi (Sendy 4 Des 2026): 30 template di atas
+# dipertahankan sebagai fallback; kalau morning_templates.py ada dan
+# berisi 365 template, pakai itu supaya setahun tidak berulang.
+# Rotasi (next_index di morning_broadcast_state.json) tetap lanjut:
+# besok tetap kirim template nomor 2 seperti biasa, hanya daftarnya
+# yang lebih panjang. Import sengaja tidak boleh mematikan bot.
+try:
+    from morning_templates import MORNING_TEMPLATES as _MORNING_365
+    if isinstance(_MORNING_365, list) and len(_MORNING_365) == 365:
+        MORNING_TEMPLATES = _MORNING_365
+except Exception:
+    pass
 MORNING_STATE_FILE = os.path.join(BASE_DIR, "morning_broadcast_state.json")
 
 
