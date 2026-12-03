@@ -356,7 +356,7 @@ b._credit_balance(CHAT, 10000, "topup")
 o = balance_order("ORD-F1", status="awaiting_admin", paid_via_balance=True)
 store_o["ORD-F1"] = dict(o)
 check("F1: paid-waiting retry picks up balance order after restart",
-      b.paid_waiting_retry_once() is None
+      b.paid_waiting_resume_once() is None
       and ("ORD-F1", "balance") in queue_calls, repr(queue_calls))
 # failed_balance balance order is credited + closed, never resumed
 # (Sendy 2 Des 2026 23:09: tidak ada retry lagi).
@@ -366,7 +366,7 @@ store_o["ORD-F2"] = dict(o)
 b._find_unclaimed_mm_order = lambda order, orders: None
 b.load_balance_snapshot = lambda: 100000
 b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
-b.paid_waiting_retry_once()
+b.paid_waiting_resume_once()
 check("F2: failed_balance balance order credited + closed, not resumed",
       store_o["ORD-F2"]["status"] == "refunded"
       and b.get_user_balance(CHAT) == 2005
@@ -419,7 +419,7 @@ b._find_unclaimed_mm_order = lambda order, orders: None
 _h_order("ORD-H1", status="failed_api", paid_via_balance=False,
          karuhun_amount=2010, manual_total=2005)
 check("H1: QRIS failed no-trx -> wallet credited 2010, refunded, no MM create",
-      b.retry_failed_order("ORD-H1") is True
+      b.credit_failed_order("ORD-H1") is True
       and store_o["ORD-H1"]["status"] == "refunded"
       and b.get_user_balance(CHAT) == 2010
       and mm_calls == []
@@ -445,7 +445,7 @@ b._poll_mm_order_once = lambda tid: ("failed", {
 _h_order("ORD-H3", status="failed_api", paid_via_balance=False,
          karuhun_amount=2010, manual_total=2005, trx_id="RS-H3")
 check("H3: QRIS failed_api trx poll failed -> credited 2010",
-      b.retry_failed_order("ORD-H3") is True
+      b.credit_failed_order("ORD-H3") is True
       and store_o["ORD-H3"]["status"] == "refunded"
       and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H3"]))
 reset_all()
@@ -458,7 +458,7 @@ b._poll_mm_order_once = lambda tid: ("done", {
 _h_order("ORD-H4", status="failed_api", paid_via_balance=False,
          karuhun_amount=2010, manual_total=2005, trx_id="RS-H4")
 check("H4: QRIS failed_api trx poll done -> delivered, no credit",
-      b.retry_failed_order("ORD-H4") is True
+      b.credit_failed_order("ORD-H4") is True
       and store_o["ORD-H4"]["status"] == "done"
       and b.get_user_balance(CHAT) == 0
       and any("PESANAN API BERHASIL" in t for _, t in sent),
@@ -470,7 +470,7 @@ try:
     _h_order("ORD-H5", status="failed_api", paid_via_balance=False,
              karuhun_amount=2010, manual_total=2005, trx_id="RS-H5")
     check("H5: trx still processing -> False, no credit, stays failed_api",
-          b.retry_failed_order("ORD-H5") is False
+          b.credit_failed_order("ORD-H5") is False
           and store_o["ORD-H5"]["status"] == "failed_api"
           and b.get_user_balance(CHAT) == 0,
           repr((store_o["ORD-H5"], b.get_user_balance(CHAT))))
@@ -487,7 +487,7 @@ b._poll_mm_order_once = lambda tid: ("failed", {
 _h_order("ORD-H6", status="failed_api", paid_via_balance=False,
          karuhun_amount=2010, manual_total=2005)
 check("H6: unclaimed MM order adopted + polled failed -> credited",
-      b.retry_failed_order("ORD-H6") is True
+      b.credit_failed_order("ORD-H6") is True
       and store_o["ORD-H6"]["status"] == "refunded"
       and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H6"]))
 # H7: restock sweep mengkredit failed_stock, bukan membuat order MM.
@@ -497,7 +497,7 @@ b.mm_create_order = lambda *a, **k: mm_calls.append(a) or {"ok": True, "json": {
 b._find_unclaimed_mm_order = lambda order, orders: None
 _h_order("ORD-H7", status="failed_stock", paid_via_balance=False,
          karuhun_amount=2010, manual_total=2005)
-b.retry_failed_orders_on_restock(["regular_1d"])
+b.credit_failed_orders_on_restock(["regular_1d"])
 check("H7: restock sweep credits failed_stock, no MM create",
       store_o["ORD-H7"]["status"] == "refunded"
       and b.get_user_balance(CHAT) == 2010 and mm_calls == [],
