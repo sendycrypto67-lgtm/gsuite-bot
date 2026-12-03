@@ -34,6 +34,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
+# Simpan fungsi asli bot: file ini men-stub banyak fungsi; tanpa
+# dipulihkan, file tes yang diimpor sesudahnya kena stub ini.
+_ORIGINALS = {n: getattr(b, n) for n in ['send_message', 'send_photo', '_queue_fulfill', 'USER_BALANCES_FILE', 'load_orders', 'save_one_order', 'load_topups', 'save_one_topup', 'save_topups', 'KARUHUN_API_KEY', 'KARUHUN_ENABLED', 'karuhun_create_transaction', 'karuhun_qr_image_local', 'ipaymu_download_qr', 'karuhun_check_payment', '_karuhun_check_any_paid', 'delete_message', 'edit_message_caption', '_find_unclaimed_mm_order', 'load_balance_snapshot', 'mm_get_account', 'get_products', 'load_users', 'bot_stats', 'is_paused', 'find_product', 'edit_nav', 'fade_order_admin_msgs', 'fade_qris', 'deliver_accounts', 'mm_create_order', '_poll_mm_order_once', 'ORDERS_FILE'] if hasattr(b, n)}
+
 PASS = []
 FAIL = []
 
@@ -581,3 +585,7 @@ print("PASS %s, FAIL %s" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED: %s" % FAIL)
     sys.exit(1)
+
+# Pulihkan fungsi asli bot untuk file tes berikutnya.
+for _n, _v in _ORIGINALS.items():
+    setattr(b, _n, _v)
