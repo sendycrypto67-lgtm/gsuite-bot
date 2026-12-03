@@ -1,18 +1,18 @@
 """Tests for the stock-update broadcast to all buyers (Sendy, 2 Des 2026).
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_stock_broadcast.py
 
-Spec (approved preview 2 Des 2026 20:04 WIB):
+Spec (approved preview 2 Des 2026 20:04 WIB, revised 4 Des 2026 00:20 WIB):
 - When a tracked product's EFFECTIVE stock goes >0 -> 0, or it becomes
-  unavailable (maintenance), buyers get ONE "INFO STOK" broadcast naming
+  unavailable (maintenance), buyers get ONE "STOK HABIS" broadcast naming
   the product(s); admin still gets "Perubahan Stok Supplier" unchanged.
 - Ready broadcast (existing) is unchanged, debounce 1h, separate timer.
 - Empty broadcast: own 1h debounce, separate timer; never on first sync
   after bot start; multiple products empty at once -> ONE message.
 - Exact approved text for one product (Regular 1 Hari):
-  "📢 INFO STOK\n\nStok GSuite Regular lagi habis. Order belum bisa
-  dilakukan dulu ya. Tenang, stok cepat kembali kok, dan begitu ready
-  kamu bisa langsung order lagi.\n\nBot akan kabari begitu stok ready.
-  Terima kasih! 🙏"
+  "❌ STOK HABIS\n\nStok GSuite Regular lagi habis, order belum bisa
+  dulu ya.\n\nBot akan kabari begitu stok ready. Terima kasih! 🙏"
+- All three Regular variants empty at once collapse to one name
+  "GSuite Regular" (approved preview 4 Des 2026 00:20 WIB).
 """
 import os
 import sys
@@ -34,10 +34,8 @@ def check(name, cond, extra=""):
         print("FAIL %s %s" % (name, extra))
 
 
-EXPECTED_ONE = ("📢 INFO STOK\n\n"
-                "Stok GSuite Regular lagi habis. Order belum bisa dilakukan dulu ya. "
-                "Tenang, stok cepat kembali kok, dan begitu ready kamu bisa "
-                "langsung order lagi.\n\n"
+EXPECTED_ONE = ("❌ STOK HABIS\n\n"
+                "Stok GSuite Regular lagi habis, order belum bisa dulu ya.\n\n"
                 "Bot akan kabari begitu stok ready. Terima kasih! 🙏")
 
 # ---------- format_stock_empty_broadcast ----------
@@ -46,18 +44,30 @@ check("empty: single Regular = approved preview exactly",
       repr(b.format_stock_empty_broadcast(["GSuite Regular"])))
 check("empty: Hotmail name",
       b.format_stock_empty_broadcast(["Hotmail/Outlook"]).startswith(
-          "📢 INFO STOK\n\nStok Hotmail/Outlook lagi habis."))
+          "❌ STOK HABIS\n\nStok Hotmail/Outlook lagi habis,"))
+check("empty: three Regular variants collapse to one name",
+      b.format_stock_empty_broadcast(
+          ["GSuite Regular", "GSuite Regular 3 Hari",
+           "GSuite Regular 7 Hari"]) == EXPECTED_ONE,
+      repr(b.format_stock_empty_broadcast(
+          ["GSuite Regular", "GSuite Regular 3 Hari",
+           "GSuite Regular 7 Hari"])))
+check("empty: three Regular + Hotmail collapse Regular only",
+      "Stok GSuite Regular dan Hotmail/Outlook lagi habis," in
+      b.format_stock_empty_broadcast(
+          ["GSuite Regular", "GSuite Regular 3 Hari",
+           "GSuite Regular 7 Hari", "Hotmail/Outlook"]))
 check("empty: Regular 3 Hari name",
-      "Stok GSuite Regular 3 Hari lagi habis." in
+      "Stok GSuite Regular 3 Hari lagi habis," in
       b.format_stock_empty_broadcast(["GSuite Regular 3 Hari"]))
 check("empty: Regular 7 Hari name",
-      "Stok GSuite Regular 7 Hari lagi habis." in
+      "Stok GSuite Regular 7 Hari lagi habis," in
       b.format_stock_empty_broadcast(["GSuite Regular 7 Hari"]))
 check("empty: two names joined with dan",
-      "Stok GSuite Regular dan Hotmail/Outlook lagi habis." in
+      "Stok GSuite Regular dan Hotmail/Outlook lagi habis," in
       b.format_stock_empty_broadcast(["GSuite Regular", "Hotmail/Outlook"]))
 check("empty: three names joined with commas + dan",
-      "Stok GSuite Regular, GSuite Regular 3 Hari, dan Hotmail/Outlook lagi habis." in
+      "Stok GSuite Regular, GSuite Regular 3 Hari, dan Hotmail/Outlook lagi habis," in
       b.format_stock_empty_broadcast(
           ["GSuite Regular", "GSuite Regular 3 Hari", "Hotmail/Outlook"]))
 check("empty: empty list -> empty text",
