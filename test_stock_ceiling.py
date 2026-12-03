@@ -11,6 +11,14 @@ Spec:
   (1800s) are ignored; wrong error codes are not recorded.
 - effective_stock caps at the ceiling (balance limit still applies);
   pre-order products (GXP) ignore the ceiling.
+- Per-tipe (Sendy 4 Des 2026, review): the ceiling is recorded per
+  (product, tipe) because MM stock is per tipe too (Urut 0 everywhere
+  while Random still has stock); display uses the max across tipes,
+  order gates enforce the buyer's own tipe.
+- _stock_out_message names the stock and the minimum order so buyers
+  understand why a product with stock 9 is "habis" (min order 10);
+  _other_available_text only suggests products at or above their
+  minimum order quantity.
 """
 import os
 import sys
@@ -130,6 +138,126 @@ b.clear_stock_ceiling("regular_1d")
 b.clear_stock_ceiling("gxp_gpy")
 check("eff: ceiling cleared -> catalog value again",
       b.effective_stock(prod, 83000) == 27)
+
+# ---------- per-tipe ceiling (Sendy 4 Des 2026, review) ----------
+# Stok MM juga per tipe: Urut 0 di semua domain sementara Random masih
+# ada. Batas belajar dicatat per (produk, tipe) supaya satu kegagalan
+# urut tidak mengunci pembeli acak (dan sebaliknya).
+if os.path.exists(TMP):
+    os.remove(TMP)
+reset_cache()
+b.record_stock_ceiling("regular_1d", 9, "acak")
+check("tipe: record acak 9, get acak -> 9",
+      b.get_stock_ceiling("regular_1d", "acak") == 9)
+check("tipe: get urut masih None (belum ada batas urut)",
+      b.get_stock_ceiling("regular_1d", "urut") is None)
+b.record_stock_ceiling("regular_1d", 0, "urut")
+check("tipe: record urut 0, get urut -> 0",
+      b.get_stock_ceiling("regular_1d", "urut") == 0)
+check("tipe: get tanpa tipe -> max (9, untuk tampilan)",
+      b.get_stock_ceiling("regular_1d") == 9)
+check("tipe: get acak tetap 9 sesudah urut 0 dicatat",
+      b.get_stock_ceiling("regular_1d", "acak") == 9)
+b.clear_stock_ceiling("regular_1d", "urut")
+check("tipe: clear urut hapus urut saja, acak tetap 9",
+      b.get_stock_ceiling("regular_1d", "urut") is None
+      and b.get_stock_ceiling("regular_1d", "acak") == 9)
+check("tipe: get tanpa tipe sesudah clear urut -> 9",
+      b.get_stock_ceiling("regular_1d") == 9)
+b.clear_stock_ceiling("regular_1d", "acak")
+check("tipe: clear acak -> semua None",
+      b.get_stock_ceiling("regular_1d") is None
+      and b.get_stock_ceiling("regular_1d", "acak") is None)
+# Entri lama polos (sebelum per-tipe) dipakai sebagai fallback.
+reset_cache()
+b._save_stock_ceiling({"regular_1d": {"n": 9,
+                                      "at": int(time.time())}})
+check("tipe: entri lama polos dipakai fallback untuk acak",
+      b.get_stock_ceiling("regular_1d", "acak") == 9)
+check("tipe: entri lama polos dipakai fallback untuk urut",
+      b.get_stock_ceiling("regular_1d", "urut") == 9)
+check("tipe: entri lama polos dipakai untuk tampilan",
+      b.get_stock_ceiling("regular_1d") == 9)
+# Expiry per entri: yang basi diabaikan, yang segar dipakai.
+reset_cache()
+b._save_stock_ceiling({"regular_1d:acak": {"n": 9,
+                                          "at": int(time.time()) - 1801},
+                       "regular_1d:urut": {"n": 0,
+                                          "at": int(time.time())}})
+check("tipe: entri acak basi diabaikan",
+      b.get_stock_ceiling("regular_1d", "acak") is None)
+check("tipe: entri urut segar tetap dipakai",
+      b.get_stock_ceiling("regular_1d", "urut") == 0)
+check("tipe: tampilan pakai max dari yang segar saja (0)",
+      b.get_stock_ceiling("regular_1d") == 0)
+# note_mm_out_of_stock meneruskan tipe.
+reset_cache()
+b.note_mm_out_of_stock("regular_1d", "out_of_stock",
+                       "stok tidak cukup (tersedia 3).", "urut")
+check("tipe: note dengan tipe urut -> batas urut 3",
+      b.get_stock_ceiling("regular_1d", "urut") == 3
+      and b.get_stock_ceiling("regular_1d", "acak") is None)
+# effective_stock dengan tipe.
+if os.path.exists(TMP):
+    os.remove(TMP)
+reset_cache()
+prod = {"id": "regular_1d", "raw_stock": 27, "price_per_account": 150}
+b.record_stock_ceiling("regular_1d", 15, "acak")
+b.record_stock_ceiling("regular_1d", 0, "urut")
+check("eff tipe: acak -> min(27, 15) = 15",
+      b.effective_stock(prod, 83000, "acak") == 15)
+check("eff tipe: urut -> min(27, 0) = 0",
+      b.effective_stock(prod, 83000, "urut") == 0)
+check("eff tipe: tanpa tipe -> max = 15 (tampilan)",
+      b.effective_stock(prod, 83000) == 15)
+b.clear_stock_ceiling("regular_1d", "urut")
+check("eff tipe: clear urut, urut kembali ke katalog 27",
+      b.effective_stock(prod, 83000, "urut") == 27)
+
+# ---------- pesan stok habis + alternatif (Sendy 4 Des 2026) ----------
+check("msg: stok 9 minimum 10 -> jelas kenapa habis",
+      b._stock_out_message("Regular 1 Hari", 9, 10, "") ==
+      "Regular 1 Hari sedang HABIS (stok 9, minimum order 10).\n"
+      "Coba paket lain atau cek /stok lagi nanti.")
+check("msg: stok 0 -> tetap jelas",
+      b._stock_out_message("Hotmail/Outlook", 0, 200, "") ==
+      "Hotmail/Outlook sedang HABIS (stok 0, minimum order 200).\n"
+      "Coba paket lain atau cek /stok lagi nanti.")
+check("msg: tipe Berurut disebut",
+      "(tipe Berurut)" in b._stock_out_message(
+          "Regular 1 Hari", 0, 10, "", "urut"))
+check("msg: tipe Acak disebut",
+      "(tipe Acak)" in b._stock_out_message(
+          "Regular 1 Hari", 0, 10, "", "acak"))
+check("msg: teks alternatif ikut di belakang titik",
+      b._stock_out_message("Regular 1 Hari", 9, 10,
+                           " Tapi 3 Hari masih ada 18 akun.") ==
+      "Regular 1 Hari sedang HABIS (stok 9, minimum order 10)."
+      " Tapi 3 Hari masih ada 18 akun.\n"
+      "Coba paket lain atau cek /stok lagi nanti.")
+# Alternatif: produk di bawah minimum order tidak disarankan.
+b.load_balance_snapshot = lambda: 1000000
+if os.path.exists(TMP):
+    os.remove(TMP)
+reset_cache()
+_r = [{"id": "regular_1d", "stock": 9, "raw_stock": 9, "available": True,
+       "price_per_account": 150, "name": "Regular 1 Hari"},
+      {"id": "regular_3d", "stock": 18, "raw_stock": 18, "available": True,
+       "price_per_account": 350, "name": "Regular 3 Hari"},
+      {"id": "regular_7d", "stock": 18, "raw_stock": 18, "available": True,
+       "price_per_account": 550, "name": "Regular 7 Hari"},
+      {"id": "hotmail", "stock": 103, "raw_stock": 103, "available": True,
+       "price_per_account": 800, "name": "Hotmail"}]
+_txt = b._other_available_text(_r, "regular_1d")
+check("alt: Hotmail 103 (< min 200) tidak disarankan",
+      "Hotmail" not in _txt, "got %r" % _txt)
+check("alt: 3 Hari 18 dan 7 Hari 18 tetap disarankan",
+      "3 Hari masih ada 18 akun" in _txt
+      and "7 Hari masih ada 18 akun" in _txt, "got %r" % _txt)
+_r2 = [dict(p, stock=5, raw_stock=5) if p["id"] == "regular_3d" else p
+       for p in _r]
+check("alt: 3 Hari 5 (< min 10) tidak disarankan",
+      "3 Hari" not in b._other_available_text(_r2, "regular_1d"))
 
 if os.path.exists(TMP):
     os.remove(TMP)
