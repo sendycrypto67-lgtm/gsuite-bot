@@ -4038,17 +4038,24 @@ def pay_with_balance(chat_id, order_id):
         if order.get("status") != "awaiting_payment_choice":
             send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
             return False
-        # Gerbang stok SEBELUM potong saldo (Sendy 4 Des 2026 01:32 WIB):
-        # jalur QRIS sudah punya gerbang per tipe di show_dynamic_qris,
-        # tapi bayar-saldo dulu memotong dulu, baru fulfill yang cek stok
-        # — order 005 damsmarlong membuktikan pembeli sempat kehilangan
-        # uang lalu dikredit balik. Sekarang: stok tidak cukup = tidak
-        # bisa bayar sama sekali, saldo tidak terpotong, order dibatalkan.
+        # Gerbang stok + saldo reseller SEBELUM potong saldo pembeli
+        # (Sendy 4 Des 2026 01:32 WIB + review 4 Des 2026: bot harus
+        # lancar dan full otomatis). Jalur QRIS sudah punya gerbang
+        # per tipe di show_dynamic_qris, tapi bayar-saldo dulu memotong
+        # dulu, baru fulfill yang cek stok/modal — order 005 damsmarlong
+        # membuktikan pembeli sempat kehilangan uang lalu dikredit balik.
+        # Sekarang: stok tidak cukup = tidak bisa bayar sama sekali,
+        # saldo tidak terpotong, order dibatalkan. Modal tidak cukup /
+        # tidak bisa dicek = jangan potong juga, order tetap di pilihan
+        # bayar supaya pembeli bisa coba lagi nanti atau pakai QRIS.
         _products = get_products(force=True)
         _product = find_product(_products, order.get("product")) if _products else None
-        if _product and not _product.get("pre_order"):
+        _qty = int(order.get("quantity") or 0)
+        if _product is None:
+            send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
+            return False
+        if not _product.get("pre_order"):
             _eff = effective_stock(_product, None, order.get("tipe"))
-            _qty = int(order.get("quantity") or 0)
             if _eff < _qty:
                 _min = _product.get("min_quantity") or MIN_GSUITE_QTY
                 _alt = _other_available_text(_products, order.get("product"))
@@ -4059,6 +4066,15 @@ def pay_with_balance(chat_id, order_id):
                 order["status"] = "cancelled"
                 save_one_order(order)
                 return False
+        _modal = (_product.get("price_per_account") or 0) * _qty
+        _acc = mm_get_account()
+        if not _acc.get("ok"):
+            send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi, jangan transfer dulu.")
+            return False
+        _mm_bal = ((_acc.get("json") or {}).get("data") or {}).get("balance") or 0
+        if _mm_bal < _modal:
+            send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya")
+            return False
         # Tagihan saldo = target bersih (harga jual + 7% modal, promo
         # sudah termasuk di manual_total). Sama dengan pay_total saat
         # Karuhun dipakai (tanpa gross-up fee); saldo tidak kena fee
@@ -4828,6 +4844,9 @@ def sync_stock_once():
     products = get_products(force=True)
     if not products:
         return
+    # Peringatan saldo wajib (Sendy 4 Des 2026 01:48 WIB): saldo
+    # reseller di bawah cadangan dompet -> kabari admin (throttle 1 jam).
+    _check_wallet_reserve_warn()
     # Snapshot menyimpan DUA angka (audit 2 Des 2026, T24): "stock" =
     # stok ASLI supplier (raw, untuk pesan perubahan ke admin) dan
     # "eff_stock" = stok EFEKTIF yang bisa dibeli (dibatasi saldo).
@@ -6686,6 +6705,7 @@ def show_admin_panel(chat_id):
                 len(pending), manual_status, _prov_name, n_users))
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
+        [("💰 Cadangan Dompet", "admin_wallet")],
         [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
@@ -6815,6 +6835,157 @@ def admin_log(chat_id):
     if len(tail) > 3500:
         tail = "...\n" + tail[-3500:]
     send_message(chat_id, "📋 Log Terakhir (bot.log)\n\n" + tail)
+
+
+# ---------------- CADANGAN DOMPET / SALDO WAJIB (Sendy 4 Des 2026) ----------------
+# Saldo dompet pembeli adalah utang yang harus bisa dibayar kapan saja
+# mereka order pakai saldo. Tiap Rp dompet yang dibelanjakan memakan
+# modal reseller (paling besar 72,3% kalau dibelikan Hotmail), jadi
+# saldo reseller wajib tersedia minimal 75% dari total dompet (angka
+# 75% memberi margin di atas kasus terburuk saat ini). Layar ini hanya
+# membaca data — tidak menyentuh jalur order/bayar.
+WALLET_RESERVE_NUM = 3
+WALLET_RESERVE_DEN = 4
+WALLET_RESERVE_WARN_COOLDOWN = 3600
+_LAST_WALLET_RESERVE_WARN_AT = [0]
+
+
+def _wallet_reserve_required(total_wallet):
+    """Saldo wajib reseller (Rp) dari total dompet pembeli: 75%,
+    dibulatkan ke atas (0 kalau tidak ada dompet)."""
+    total_wallet = int(total_wallet or 0)
+    if total_wallet <= 0:
+        return 0
+    return -(-total_wallet * WALLET_RESERVE_NUM // WALLET_RESERVE_DEN)
+
+
+def wallet_reserve_summary():
+    """Ringkasan cadangan dompet: jumlah pengguna bersaldo, total dompet,
+    saldo wajib, saldo reseller (live, fallback snapshot), cukup/kurang.
+    Saldo reseller None kalau tidak bisa dicek."""
+    bals = _load_balances().get("users") or {}
+    entries = [(cid, int((rec or {}).get("balance") or 0))
+               for cid, rec in bals.items()]
+    entries = [(cid, bal) for cid, bal in entries if bal > 0]
+    total = sum(bal for _, bal in entries)
+    required = _wallet_reserve_required(total)
+    reseller = None
+    try:
+        res = mm_get_account()
+        if res.get("ok"):
+            reseller = int(((res.get("json") or {}).get("data") or {}).get("balance") or 0)
+    except Exception:
+        reseller = None
+    if reseller is None:
+        try:
+            reseller = load_balance_snapshot()
+        except Exception:
+            reseller = None
+    if reseller is not None:
+        reseller = int(reseller)
+    return {"n_users": len(entries), "entries": entries, "total": total,
+            "required": required, "reseller": reseller,
+            "sufficient": (reseller is None or reseller >= required),
+            "shortfall": (required - reseller)
+                         if reseller is not None and reseller < required else 0}
+
+
+def show_wallet_reserve(chat_id):
+    """Layar admin: semua saldo dompet pembeli + saldo wajib reseller.
+    Daftar diurutkan dari saldo terbesar; pesan dipecah kalau panjang
+    (maks ~3500 karakter per pesan)."""
+    s = wallet_reserve_summary()
+    users = load_users()
+    if s["reseller"] is None:
+        res_line = "Saldo reseller sekarang: gagal cek"
+        status = "Status: tidak bisa dicek (saldo supplier gagal dibaca)"
+    elif s["sufficient"]:
+        res_line = "Saldo reseller sekarang: %s" % rp(s["reseller"])
+        status = "✅ CUKUP — lebih %s dari saldo wajib" % rp(s["reseller"] - s["required"])
+    else:
+        res_line = "Saldo reseller sekarang: %s" % rp(s["reseller"])
+        status = "🚨🚨 KURANG %s — topup dulu di portal supplier! 🚨🚨" % rp(s["shortfall"])
+    head = ("💰 Cadangan Dompet Pembeli\n"
+            "\n"
+            "Pengguna bersaldo: %s orang\n"
+            "Total saldo dompet: %s\n"
+            "Saldo wajib reseller: %s\n"
+            "%s\n"
+            "%s\n"
+            "\n"
+            "Saldo wajib = 75%% dari total dompet (cadangan modal supaya "
+            "semua order pakai saldo bisa dibuat)." % (
+                s["n_users"], rp(s["total"]), rp(s["required"]),
+                res_line, status))
+    if not s["entries"]:
+        send_message(chat_id, head + "\n\nBelum ada pengguna yang punya saldo dompet.",
+                     reply_markup=inline_keyboard([
+                         [("← Kembali ke Panel Admin", "admin_panel")]]))
+        return
+    lines = [head, ""]
+    ordered = sorted(s["entries"], key=lambda kv: kv[1], reverse=True)
+    for i, (cid, bal) in enumerate(ordered, 1):
+        u = users.get(str(cid)) or users.get(cid) or {}
+        if u.get("username"):
+            label = "@" + u["username"]
+        elif u.get("first_name"):
+            label = u["first_name"]
+        else:
+            label = "chat %s" % cid
+        lines.append("%s. %s — %s" % (i, label, rp(bal)))
+    # Pecah jadi beberapa pesan supaya tidak melebihi batas Telegram.
+    msgs = []
+    cur = ""
+    for ln in lines:
+        if len(cur) + len(ln) + 1 > 3500 and cur:
+            msgs.append(cur)
+            cur = ln
+        else:
+            cur = (cur + "\n" + ln) if cur else ln
+    if cur:
+        msgs.append(cur)
+    for idx, m in enumerate(msgs):
+        if idx == len(msgs) - 1:
+            send_message(chat_id, m, reply_markup=inline_keyboard([
+                [("← Kembali ke Panel Admin", "admin_panel")]]))
+        else:
+            send_message(chat_id, m)
+
+
+def _check_wallet_reserve_warn():
+    """Peringatan admin kalau saldo reseller di bawah saldo wajib
+    (Sendy 4 Des 2026 01:48 WIB: pakai emoji mencolok). Dipanggil dari
+    sync stok tiap 3 menit; throttle 1 jam supaya tidak spam."""
+    try:
+        bals = _load_balances().get("users") or {}
+        total = sum(int((rec or {}).get("balance") or 0)
+                    for rec in bals.values())
+        if total <= 0:
+            return
+        required = _wallet_reserve_required(total)
+        bal = load_balance_snapshot()
+        if bal is None or bal >= required:
+            return
+        now = time.time()
+        if now - _LAST_WALLET_RESERVE_WARN_AT[0] < WALLET_RESERVE_WARN_COOLDOWN:
+            return
+        _LAST_WALLET_RESERVE_WARN_AT[0] = now
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "🚨🚨 SALDO WAJIB KURANG! 🚨🚨\n"
+                         "\n"
+                         "Total saldo dompet pembeli: %s\n"
+                         "Saldo wajib reseller: %s\n"
+                         "Saldo reseller sekarang: %s\n"
+                         "\n"
+                         "⚠️ KURANG %s — topup dulu di portal supplier "
+                         "supaya order pakai saldo tidak gagal.\n"
+                         "\n"
+                         "Cek rincian di /admin → 💰 Cadangan Dompet." % (
+                             rp(total), rp(required), rp(bal),
+                             rp(required - bal)))
+    except Exception as e:
+        log("wallet reserve warn gagal: %s" % e)
 
 
 def admin_pending(chat_id):
@@ -9709,6 +9880,12 @@ def handle_callback(query):
             send_message(chat_id, "Hanya admin yang bisa lihat pesanan pending.")
             return
         admin_pending(chat_id)
+        return
+    if data == "admin_wallet":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa lihat cadangan dompet.")
+            return
+        show_wallet_reserve(chat_id)
         return
     if data.startswith("pause:"):
         if not _is_admin_callback(query):
