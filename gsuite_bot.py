@@ -4631,8 +4631,9 @@ def effective_stock(product, balance=None, tipe=None):
         return int(balance // price_each)
     # Batas belajar TANPA kedaluwarsa waktu (Sendy 4 Des 2026 01:32 WIB):
     # mm_stock (stok katalog ASLI) dipakai sebagai pembanding — kalau
-    # katalog naik di atas base entri, entri itu basi (restock) dan
-    # diabaikan; kalau tidak naik, batas tetap berlaku.
+    # katalog naik BERARTI di atas base entri (lebih dari max(n, 10),
+    # lihat _ceiling_fresh), entri itu basi (restock) dan diabaikan;
+    # kalau tidak naik / naiknya kecil, batas tetap berlaku.
     ceiling = get_stock_ceiling(product.get("id"), tipe, catalog_stock=mm_stock)
     if ceiling is not None:
         mm_stock = min(mm_stock, ceiling)
@@ -4662,9 +4663,10 @@ def is_paused(product_id):
 # jadi angka "tersedia N" dari error MM dipakai sebagai batas atas
 # stok yang bisa dibeli. TANPA kedaluwarsa waktu (Sendy 4 Des 2026
 # 01:32 WIB): batas hanya hilang kalau order berhasil dibuat, atau
-# stok katalog produk itu naik di atas angka katalog saat batas
-# dipelajari (bukti supplier restock). Pembeli tidak boleh bisa bayar
-# untuk stok yang tidak ada.
+# stok katalog produk itu naik BERARTI di atas angka katalog saat
+# batas dipelajari (lebih dari max(n, 10), bukti supplier restock —
+# analisa harian 4 Des 2026: naik 1 angka sempat menghapus batas).
+# Pembeli tidak boleh bisa bayar untuk stok yang tidak ada.
 _STOCK_CEILING_CACHE = {"at": 0, "data": {}}
 
 
@@ -4706,9 +4708,15 @@ def _ceiling_key(product_id, tipe=None):
 
 def _ceiling_fresh(entry, catalog_stock=None):
     """Apakah satu entri batas stok masih berlaku. TANPA kedaluwarsa
-    waktu (Sendy 4 Des 2026 01:32 WIB): entri hanya basi kalau stok
-    katalog produk itu NAIK di atas 'base' (angka katalog saat entri
-    dipelajari) — naiknya katalog adalah bukti supplier restock.
+    waktu (Sendy 4 Des 2026 01:32 WIB): entri hanya basi kalau ada
+    bukti supplier restock. Naiknya katalog di atas 'base' (angka
+    katalog saat entri dipelajari) adalah bukti restock, TAPI hanya
+    kalau naiknya BERARTI (analisa harian 4 Des 2026): katalog bisa
+    bergerak 1-2 angka karena fluktuasi biasa, dan kenaikan 1 angka
+    sempat menghapus batas lalu 3 pembeli berurutan bayar untuk stok
+    yang tidak ada (00:22-01:28 WIB, "tersedia 9"). Jadi entri baru
+    basi kalau katalog naik LEBIH dari max(n, 10) di atas base — naik
+    sekecil itu masih dalam batas fluktuasi, bukan restock.
     Entri tanpa base (lama) tidak pernah basi karena naik katalog.
     catalog_stock None = tidak bisa memeriksa, entri dianggap berlaku."""
     if not entry:
@@ -4720,7 +4728,8 @@ def _ceiling_fresh(entry, catalog_stock=None):
     if base is None or catalog_stock is None:
         return True
     try:
-        return int(catalog_stock) <= int(base)
+        rise = int(catalog_stock) - int(base)
+        return rise <= max(int(n), 10)
     except (TypeError, ValueError):
         return True
 
