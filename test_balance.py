@@ -255,6 +255,10 @@ check("C9: partial refund also credits QRIS orders (store credit)",
 
 # ================= D. pay with balance =================
 reset_all()
+# Gerbang stok di pay_with_balance (Sendy 4 Des 2026): tanpa produk,
+# gerbang dilewati (sama seperti sebelum gerbang ada). Gerbangnya
+# sendiri diuji deterministik di bagian J di bawah.
+b.get_products = lambda force=False: []
 b._credit_balance(CHAT, 10000, "topup")
 o = balance_order("ORD-P1")
 store_o["ORD-P1"] = dict(o)
@@ -579,6 +583,76 @@ check("I2: caption QRIS tetap ada teks /batal + Total Bayar terkirim",
       any("Ketik /batal" in t for _, t in sent)
       and any("Total Bayar" in t for _, t in sent),
       repr(sent))
+
+# ================= J. pay with balance stock gate =================
+# Sendy 4 Des 2026 01:32 WIB: pembeli TIDAK BOLEH bisa bayar kalau stok
+# supplier tidak cukup — berlaku juga untuk bayar pakai saldo. Dulu
+# pay_with_balance memotong dulu, baru fulfill yang cek stok (order 005
+# damsmarlong: saldo terpotong, gagal, lalu dikredit balik). Sekarang
+# gerbang stok dicek SEBELUM potong: tidak cukup = tidak bisa bayar,
+# saldo utuh, order dibatalkan.
+reset_all()
+TMP_CEIL = "/tmp/test_balance_ceiling.json"
+_ORIG_CEIL_FILE = b.STOCK_CEILING_FILE
+if os.path.exists(TMP_CEIL):
+    os.remove(TMP_CEIL)
+b.STOCK_CEILING_FILE = TMP_CEIL
+b.find_product = _ORIGINALS["find_product"]
+b.get_products = lambda force=False: [
+    {"id": "regular_1d", "stock": 27, "raw_stock": 27, "available": True,
+     "price_per_account": 150, "min_quantity": 10,
+     "name": "GSuite Regular 1 Hari", "pre_order": False},
+    {"id": "gxp_gpy", "stock": None, "raw_stock": 0, "available": True,
+     "price_per_account": 1000, "min_quantity": 20,
+     "name": "GSuite X Payment GPY", "pre_order": True}]
+b._credit_balance(CHAT, 10000, "topup")
+# J1: batas acak 9 < 10 -> ditolak, saldo utuh, order batal.
+b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+b.record_stock_ceiling("regular_1d", 6, "urut", catalog_stock=27)
+o = balance_order("ORD-J1", qty=10, manual_total=2005)
+store_o["ORD-J1"] = dict(o)
+check("J1: bayar-saldo ditolak saat batas acak 9 < 10, saldo utuh",
+      b.pay_with_balance(CHAT, "ORD-J1") is False
+      and b.get_user_balance(CHAT) == 10000
+      and store_o["ORD-J1"]["status"] == "cancelled"
+      and queue_calls == []
+      and any("sedang HABIS" in t and "Acak" in t for _, t in sent),
+      repr((b.get_user_balance(CHAT), store_o["ORD-J1"], sent, queue_calls)))
+# J2: batas urut 6, order urut 20 -> ditolak juga.
+sent.clear()
+o = balance_order("ORD-J2", qty=20, manual_total=4210, tipe="urut")
+store_o["ORD-J2"] = dict(o)
+check("J2: bayar-saldo ditolak saat batas urut 6 < 20",
+      b.pay_with_balance(CHAT, "ORD-J2") is False
+      and b.get_user_balance(CHAT) == 10000
+      and store_o["ORD-J2"]["status"] == "cancelled"
+      and any("Berurut" in t for _, t in sent),
+      repr((b.get_user_balance(CHAT), store_o["ORD-J2"], sent)))
+# J3: batas acak naik ke 15 -> 10 acak boleh bayar.
+sent.clear()
+b.record_stock_ceiling("regular_1d", 15, "acak", catalog_stock=27)
+o = balance_order("ORD-J3", qty=10, manual_total=2005)
+store_o["ORD-J3"] = dict(o)
+check("J3: batas acak 15 >= 10 -> bayar-saldo jalan normal",
+      b.pay_with_balance(CHAT, "ORD-J3") is True
+      and b.get_user_balance(CHAT) == 7995
+      and store_o["ORD-J3"]["status"] == "awaiting_admin"
+      and queue_calls == [("ORD-J3", "balance")],
+      repr((b.get_user_balance(CHAT), store_o["ORD-J3"], queue_calls)))
+# J4: pre-order (GXP) tidak kena gerbang stok.
+sent.clear()
+queue_calls.clear()
+b._credit_balance(CHAT, 30000, "topup")  # saldo 7995 + 30000 = 37995
+o = balance_order("ORD-J4", qty=20, manual_total=30500, product="gxp_gpy",
+                  product_name="GSuite X Payment GPY")
+store_o["ORD-J4"] = dict(o)
+check("J4: GXP pre-order lolos gerbang stok",
+      b.pay_with_balance(CHAT, "ORD-J4") is True
+      and store_o["ORD-J4"]["status"] == "awaiting_admin",
+      repr(store_o["ORD-J4"]))
+if os.path.exists(TMP_CEIL):
+    os.remove(TMP_CEIL)
+b.STOCK_CEILING_FILE = _ORIG_CEIL_FILE
 
 print()
 print("PASS %s, FAIL %s" % (len(PASS), len(FAIL)))
