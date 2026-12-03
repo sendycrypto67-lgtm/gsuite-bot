@@ -24,21 +24,21 @@ def check(name, cond, extra=""):
         print("FAIL %s %s" % (name, extra))
 
 
-# ---------- T5: _is_retryable_failure ----------
-check("T5 network retryable", b._is_retryable_failure({"api_error": "network timeout"}))
-check("T5 http_524 retryable", b._is_retryable_failure({"api_error": "http_524"}))
-check("T5 http_429 retryable", b._is_retryable_failure({"api_error": "http_429"}))
-check("T5 http_500 retryable", b._is_retryable_failure({"api_error": "http_500"}))
-check("T5 http_503 retryable", b._is_retryable_failure({"api_error": "http_503"}))
-check("T5 connection retryable", b._is_retryable_failure({"api_error": "connection reset"}))
+# ---------- T5: _is_temporary_failure ----------
+check("T5 network temporary", b._is_temporary_failure({"api_error": "network timeout"}))
+check("T5 http_524 temporary", b._is_temporary_failure({"api_error": "http_524"}))
+check("T5 http_429 temporary", b._is_temporary_failure({"api_error": "http_429"}))
+check("T5 http_500 temporary", b._is_temporary_failure({"api_error": "http_500"}))
+check("T5 http_503 temporary", b._is_temporary_failure({"api_error": "http_503"}))
+check("T5 connection temporary", b._is_temporary_failure({"api_error": "connection reset"}))
 check("T5 catalog_unreadable retryable",
-      b._is_retryable_failure({"api_error": "catalog_unreadable: katalog MM tidak bisa dibaca"}))
-check("T5 out_of_stock NOT retryable", not b._is_retryable_failure({"api_error": "out_of_stock"}))
+      b._is_temporary_failure({"api_error": "catalog_unreadable: katalog MM tidak bisa dibaca"}))
+check("T5 out_of_stock NOT temporary", not b._is_temporary_failure({"api_error": "out_of_stock"}))
 check("T5 insufficient_balance NOT retryable",
-      not b._is_retryable_failure({"api_error": "insufficient_balance"}))
+      not b._is_temporary_failure({"api_error": "insufficient_balance"}))
 check("T5 invalid_api_key NOT retryable",
-      not b._is_retryable_failure({"api_error": "invalid_api_key"}))
-check("T5 empty error retryable", b._is_retryable_failure({"api_error": ""}))
+      not b._is_temporary_failure({"api_error": "invalid_api_key"}))
+check("T5 empty error temporary", b._is_temporary_failure({"api_error": ""}))
 
 # ---------- S18: get_products deep copy ----------
 b._products_cache["data"] = [{"id": "regular_1d", "stock": 10, "raw_stock": 10,
