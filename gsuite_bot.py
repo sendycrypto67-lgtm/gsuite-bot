@@ -167,10 +167,15 @@ PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
 # Batas stok belajar dari supplier (Sendy 4 Des 2026): kalau MM menolak
 # buat order dengan "tersedia N", angka N itu stok asli yang bisa dibuat
 # (katalog /products bisa menampilkan angka lebih besar, terbukti 27 vs 9
-# pada 4 Des 00:24-00:31 WIB). Disimpan per produk dengan waktu, berlaku
-# 30 menit, supaya pembeli tidak bisa bayar untuk stok yang tidak ada.
+# pada 4 Des 00:24-00:31 WIB). Disimpan per produk (+per tipe), TANPA
+# kedaluwarsa waktu (Sendy 4 Des 2026 01:32 WIB: pembeli TIDAK BOLEH bisa
+# bayar kalau stok tidak cukup — batas 30 menit sempat membuat pembeli
+# haranasX bayar lalu gagal lagi jam 01:29). Batas hanya hilang kalau (a)
+# ada order produk+tipe itu yang berhasil dibuat, atau (b) stok katalog
+# produk itu NAIK di atas angka katalog saat batas dipelajari ("base") —
+# naiknya katalog adalah bukti supplier restock. Kalau katalog tidak naik,
+# batas tetap berlaku selamanya sampai salah satu dari dua itu terjadi.
 STOCK_CEILING_FILE = os.path.join(BASE_DIR, "stock_ceiling.json")
-STOCK_CEILING_TTL = 1800  # detik
 FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
 PREFS_FILE = os.path.join(BASE_DIR, "prefs.json")
@@ -4566,7 +4571,11 @@ def effective_stock(product, balance=None, tipe=None):
         if not price_each:
             return mm_stock
         return int(balance // price_each)
-    ceiling = get_stock_ceiling(product.get("id"), tipe)
+    # Batas belajar TANPA kedaluwarsa waktu (Sendy 4 Des 2026 01:32 WIB):
+    # mm_stock (stok katalog ASLI) dipakai sebagai pembanding — kalau
+    # katalog naik di atas base entri, entri itu basi (restock) dan
+    # diabaikan; kalau tidak naik, batas tetap berlaku.
+    ceiling = get_stock_ceiling(product.get("id"), tipe, catalog_stock=mm_stock)
     if ceiling is not None:
         mm_stock = min(mm_stock, ceiling)
     if balance is None:
@@ -4593,8 +4602,11 @@ def is_paused(product_id):
 # STOCK_CEILING_FILE): katalog /products MM bisa menampilkan stok lebih
 # besar dari yang benar-benar bisa dibuat (27 vs 9 pada 4 Des 2026),
 # jadi angka "tersedia N" dari error MM dipakai sebagai batas atas
-# stok yang bisa dibeli sampai terbukti sebaliknya (order berhasil
-# dibuat) atau 30 menit berlalu.
+# stok yang bisa dibeli. TANPA kedaluwarsa waktu (Sendy 4 Des 2026
+# 01:32 WIB): batas hanya hilang kalau order berhasil dibuat, atau
+# stok katalog produk itu naik di atas angka katalog saat batas
+# dipelajari (bukti supplier restock). Pembeli tidak boleh bisa bayar
+# untuk stok yang tidak ada.
 _STOCK_CEILING_CACHE = {"at": 0, "data": {}}
 
 
@@ -4634,43 +4646,91 @@ def _ceiling_key(product_id, tipe=None):
     return product_id
 
 
-def get_stock_ceiling(product_id, tipe=None):
+def _ceiling_fresh(entry, catalog_stock=None):
+    """Apakah satu entri batas stok masih berlaku. TANPA kedaluwarsa
+    waktu (Sendy 4 Des 2026 01:32 WIB): entri hanya basi kalau stok
+    katalog produk itu NAIK di atas 'base' (angka katalog saat entri
+    dipelajari) — naiknya katalog adalah bukti supplier restock.
+    Entri tanpa base (lama) tidak pernah basi karena naik katalog.
+    catalog_stock None = tidak bisa memeriksa, entri dianggap berlaku."""
+    if not entry:
+        return False
+    n = entry.get("n")
+    if n is None:
+        return False
+    base = entry.get("base")
+    if base is None or catalog_stock is None:
+        return True
+    try:
+        return int(catalog_stock) <= int(base)
+    except (TypeError, ValueError):
+        return True
+
+
+def get_stock_ceiling(product_id, tipe=None, catalog_stock=None):
     """Batas stok belajar yang masih berlaku untuk satu produk, atau None.
     Kalau tipe diberikan: batas tipe itu, jatuh ke entri lama polos
     kalau belum ada batas per-tipe. Kalau tipe tidak diberikan
     (tampilan menu): batas paling BESAR di antara semua entri produk
     itu, supaya pembeli yang tipenya masih bisa order tidak tertahan
-    tampilan — gerbang order tetap menegakkan batas tipenya sendiri."""
+    tampilan — gerbang order tetap menegakkan batas tipenya sendiri.
+    catalog_stock = stok katalog produk itu saat ini (angka ASLI dari
+    supplier); kalau angkanya naik di atas base sebuah entri, entri
+    itu dihapus (supplier restock) dan tidak dipakai lagi."""
     if not product_id:
         return None
     data = load_stock_ceiling()
-    now = time.time()
+    dirty = False
+
+    def _fresh(key):
+        nonlocal dirty
+        entry = data.get(key)
+        if entry is None:
+            return None
+        if _ceiling_fresh(entry, catalog_stock):
+            return int(entry.get("n"))
+        del data[key]
+        dirty = True
+        return None
+
     if tipe in ("urut", "acak"):
         for key in (_ceiling_key(product_id, tipe), product_id):
-            entry = data.get(key) or {}
-            n = entry.get("n")
-            at = entry.get("at") or 0
-            if n is not None and now - at <= STOCK_CEILING_TTL:
-                return int(n)
+            n = _fresh(key)
+            if n is not None:
+                if dirty:
+                    _save_stock_ceiling(data)
+                return n
+        if dirty:
+            _save_stock_ceiling(data)
         return None
     best = None
-    for key, entry in data.items():
+    for key in list(data.keys()):
         if key != product_id and not key.startswith(product_id + ":"):
             continue
-        n = (entry or {}).get("n")
-        at = (entry or {}).get("at") or 0
-        if n is not None and now - at <= STOCK_CEILING_TTL:
+        n = _fresh(key)
+        if n is not None:
             best = n if best is None else max(best, n)
+    if dirty:
+        _save_stock_ceiling(data)
     return int(best) if best is not None else None
 
 
-def record_stock_ceiling(product_id, n, tipe=None):
+def record_stock_ceiling(product_id, n, tipe=None, catalog_stock=None):
     """Simpan angka 'tersedia N' dari MM sebagai batas stok produk
-    (per tipe kalau tipenya diketahui)."""
+    (per tipe kalau tipenya diketahui). catalog_stock = stok katalog
+    produk itu saat batas dipelajari (dipakai sebagai 'base': kalau
+    katalog nanti naik di atas angka ini, batas dianggap basi karena
+    supplier restock)."""
     if not product_id or n is None:
         return
     data = load_stock_ceiling()
-    data[_ceiling_key(product_id, tipe)] = {"n": int(n), "at": int(time.time())}
+    entry = {"n": int(n), "at": int(time.time())}
+    if catalog_stock is not None:
+        try:
+            entry["base"] = int(catalog_stock)
+        except (TypeError, ValueError):
+            pass
+    data[_ceiling_key(product_id, tipe)] = entry
     _save_stock_ceiling(data)
     log("batas stok %s = %s (dari MM)" % (_ceiling_key(product_id, tipe), n))
 
@@ -4692,13 +4752,13 @@ def clear_stock_ceiling(product_id, tipe=None):
         _save_stock_ceiling(data)
 
 
-def note_mm_out_of_stock(product_id, code, msg, tipe=None):
+def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
     """Catat batas stok dari error MM (dipakai fulfill saat create gagal)."""
     if str(code or "").strip().lower() != "out_of_stock":
         return
     n = _parse_available_count(msg)
     if n is not None:
-        record_stock_ceiling(product_id, n, tipe)
+        record_stock_ceiling(product_id, n, tipe, catalog_stock)
 
 
 # True sampai putaran pertama stock sync selesai setelah bot nyala.
@@ -7279,7 +7339,8 @@ def show_dynamic_qris(chat_id, order, orders):
     # batas paling besar supaya tipe yang masih bisa order tidak
     # tertahan.
     if not product.get("pre_order"):
-        _ceiling = get_stock_ceiling(product_id, order.get("tipe"))
+        _ceiling = get_stock_ceiling(product_id, order.get("tipe"),
+                                     catalog_stock=product.get("raw_stock"))
         if _ceiling is not None and _ceiling < quantity:
             _alt = _other_available_text(products, product_id)
             _alt_txt = (" " + _alt) if _alt else ""
@@ -8911,7 +8972,8 @@ def _fulfill_paid_order_inner(order_id, source):
         # Batas stok belajar (Sendy 4 Des 2026): kalau MM bilang stok
         # tidak cukup, angka "tersedia N"-nya dicatat supaya pembeli
         # berikut tidak bisa bayar untuk stok yang tidak ada.
-        note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"))
+        note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"),
+                             product.get("raw_stock") if product else None)
         if code == "invalid_api_key":
             # Kunci supplier salah: kabari admin cara perbaikinya
             # (pesan ini tetap dikirim walau order langsung dikredit).
@@ -9049,7 +9111,8 @@ def _fulfill_paid_order_inner(order_id, source):
         save_one_order(order)
         note_mm_out_of_stock(order.get("product"),
                              _merr.get("code", status or "failed"),
-                             _merr.get("message", ""), order.get("tipe"))
+                             _merr.get("message", ""), order.get("tipe"),
+                             product.get("raw_stock") if product else None)
         if _refund_balance_order_terminal(order, order["api_error"]):
             fade_order_admin_msgs(order)
             save_one_order(order)
