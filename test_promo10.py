@@ -301,6 +301,51 @@ b.create_order_and_show_qris(OLD, "olduser")
 check("P21 returning user ordering 20 is NOT promo-rejected",
       not any(t == b.PROMO10_REJECT_MSG for _, t in sent))
 
+# ---------- create gate per tipe (review 4 Des 2026) ----------
+# Stok tampilan adalah max lintas tipe, jadi gerbang lebar di
+# create_order lolos padahal tipe pembeli sendiri stoknya kurang.
+# Gerbang per tipe harus menolak SEBELUM order dibuat.
+_TMP_CEIL = "/tmp/test_promo10_ceiling.json"
+if os.path.exists(_TMP_CEIL):
+    os.remove(_TMP_CEIL)
+_ORIG_CEIL = b.STOCK_CEILING_FILE
+b.STOCK_CEILING_FILE = _TMP_CEIL
+b._STOCK_CEILING_CACHE["at"] = 0
+b.record_stock_ceiling("regular_1d", 15, "acak", catalog_stock=100)
+b.record_stock_ceiling("regular_1d", 6, "urut", catalog_stock=100)
+# P23: returning user, 20 urut — gerbang lebar lolos (stok 100),
+# gerbang tipe menolak (urut 6 < 20), tidak ada order baru.
+setup_create(orders_with("done"))
+state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
+                                   "dur": "1", "tipe": "urut"}}
+b.create_order_and_show_qris(OLD, "olduser")
+check("P23 create gate per tipe menolak 20 urut saat batas urut 6",
+      len(orders_now) == 1
+      and any("sedang HABIS" in t and "Berurut" in t for _, t in sent),
+      repr((len(orders_now), sent)))
+# P24: new user, 10 acak — batas acak 15 >= 10, lolos, order dibuat.
+setup_create([])
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "acak"}}
+b.create_order_and_show_qris(NEW, "newuser")
+check("P24 create gate per tipe meloloskan 10 acak saat batas acak 15",
+      created_order(NEW) is not None
+      and not any("sedang HABIS" in t for _, t in sent),
+      repr((orders_now, sent)))
+# P25: new user, 20 acak — batas acak 15 < 20, ditolak.
+setup_create([])
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
+                                   "dur": "1", "tipe": "acak"}}
+b.create_order_and_show_qris(NEW, "newuser")
+check("P25 create gate per tipe menolak 20 acak saat batas acak 15",
+      len(orders_now) == 0
+      and any("sedang HABIS" in t and "Acak" in t for _, t in sent),
+      repr((len(orders_now), sent)))
+if os.path.exists(_TMP_CEIL):
+    os.remove(_TMP_CEIL)
+b.STOCK_CEILING_FILE = _ORIG_CEIL
+b._STOCK_CEILING_CACHE["at"] = 0
+
 # ---------- Hotmail unaffected ----------
 install_stubs(orders_with("done"))
 b.show_hotmail_order(OLD, qty=200)
