@@ -4835,11 +4835,24 @@ def sync_stock_once():
     # supplier restock tapi saldo habis berarti pembeli tetap tidak bisa
     # beli — broadcast "STOK READY" saat itu menipu. Sebaliknya, topup
     # saldo saat stok supplier sudah ada juga adalah restock efektif.
-    snap = {p.get("id"): {"stock": p.get("raw_stock", p.get("stock")) or 0,
-                          "eff_stock": p.get("stock") or 0,
-                          "available": bool(p.get("available")),
-                          "name": p.get("name") or p.get("id")}
-            for p in products if p.get("id")}
+    snap = {}
+    for p in products:
+        _pid = p.get("id")
+        if not _pid:
+            continue
+        _eff = p.get("stock") or 0
+        # Stok efektif yang bisa dibeli (review 4 Des 2026): di bawah
+        # minimum order = tidak bisa dibeli = 0, supaya broadcast
+        # habis/ready dan sapuan restock bereaksi pada "bisa dibeli",
+        # bukan pada angka mentah (efektif 9 padahal min 10 sempat
+        # membuat 1 Hari tidak pernah di-broadcast habis maupun ready).
+        _min = p.get("min_quantity") or {"hotmail": MIN_HOTMAIL_QTY,
+                                         "gxp_gpy": MIN_GXP_QTY}.get(
+                                             _pid, MIN_GSUITE_QTY)
+        snap[_pid] = {"stock": p.get("raw_stock", p.get("stock")) or 0,
+                      "eff_stock": _eff if _eff >= _min else 0,
+                      "available": bool(p.get("available")),
+                      "name": p.get("name") or _pid}
     prev = load_stock_snapshot()
     save_stock_snapshot(snap)
     if not prev:
@@ -8106,6 +8119,23 @@ def create_order_and_show_qris(chat_id, username):
                      "Coba paket lain atau cek /stok lagi nanti." % (
                          product.get("name"), product.get("stock"), quantity, _alt_txt))
         return
+    # Gerbang per tipe (review 4 Des 2026): stok di atas adalah max
+    # lintas tipe, jadi order Berurut bisa lolos padahal tipe Urut
+    # stoknya kurang. Cek tipe pembeli sendiri SEBELUM order dibuat —
+    # jangan sampai pembeli sampai ke layar bayar untuk stok yang
+    # tidak ada. (Gerbang yang sama ada di show_dynamic_qris dan
+    # pay_with_balance sebagai pertahanan kedua dan ketiga.)
+    prefs = get_prefs(chat_id)
+    if not product.get("pre_order"):
+        _tipe = draft.get("tipe") or prefs.get("tipe") or "urut"
+        _eff_tipe = effective_stock(product, None, _tipe)
+        if _eff_tipe < quantity:
+            _alt = _other_available_text(products, product_id)
+            _alt_txt = (" " + _alt) if _alt else ""
+            send_message(chat_id, _stock_out_message(
+                product.get("name") or product_id, _eff_tipe, min_qty,
+                _alt_txt, _tipe))
+            return
     # Cek saldo reseller DULU sebelum QRIS tampil: kalau saldo kurang,
     # pembeli tidak boleh sampai bayar. Dulu cek ini hanya ada saat admin
     # konfirmasi, sesudah pembeli transfer, jadi uang pembeli bisa nyangkut.
@@ -8138,7 +8168,6 @@ def create_order_and_show_qris(chat_id, username):
                          err.get("code"), err.get("message")),
                      reply_markup=main_menu_keyboard())
         return
-    prefs = get_prefs(chat_id)
     # Harga promo 10 pcs (Sendy, 2 Des 2026): qty 10 + pengguna baru
     # -> harga promo per akun; selain itu harga normal. Gerbang
     # penolakan di atas sudah menolak order 10 dari pembeli lama,
