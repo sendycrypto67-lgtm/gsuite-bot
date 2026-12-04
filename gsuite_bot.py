@@ -6758,6 +6758,14 @@ TNOD_SK_TEXT = (
     "• Produk jasa ini sementara, bisa berakhir kapan pun tergantung kebijakan admin. Kalau fitur dihilangkan, bot kembali fokus ke GSuite."
 )
 
+# Teks layar jeda TopNod (Sendy, 4 Des 2026 17:41 WIB): admin sedang
+# ISHOMA (istirahat, sholat, makan) — dipakai di semua jalur jeda.
+TNOD_PAUSED_TEXT = (
+    "⏸ Admin sedang ISHOMA 😊\n"
+    "Istirahat, sholat, makan dulu ya 🕌🍽️ TopNod buka lagi nanti, "
+    "cek lagi sebentar lagi ya 🙏"
+)
+
 
 def _tnod_is_admin(chat_id):
     try:
@@ -7358,7 +7366,7 @@ def show_tnod_intro(chat_id, message=None):
         return
     text = TNOD_SK_TEXT + "\n\nSlot hari ini: %s/%s" % (_today, TNOD_DAILY_MAX)
     if _paused:
-        text += "\n⏸ Fitur TopNod sedang dijeda admin, belum bisa order."
+        text += "\n" + TNOD_PAUSED_TEXT
     rows = []
     if not _paused and (not holder or _is_entry):
         rows.append([("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order", "danger")])
@@ -7395,7 +7403,7 @@ def show_tnod_order(chat_id, message=None):
         show_tnod_locked(chat_id, message=message)
         return
     if _paused:
-        text += "\n\n⏸ Fitur TopNod sedang dijeda admin, belum bisa order."
+        text += "\n\n" + TNOD_PAUSED_TEXT
     elif _today >= TNOD_DAILY_MAX:
         text += "\n\nSlot hari ini sudah penuh, coba lagi besok."
     else:
@@ -11379,7 +11387,7 @@ def handle_input_state(chat_id, username, text):
             send_message(chat_id, "Kode referral biasanya diawali %s (contoh: %s......). Ketik lagi kode referral kamu." % (TNOD_CODE_PREFIX, TNOD_CODE_PREFIX))
             return True
         if _tnod_is_paused():
-            send_message(chat_id, "⏸ Fitur TopNod sedang dijeda admin, belum bisa order. Coba lagi nanti.")
+            send_message(chat_id, TNOD_PAUSED_TEXT)
             clear_state(chat_id)
             show_tnod_intro(chat_id)
             return True
@@ -11417,7 +11425,7 @@ def handle_input_state(chat_id, username, text):
             elif _reason == "daily_max":
                 send_message(chat_id, "Slot TopNod hari ini sudah penuh. Coba lagi besok.")
             elif _reason == "paused":
-                send_message(chat_id, "⏸ Fitur TopNod sedang dijeda admin, belum bisa order. Coba lagi nanti.")
+                send_message(chat_id, TNOD_PAUSED_TEXT)
             elif _reason.startswith("code_blocked:"):
                 send_message(chat_id, "Kode %s tidak bisa diorder sekarang: %s" % (code, _reason[len("code_blocked:"):]))
             else:
@@ -11966,7 +11974,7 @@ def handle_callback(query):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         if _tnod_is_paused():
-            send_message(chat_id, "⏸ Fitur TopNod sedang dijeda admin, belum bisa order. Coba lagi nanti.")
+            send_message(chat_id, TNOD_PAUSED_TEXT)
             show_tnod_intro(chat_id, message=msg)
             return
         # Akuisisi entry ATOMIK di bawah DATA_LOCK (rebutan, Sendy
