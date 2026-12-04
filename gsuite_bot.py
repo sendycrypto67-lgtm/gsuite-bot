@@ -287,6 +287,7 @@ TNOD_QTY = 10                # 10 referral per order
 TNOD_PRICE_TOTAL = 10000     # Rp10.000/order
 TNOD_DAILY_MAX = 5           # maks 5 order/hari = 50 referral/hari
 TNOD_PAY_WINDOW = 900        # 15 menit batas bayar saat giliran tiba
+TNOD_ENTRY_WINDOW = 600      # 10 menit batas ketik kode setelah ketuk Order (Sendy, 4 Des 2026 15:50 WIB)
 TNOD_HOLD_SECONDS = 900      # 15 menit jendela penunggu setelah dikabari
 TNOD_PROVIDER = "custom:dana-1"
 TNOD_CODE_PREFIX = "TRTN1_"
@@ -6787,10 +6788,12 @@ def _tnod_set_paused(paused):
 #   {"paused": bool,
 #    "waitlist": [{"chat_id": int, "code": str|None, "joined_at": int}, ...],
 #    "hold": {"kind": "waiter", "chat_id": int, "code": str|None,
-#             "until": int} | None}
-# Kunci dipegang dari "masuk menu pembayaran" sampai "selesai / batal /
-# waktu habis". Pemegang kunci = order aktif (tnod_pay_open dalam jendela,
-# awaiting_karuhun, tnod_paid, tnod_working) atau hold penunggu (15 menit).
+#             "until": int} | None,
+#    "entry": {"kind": "entry", "chat_id": int, "until": int} | None}
+# Kunci dipegang dari "ketuk Order" (entry 10 menit untuk ketik kode)
+# sampai "selesai / batal / waktu habis". Pemegang kunci = entry aktif,
+# order aktif (tnod_pay_open dalam jendela, awaiting_karuhun, tnod_paid,
+# tnod_working) atau hold penunggu (15 menit).
 # FCFS: penunggu dikabari satu per satu sesuai urutan klik.
 
 def _tnod_waitlist(st=None):
@@ -6850,11 +6853,35 @@ def _tnod_clear_hold(st=None):
     return True
 
 
+def _tnod_entry(st=None):
+    """Entry hold aktif: pembeli yang ketuk Order dan sedang ketik kode."""
+    st = st if st is not None else _tnod_load_state()
+    e = st.get("entry")
+    return e if isinstance(e, dict) else None
+
+
+def _tnod_set_entry(chat_id, until=None, st=None):
+    """Pegang kunci mulai dari ketuk Order: 10 menit untuk ketik kode."""
+    st = st if st is not None else _tnod_load_state()
+    st["entry"] = {"kind": "entry", "chat_id": int(chat_id),
+                   "until": int(until or (time.time() + TNOD_ENTRY_WINDOW))}
+    return _tnod_save_state(st)
+
+
+def _tnod_clear_entry(st=None):
+    st = st if st is not None else _tnod_load_state()
+    if st.get("entry") is not None:
+        st["entry"] = None
+        return _tnod_save_state(st)
+    return True
+
+
 def _tnod_lock_holder(orders=None, st=None):
     """Kembalikan dict pemegang kunci, atau None kalau fitur bebas.
 
-    Pemegang kunci = order aktif (pay_open dalam jendela, awaiting_karuhun,
-    tnod_paid, tnod_working) ATAU hold penunggu yang masih berlaku.
+    Pemegang kunci = entry aktif (10 menit ketik kode), order aktif
+    (pay_open dalam jendela, awaiting_karuhun, tnod_paid, tnod_working)
+    ATAU hold penunggu yang masih berlaku.
     Dipakai dari dalam DATA_LOCK kalau sudah dipegang (fungsi ini tidak
     mengambil lock sendiri agar aman dipanggil dari _tnod_try_create_order).
     """
@@ -6873,6 +6900,9 @@ def _tnod_lock_holder(orders=None, st=None):
     h = _tnod_hold(st)
     if h and int(h.get("until") or 0) > int(time.time()):
         return {"kind": "waiter", "hold": h}
+    e = _tnod_entry(st)
+    if e and int(e.get("until") or 0) > int(time.time()):
+        return {"kind": "entry", "entry": e}
     return None
 
 
@@ -6884,6 +6914,8 @@ def _tnod_lock_text(holder, orders=None):
         o = holder.get("order") or {}
         if o.get("status") in ("tnod_paid", "tnod_working"):
             return "⏳ Admin sedang mengerjakan orderan lain, harap tunggu ya."
+        return "⏳ Sedang diorder orang lain, harap tunggu ya."
+    if holder.get("kind") == "entry":
         return "⏳ Sedang diorder orang lain, harap tunggu ya."
     return "⏳ Sedang diorder orang lain, harap tunggu ya."
 
@@ -7081,8 +7113,10 @@ def _tnod_create_order_locked(chat_id, username, code, orders=None):
 def _tnod_try_create_order(chat_id, username, code):
     """Cek + kunci ATOMIK (di bawah DATA_LOCK): kalau belum ada pemegang
     kunci, buat order pay_open; kalau sudah ada, pembeli masuk daftar
-    tunggu. Return (order, reason) — order None berarti masuk daftar
-    tunggu (reason: "locked" / "daily_max" / "code_blocked")."""
+    tunggu — KECUALI pemegangnya pembeli itu sendiri (entry 10 menit
+    atau hold giliran penunggu), maka order tetap dibuat dan giliran
+    itu dikonsumsi. Return (order, reason) — order None berarti masuk
+    daftar tunggu (reason: "locked" / "daily_max" / "code_blocked")."""
     with DATA_LOCK:
         orders = load_orders()
         if _tnod_is_paused():
@@ -7095,10 +7129,18 @@ def _tnod_try_create_order(chat_id, username, code):
         st = _tnod_load_state()
         holder = _tnod_lock_holder(orders, st)
         if holder:
-            _tnod_join_waitlist(chat_id, code, st=st)
-            return None, "locked"
+            _kind = holder.get("kind")
+            _own_turn = (
+                (_kind == "entry"
+                 and (holder.get("entry") or {}).get("chat_id") == int(chat_id))
+                or (_kind == "waiter"
+                    and (holder.get("hold") or {}).get("chat_id") == int(chat_id)))
+            if not _own_turn:
+                _tnod_join_waitlist(chat_id, code, st=st)
+                return None, "locked"
         _tnod_remove_waiter(chat_id, st=st)
         _tnod_clear_hold(st=st)
+        _tnod_clear_entry(st=st)
         return _tnod_create_order_locked(chat_id, username, code,
                                          orders=orders), ""
 
@@ -7156,17 +7198,20 @@ def show_tnod_intro(chat_id, message=None):
                       and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
     _own_hold = bool(holder and holder.get("kind") == "waiter"
                      and (holder.get("hold") or {}).get("chat_id") == chat_id)
+    _is_entry = bool(holder and holder.get("kind") == "entry"
+                     and (holder.get("entry") or {}).get("chat_id") == chat_id)
     # Kunci dicek DULU (4 Des 2026, kata Sendy): saat fitur terkunci,
     # S&K TIDAK ditampilkan sama sekali — pengetuk hanya lihat halaman
-    # terkunci sendiri. Pemegang kunci / pemegang giliran tetap lihat S&K.
-    if holder and not _is_holder and not _own_hold:
+    # terkunci sendiri. Pemegang kunci / pemegang giliran / pemegang
+    # entry tetap lihat S&K.
+    if holder and not _is_holder and not _own_hold and not _is_entry:
         show_tnod_locked(chat_id, message=message)
         return
     text = TNOD_SK_TEXT + "\n\nSlot hari ini: %s/%s" % (_today, TNOD_DAILY_MAX)
     if _paused:
         text += "\n⏸ Fitur TopNod sedang dijeda admin, belum bisa order."
     rows = []
-    if not _paused and (not holder or _own_hold):
+    if not _paused and (not holder or _own_hold or _is_entry):
         rows.append([("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order", "danger")])
     if _tnod_active_for_buyer(orders, chat_id) or _is_holder:
         rows.append([("📋 Lihat Order TopNod Saya", "topnod_status")])
@@ -7196,8 +7241,10 @@ def show_tnod_order(chat_id, message=None):
                       and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
     _own_hold = bool(holder and holder.get("kind") == "waiter"
                      and (holder.get("hold") or {}).get("chat_id") == chat_id)
+    _is_entry = bool(holder and holder.get("kind") == "entry"
+                     and (holder.get("entry") or {}).get("chat_id") == chat_id)
     # Terkunci -> halaman terkunci sendiri (bukan tempelan di bawah teks).
-    if holder and not _is_holder and not _own_hold:
+    if holder and not _is_holder and not _own_hold and not _is_entry:
         show_tnod_locked(chat_id, message=message)
         return
     if _paused:
@@ -7252,9 +7299,10 @@ def show_tnod_status(chat_id, message=None):
 def tnod_sweep_once(now=None):
     """Sapuan TopNod: order pay_open yang lewat 15 menit tanpa bayar
     dibatalkan (kunci lepas otomatis) lalu penunggu pertama dikabari;
-    hold penunggu yang lewat 15 menit tanpa order juga dilepas lalu
-    penunggu berikutnya dikabari. Dipanggil dari thread sendiri tiap
-    30 detik."""
+    entry ketik kode yang lewat 10 menit juga dilepas lalu penunggu
+    pertama dikabari; hold penunggu yang lewat 15 menit tanpa order
+    juga dilepas lalu penunggu berikutnya dikabari. Dipanggil dari
+    thread sendiri tiap 30 detik."""
     now = int(time.time()) if now is None else int(now)
     try:
         orders = load_orders()
@@ -7286,6 +7334,17 @@ def tnod_sweep_once(now=None):
                          "Silakan order lagi kalau masih mau.")
         except Exception as e:
             log("tnod kabari timeout %s gagal: %s" % (fresh["order_id"], e))
+    entry = _tnod_entry(st)
+    if entry and int(entry.get("until") or 0) and now > int(entry.get("until") or 0):
+        log("tnod entry %s habis (10 menit tanpa ketik kode)" % entry.get("chat_id"))
+        _tnod_clear_entry(st=st)
+        try:
+            send_message(int(entry.get("chat_id")),
+                         "⏰ Waktu 10 menit untuk ketik kode referral sudah habis. "
+                         "Silakan order lagi kalau masih mau.")
+        except Exception:
+            pass
+        expired += 1
     hold = _tnod_hold(st)
     if hold and int(hold.get("until") or 0) and now > int(hold.get("until") or 0):
         log("tnod hold penunggu %s habis (15 menit tanpa order)" % hold.get("chat_id"))
@@ -11609,11 +11668,30 @@ def handle_callback(query):
             _h_order = _holder.get("order") or {}
             _own = _holder.get("kind") == "order" and _h_order.get("buyer_chat_id") == chat_id
             _own_hold = _holder.get("kind") == "waiter" and (_holder.get("hold") or {}).get("chat_id") == chat_id
-            if not _own and not _own_hold:
+            _own_entry = _holder.get("kind") == "entry" and (_holder.get("entry") or {}).get("chat_id") == chat_id
+            if not _own and not _own_hold and not _own_entry:
                 _tnod_join_waitlist(chat_id)
                 send_message(chat_id, "🎡 %s\n\nKamu sudah masuk daftar tunggu. Kamu akan dikabari begitu giliran kamu tiba." % _tnod_lock_text(_holder))
                 show_tnod_intro(chat_id, message=msg)
                 return
+            if _own_entry:
+                # Ketuk Order lagi selagi entry masih aktif: JANGAN kirim
+                # prompt ketik kode kedua (anti spam, Sendy 4 Des 2026).
+                # Cukup pengingat singkat sisa waktu, state tetap tnod_code.
+                set_state(chat_id, input_state="tnod_code")
+                _left = int((_holder.get("entry") or {}).get("until") or 0) - int(time.time())
+                _m = max(1, (_left + 59) // 60)
+                send_message(chat_id, "⏳ Kamu masih punya waktu sekitar %s menit untuk ketik kode referral." % _m)
+                return
+            if _own_hold:
+                # Giliran penunggu: konsumsi waiter hold, ganti entry 10
+                # menit (jangan sampai dua hold dobel mengunci).
+                _tnod_clear_hold()
+                _tnod_set_entry(chat_id)
+        else:
+            # Fitur bebas: kunci mulai dipegang dari ketuk Order (entry
+            # 10 menit untuk ketik kode, Sendy 4 Des 2026 15:50 WIB).
+            _tnod_set_entry(chat_id)
         set_state(chat_id, input_state="tnod_code")
         send_message(chat_id, "🎡 Order Jasa Referral TopNod\n\nKetik kode referral pembeli (biasanya diawali TRTN1_, contoh: TRTN1_......).\n\n1 kode hanya bisa diorder 10 referral per 24 jam.")
         return
