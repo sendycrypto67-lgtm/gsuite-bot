@@ -13,6 +13,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
+# Referensi asli show_karuhun_qris (install_stubs menggantinya dengan
+# fake; test tombol batal QRIS butuh fungsi aslinya).
+_real_show_karuhun_qris = b.show_karuhun_qris
+
 PASS = []
 FAIL = []
 
@@ -135,6 +139,7 @@ def fake_get_karuhun_provider():
 
 
 tg_calls = []    # (method, params) via tg_call
+photos = []      # (chat_id, path, caption, reply_markup) via send_photo
 
 
 def fake_tg_call(method, params=None, timeout=30):
@@ -195,6 +200,7 @@ def reset():
     show_qris_calls[:] = []
     show_qris_result[0] = True
     check_paid_result[:] = ["unpaid", None]
+    photos[:] = []
     json_store.clear()
     b._tnod_set_paused(False)
 
@@ -444,6 +450,115 @@ def test_cancel_flow():
     check_paid_result[:] = ["paid", "tx1"]
     b._tnod_cancel(BUYER, a["order_id"])
     check("batal QRIS sudah bayar ditolak", a.get("status") == "awaiting_karuhun")
+
+
+def _fake_create_karuhun_ok(order):
+    return {"ok": True, "json": {"data": {
+        "token": "tok-test", "qris_string": "000201010212",
+        "amount": 10007}}}
+
+
+def _fake_send_photo(chat_id, path, caption=None, reply_markup=None,
+                     parse_mode=None, **kw):
+    photos.append((chat_id, path, caption, reply_markup))
+    return {"ok": True, "result": {"message_id": 77}}
+
+
+def _cancel_btn(kb):
+    return [x for x in _flat_kb(kb or {})
+            if (x.get("callback_data") or "").startswith("topnod_cancel:")]
+
+
+def test_qris_cancel_button():
+    # (a) Layar QRIS TopNod membawa tombol Batal (topnod_cancel, merah).
+    reset()
+    _old_qris = b.show_karuhun_qris
+    _old_create = b.karuhun_create_transaction
+    _old_qr = b.karuhun_qr_image_local
+    _old_photo = b.send_photo
+    try:
+        b.show_karuhun_qris = _real_show_karuhun_qris
+        b.karuhun_create_transaction = _fake_create_karuhun_ok
+        b.karuhun_qr_image_local = lambda qr_str, oid: "/tmp/fake-qr.jpg"
+        b.send_photo = _fake_send_photo
+        o = make_tnod(status="tnod_pay_open", tnod_pay_until=now() + 600)
+        ok = b.show_karuhun_qris(BUYER, o, orders_store)
+        btn = _cancel_btn(photos[-1][3]) if photos else []
+        check("QRIS TopNod ada tombol Batal", ok is True and len(photos) == 1
+              and len(btn) == 1 and btn[0].get("text") == "❌ Batalkan"
+              and btn[0].get("style") == "danger"
+              and btn[0].get("callback_data") == "topnod_cancel:%s" % o["order_id"])
+        check("QRIS TopNod status awaiting_karuhun",
+              o.get("status") == "awaiting_karuhun")
+        # (b) Layar QRIS GSuite tetap TANPA tombol batal.
+        photos[:] = []
+        g = make_gsuite(status="awaiting_payment_choice")
+        ok2 = b.show_karuhun_qris(BUYER, g, orders_store)
+        check("QRIS GSuite tanpa tombol batal", ok2 is True and len(photos) == 1
+              and photos[-1][3] is None)
+    finally:
+        b.show_karuhun_qris = _old_qris
+        b.karuhun_create_transaction = _old_create
+        b.karuhun_qr_image_local = _old_qr
+        b.send_photo = _old_photo
+    # (c) Label kontekstual: antre -> "Batalkan Antrean", giliran -> "Batalkan".
+    reset()
+    a = make_tnod(status="tnod_queued", tnod_no=1)
+    b.show_tnod_status(BUYER)
+    kb = (edits[-1][2] if edits else {}) or {}
+    btn = _cancel_btn(kb)
+    check("status antre: tombol Batalkan Antrean", len(btn) == 1
+          and btn[0].get("text") == "❌ Batalkan Antrean")
+    reset()
+    a = make_tnod(status="tnod_pay_open", tnod_pay_until=now() + 600, tnod_no=1)
+    b.show_tnod_status(BUYER)
+    kb = (edits[-1][2] if edits else {}) or {}
+    btn = _cancel_btn(kb)
+    check("status giliran: tombol Batalkan tanpa Antrean", len(btn) == 1
+          and btn[0].get("text") == "❌ Batalkan")
+    # Pesan giliran dari _tnod_advance juga pakai "Batalkan".
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_queued", tnod_no=1)
+    b._tnod_advance()
+    kb = (sent[-1][2] if sent else {}) or {}
+    btn = _cancel_btn(kb)
+    check("pesan giliran: tombol Batalkan tanpa Antrean", len(btn) == 1
+          and btn[0].get("text") == "❌ Batalkan")
+    # (d) Batal QRIS belum bayar -> cancelled + giliran diteruskan.
+    reset()
+    a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
+    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    check_paid_result[:] = ["unpaid", None]
+    b._tnod_cancel(BUYER, a["order_id"])
+    check("batal QRIS belum bayar -> cancelled", a.get("status") == "cancelled")
+    check("batal QRIS teruskan giliran ke antrean berikut",
+          c.get("status") == "tnod_pay_open")
+    reset()
+    a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
+    check_paid_result[:] = ["unpaid", None]
+    b._tnod_cancel(BUYER, a["order_id"])
+    check("batal QRIS antrean kosong: slot tetap kosong",
+          a.get("status") == "cancelled"
+          and not any(o.get("status") == "tnod_pay_open" for o in orders_store))
+    # (e) Batal QRIS sudah bayar -> ditolak.
+    reset()
+    a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
+    check_paid_result[:] = ["paid", "tx1"]
+    b._tnod_cancel(BUYER, a["order_id"])
+    check("batal QRIS sudah bayar ditolak", a.get("status") == "awaiting_karuhun")
+    # (f) /batal untuk TopNod awaiting_karuhun sampai ke _tnod_cancel.
+    reset()
+    a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
+    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    check_paid_result[:] = ["unpaid", None]
+    b.handle_message({"chat": {"id": BUYER},
+                      "from": {"id": BUYER, "username": "pembeli"},
+                      "text": "/batal"})
+    check("/batal QRIS TopNod -> cancelled", a.get("status") == "cancelled")
+    check("/batal QRIS TopNod teruskan giliran",
+          c.get("status") == "tnod_pay_open")
+    check("/batal QRIS TopNod pesan khas TopNod",
+          any("Pesanan TopNod" in (s[1] or "") for s in sent))
 
 
 def test_handle_expired():
@@ -718,6 +833,7 @@ def main():
     test_karuhun_provider_override()
     test_pay_flow()
     test_cancel_flow()
+    test_qris_cancel_button()
     test_handle_expired()
     test_late_payment_credit()
     test_admin_work_flow()
