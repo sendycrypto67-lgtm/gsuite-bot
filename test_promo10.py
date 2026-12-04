@@ -1,24 +1,31 @@
 """Tests for the 10 pcs PROMO for new users only (Sendy, 2 Des 2026;
-narrowed to 1 Hari only 4 Des 2026).
+narrowed to 1 Hari only 4 Des 2026; display reworked 4 Des 2026 08:18).
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_promo10.py
 
 Spec:
 - 10 pcs is a PROMO for NEW users only, buyable once, and ONLY for
   Regular 1 Hari (Sendy 4 Des 2026 01:53-01:55 WIB: "fitur beli 10
   khusus pengguna baru hanya untuk beli 10 pcs 1 hari. 3 dan 7 hari
-  tidak bisa" / "Tidak ada 10pcs untuk 3 dan 7 hari"). On 3/7 Hari
-  there is NO 10 pcs at all — the smallest quantity is 20, for every
-  user. A stale 10 button, a typed "10", or a draft with qty 10 on
-  3/7 Hari is rejected with "10 pcs hanya tersedia untuk 1 Hari.
-  Silakan pilih 20 ke atas." and the screen re-renders with 20.
+  tidak bisa" / "Tidak ada 10pcs untuk 3 dan 7 hari"). The PRICE rule
+  never changed: 10 pcs cannot be BOUGHT on 3/7 Hari.
+- DISPLAY (Sendy 4 Des 2026 08:18 WIB): the 10 pcs button stays
+  VISIBLE on 3/7 Hari for new users, labelled "🔥 10 PROMO" — tapping
+  it moves the duration to 1 Hari (the promo) instead of rejecting.
+  Returning users never see the 10 button on any Regular duration.
+  When qty 10 is selected, the duration row shows ONLY 1 Hari; at
+  qty 20+ all three duration buttons come back.
+- The promo LINE is shown only when the promo really applies — the
+  same gate as the promo price (Regular 1 Hari + qty 10 + new user).
+  A new user on 1 Hari x 20 does NOT see the promo line.
 - Only status "done" counts as "has bought". Failed/cancelled/expired
   orders do NOT count.
-- Hotmail is NOT affected (min 200, separate flow).
+- Hotmail is NOT affected (min 200, separate flow). YouTube B (dur 35)
+  is NOT affected by the promo rules either.
 - Exact user-facing strings:
-  - button: "🔥 10 PROMO" (only 1 Hari + new user)
-  - promo line: "🔥 10 pcs PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!"
-  - rejection (returning user, 1 Hari): "Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. Silakan pilih 20 ke atas."
-  - rejection (any user, 3/7 Hari): "10 pcs hanya tersedia untuk 1 Hari. Silakan pilih 20 ke atas."
+  - button: "🔥 10 PROMO" (new user, all Regular durations)
+  - promo line: "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!"
+  - rejection (returning user, any duration): "Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. Silakan pilih 20 ke atas."
+  - rejection (typed "10" on 3/7 Hari, or create gate): "10 pcs hanya tersedia untuk 1 Hari. Silakan pilih 20 ke atas."
 """
 import os
 import sys
@@ -156,7 +163,7 @@ def buttons_of_last_edit():
 # ---------- exact strings ----------
 check("P0 label exact", b.PROMO10_LABEL == "🔥 10 PROMO")
 check("P0 line exact",
-      b.PROMO10_LINE == "🔥 10 pcs PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!")
+      b.PROMO10_LINE == "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!")
 check("P0 reject exact",
       b.PROMO10_REJECT_MSG == "Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. "
                               "Silakan pilih 20 ke atas.")
@@ -183,8 +190,8 @@ install_stubs([])
 check("P6 new user dur 1 sees 10 (promo)",
       b.gsuite_quantities_for_user(NEW, "1") == [10, 20, 50, 100, 200, 300, 500])
 for dur in ("3", "7"):
-    check("P6b new user dur %s: NO 10 at all" % dur,
-          b.gsuite_quantities_for_user(NEW, dur) == [20, 50, 100, 200, 300, 500],
+    check("P6b new user dur %s: 10 shown (tapping it moves to 1 Hari)" % dur,
+          b.gsuite_quantities_for_user(NEW, dur) == [10, 20, 50, 100, 200, 300, 500],
           "got %s" % b.gsuite_quantities_for_user(NEW, dur))
 install_stubs(orders_with("done"))
 for dur in ("1", "3", "7"):
@@ -200,8 +207,14 @@ b.show_gsuite_order(NEW, qty=20, dur="1")
 btns = buttons_of_last_edit()
 check("P9 new user sees '🔥 10 PROMO' button",
       ("🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
-check("P9b promo line shown to new user",
-      b.PROMO10_LINE in edits[-1][1])
+check("P9b promo line NOT shown for qty 20 (promo needs qty 10)",
+      b.PROMO10_LINE not in edits[-1][1])
+
+install_stubs([])
+b.show_gsuite_order(NEW, qty=10, dur="1")
+check("P9c promo line shown for qty 10 (new text)",
+      b.PROMO10_LINE in edits[-1][1]
+      and b.PROMO10_LINE == "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!")
 
 install_stubs(orders_with("done"))
 for dur in ("1", "3", "7"):
@@ -232,22 +245,26 @@ btns = buttons_of_last_edit()
 check("P12 new user qty 10 selected label '✓ 🔥 10 PROMO'",
       ("✓ 🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
 
-# new user on dur 3/7: NO oq:10 button at all, no promo line
-# (the screenshot bug: 3 Hari + 10 PROMO Rp440).
+# new user on dur 3/7: the oq:10 button IS shown (labelled PROMO),
+# tapping it moves the duration to 1 Hari; no promo line on 3/7.
 install_stubs([])
 for dur in ("3", "7"):
     edits.clear()
     b.show_gsuite_order(NEW, qty=20, dur=dur)
     btns = buttons_of_last_edit()
-    check("P12b new user dur %s: no oq:10 button at all" % dur,
-          not any(cb == "oq:10" for _, cb in btns), "got %s" % btns)
+    check("P12b new user dur %s: oq:10 button shown (PROMO label)" % dur,
+          ("🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
     check("P12c new user dur %s: no promo line" % dur,
           b.PROMO10_LINE not in edits[-1][1])
 
 # ---------- gsuite_summary_text promo line ----------
 install_stubs([])
+text, _pid = b.gsuite_summary_text(NEW, 10, "1", "urut")
+check("P13 summary promo line for new user qty 10", b.PROMO10_LINE in text)
+install_stubs([])
 text, _pid = b.gsuite_summary_text(NEW, 20, "1", "urut")
-check("P13 summary promo line for new user", b.PROMO10_LINE in text)
+check("P13b summary promo line absent for new user qty 20",
+      b.PROMO10_LINE not in text)
 install_stubs(orders_with("done"))
 text, _pid = b.gsuite_summary_text(OLD, 20, "1", "urut")
 check("P14 summary promo line absent for returning user", b.PROMO10_LINE not in text)
@@ -280,30 +297,36 @@ check("P16b new user oq:10 shows 10 selected",
       ("✓ 🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
 
 # oq: callback: returning user taps stale 10 on dur 3 -> rejected
-# with the 1-Hari-only message, screen re-renders with 20.
+# with the PROMO message (the guard runs first, any duration),
+# screen re-renders with 20.
 install_stubs(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_3d", "quantity": 20,
                                    "dur": "3", "tipe": "urut"}}
 b.handle_callback({"id": "q3", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": OLD}},
                    "from": {"username": "olduser"}})
-check("P16c returning user oq:10 dur 3 rejected (10 hanya 1 Hari)",
-      any(t == b.QTY10_ONLY_1D_MSG for _, t in sent),
+check("P16c returning user oq:10 dur 3 rejected (promo message)",
+      any(t == b.PROMO10_REJECT_MSG for _, t in sent),
       "sent=%s" % [t for _, t in sent])
 btns = buttons_of_last_edit()
 check("P16d returning user oq:10 dur 3 re-renders without 10",
       not any(cb == "oq:10" for _, cb in btns), "got %s" % btns)
 
-# oq: callback: NEW user taps stale 10 on dur 3 -> also rejected.
+# oq: callback: NEW user taps 10 on dur 3 -> NOT rejected: the
+# duration moves to 1 Hari with qty 10 (promo), no rejection message.
 install_stubs([])
 state_store[str(NEW)] = {"draft": {"product": "regular_3d", "quantity": 20,
                                    "dur": "3", "tipe": "urut"}}
 b.handle_callback({"id": "q4", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": NEW}},
                    "from": {"username": "newuser"}})
-check("P16e new user oq:10 dur 3 rejected too (10 hanya 1 Hari)",
-      any(t == b.QTY10_ONLY_1D_MSG for _, t in sent),
-      "sent=%s" % [t for _, t in sent])
+check("P16e new user oq:10 dur 3 moves to 1 Hari qty 10 (no rejection)",
+      not any(t in (b.QTY10_ONLY_1D_MSG, b.PROMO10_REJECT_MSG)
+              for _, t in sent)
+      and "Durasi: 1 hari" in edits[-1][1]
+      and "Jumlah: 10 pcs" in edits[-1][1]
+      and b.PROMO10_LINE in edits[-1][1],
+      "sent=%s edits=%s" % ([t for _, t in sent], edits[-1][1] if edits else ""))
 
 # ---------- handle_input_state: manual "10" ----------
 install_stubs(orders_with("done"))
