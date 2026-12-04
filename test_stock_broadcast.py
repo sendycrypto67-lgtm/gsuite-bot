@@ -44,11 +44,14 @@ EXPECTED_ONE = ("❌ STOK HABIS\n\n"
 import calendar as _cal
 NOW = _cal.timegm((2026, 12, 4, 5, 0, 0, 0, 0, 0))  # 2026-12-04 12:00 WIB
 DAY_TPL = b.STOCK_EMPTY_TEMPLATES[337]  # hari ke-338 dalam setahun
+# 4 Des 2026: baris tawaran GXP ditambahkan sesudah teks template
+# (Sendy 07:51 WIB) kalau yang habis termasuk Regular.
+GXP_SUFFIX = "\n\n" + b.STOCK_EMPTY_GXP_LINE
 
 # ---------- format_stock_empty_broadcast ----------
 check("empty: single Regular = today's template with product filled",
       b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW) ==
-      DAY_TPL.replace("{produk}", "GSuite Regular"),
+      DAY_TPL.replace("{produk}", "GSuite Regular") + GXP_SUFFIX,
       repr(b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW)))
 check("empty: Hotmail name",
       b.format_stock_empty_broadcast(["Hotmail/Outlook"], now=NOW).startswith(
@@ -88,7 +91,7 @@ _orig_templates = b.STOCK_EMPTY_TEMPLATES
 b.STOCK_EMPTY_TEMPLATES = []
 check("empty: fallback to approved text when templates missing",
       b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW)
-      == EXPECTED_ONE)
+      == EXPECTED_ONE + GXP_SUFFIX)
 b.STOCK_EMPTY_TEMPLATES = _orig_templates
 check("empty: display names mapping",
       b.STOCK_EMPTY_DISPLAY_NAMES == {
