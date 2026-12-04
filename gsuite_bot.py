@@ -2579,7 +2579,16 @@ def karuhun_poll_once():
             qid = o.get("qris_message_id")
             if base and qid:
                 new_cap = base + "\n\n⏳ Sisa waktu: %s menit" % mins
-                _res = edit_message_caption(o["buyer_chat_id"], qid, new_cap, parse_mode="HTML")
+                # TopNod: pasang lagi tombol Batal di tiap update countdown,
+                # supaya tombol tidak hilang selama 15 menit. GSuite tetap
+                # tanpa tombol (reply_markup None).
+                _kb = None
+                if (o.get("product") or "") == TNOD_PRODUCT:
+                    _kb = inline_keyboard([
+                        [("❌ Batalkan", "topnod_cancel:%s" % o["order_id"], "danger")],
+                    ])
+                _res = edit_message_caption(o["buyer_chat_id"], qid, new_cap,
+                                            reply_markup=_kb, parse_mode="HTML")
                 if not _res.get("ok"):
                     _fails = int(_COUNTDOWN_EDIT_FAILURES.get(o["order_id"], 0)) + 1
                     _COUNTDOWN_EDIT_FAILURES[o["order_id"]] = _fails
@@ -6962,7 +6971,10 @@ def show_tnod_status(chat_id, message=None):
     for o in mine:
         if o.get("status") == "tnod_pay_open":
             rows.append([("💳 Bayar via QRIS — Rp10.000", "topnod_pay:%s" % o["order_id"], "success")])
-        if o.get("status") in ("tnod_queued", "tnod_pay_open"):
+            # Sudah gilirannya (nomor 1): "Batalkan" saja, tanpa "Antrean".
+            rows.append([("❌ Batalkan", "topnod_cancel:%s" % o["order_id"], "danger")])
+        elif o.get("status") == "tnod_queued":
+            # Masih mengantre (nomor 1 dipakai orang lain): "Batalkan Antrean".
             rows.append([("❌ Batalkan Antrean", "topnod_cancel:%s" % o["order_id"], "danger")])
     rows.append([("« Kembali", "topnod")])
     edit_nav(chat_id, message, text, inline_keyboard(rows))
@@ -7002,7 +7014,8 @@ def _tnod_advance(now=None):
         send_message(nxt.get("buyer_chat_id"), _msg,
                      reply_markup=inline_keyboard([
                          [("💳 Bayar via QRIS — Rp10.000", "topnod_pay:%s" % nxt["order_id"], "success")],
-                         [("❌ Batalkan Antrean", "topnod_cancel:%s" % nxt["order_id"], "danger")],
+                         # Giliran sudah tiba (nomor 1): "Batalkan" saja, tanpa "Antrean".
+                         [("❌ Batalkan", "topnod_cancel:%s" % nxt["order_id"], "danger")],
                      ]))
     except Exception as e:
         log("tnod kabari giliran %s gagal: %s" % (nxt["order_id"], e))
@@ -9038,9 +9051,18 @@ def show_karuhun_qris(chat_id, order, orders):
     amount_text = ("💰 Total Bayar (Rp):\n"
                    "<pre>%s</pre>" % pay_amount)
     text = caption + "\n\n" + amount_text
-    kb = inline_keyboard([
-        [("❌ Batalkan", "batalkan")],
-    ])
+    # TopNod saja (Sendy, 4 Des 2026): tombol Batal di layar QRIS,
+    # supaya pembeli bisa batalkan setelah QRIS muncul — slot nomor 1
+    # kembali kosong dan giliran diteruskan ke antrean berikut.
+    # Layar QRIS GSuite tetap tanpa tombol batal (Sendy, 3 Des 2026).
+    if (order.get("product") or "") == TNOD_PRODUCT:
+        kb = inline_keyboard([
+            [("❌ Batalkan", "topnod_cancel:%s" % order_id, "danger")],
+        ])
+    else:
+        kb = inline_keyboard([
+            [("❌ Batalkan", "batalkan")],
+        ])
     amt_kb = inline_keyboard([
         [("📋 Salin Nominal", str(pay_amount), "copy")],
     ])
@@ -9050,7 +9072,11 @@ def show_karuhun_qris(chat_id, order, orders):
     sent_qr = False
     via_photo = False
     if qr_path:
-        qris_res = send_photo(chat_id, qr_path, caption=caption, parse_mode="HTML")
+        # TopNod saja: tombol Batal menempel di foto QRIS. GSuite tetap
+        # tanpa tombol batal di layar QRIS (Sendy, 3 Des 2026).
+        _cancel_kb = kb if (order.get("product") or "") == TNOD_PRODUCT else None
+        qris_res = send_photo(chat_id, qr_path, caption=caption,
+                              reply_markup=_cancel_kb, parse_mode="HTML")
         try:
             os.remove(qr_path)
         except OSError:
@@ -10912,10 +10938,13 @@ def handle_message(msg):
         return
     if cmd == "/batal":
         # TopNod: antrean yang belum bayar tidak masuk find_pending_order,
-        # cek dulu sebelum jalur batal umum.
+        # cek dulu sebelum jalur batal umum. Termasuk awaiting_karuhun
+        # (QRIS sudah muncul): /batal harus sampai ke _tnod_cancel supaya
+        # slot nomor 1 langsung kosong dan giliran diteruskan.
         _tn = None
         for _o in _tnod_orders(load_orders()):
-            if _o.get("buyer_chat_id") == chat_id and _o.get("status") in ("tnod_queued", "tnod_pay_open"):
+            if _o.get("buyer_chat_id") == chat_id and _o.get("status") in (
+                    "tnod_queued", "tnod_pay_open", "awaiting_karuhun"):
                 _tn = _o
                 break
         if _tn is not None:
