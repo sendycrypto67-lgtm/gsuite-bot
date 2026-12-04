@@ -1090,6 +1090,46 @@ def test_entry_window_10min():
           b._tnod_hold() is None)
 
 
+def test_tnod_intro_button():
+    """Tombol "🎡 Buka TopNod" (4 Des 2026): callback tnod_intro dulu
+    MATI (tidak ada handler di handle_callback); sekarang membuka intro
+    seperti "topnod" — gate beta + cek kunci lewat show_tnod_intro."""
+    # Penunggu dengan hold aktif ketuk Buka TopNod -> intro (S&K).
+    reset()
+    b._tnod_join_waitlist(BETA)
+    b._tnod_notify_next_waiter()
+    check("penunggu dapat hold + tombol Buka TopNod",
+          (b._tnod_hold() or {}).get("chat_id") == BETA
+          and any("Giliran kamu tiba" in (s[1] or "")
+                  and any((btn.get("callback_data") or "") == "tnod_intro"
+                          for row in ((s[2] or {}).get("inline_keyboard") or [])
+                          for btn in row) for s in sent))
+    sent[:] = []
+    edits[:] = []
+    b.handle_callback(_cb(BETA, "tnod_intro"))
+    check("tnod_intro penunggu hold aktif buka intro S&K",
+          any("Syarat & Ketentuan" in (e[1] or "") for e in edits)
+          and not any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
+    # Pembeli biasa (bukan beta) -> tetap ditolak.
+    reset()
+    b.handle_callback(_cb(BUYER, "tnod_intro"))
+    check("tnod_intro pembeli biasa tetap ditolak",
+          any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
+    # Hold habis + kunci dipegang orang lain -> halaman terkunci.
+    reset()
+    b._tnod_join_waitlist(BETA)
+    b._tnod_notify_next_waiter()
+    _st = b._tnod_load_state()
+    _st["hold"]["until"] = now() - 5
+    b._tnod_save_state(_st)
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.handle_callback(_cb(BETA, "tnod_intro"))
+    check("tnod_intro hold habis + terkunci -> halaman terkunci",
+          bool(edits) and "🔒 TopNod x USDC (Spin) 🎡" in (edits[-1][1] or "")
+          and "Syarat & Ketentuan" not in (edits[-1][1] or ""))
+
+
 def _photo_cache():
     json_store[b._PHOTO_FILE_ID_CACHE] = {
         "banner.jpg": "fid-banner", "topnod_banner.jpg": "fid-tnod"}
@@ -1270,6 +1310,7 @@ def main():
     test_no_queue_text()
     test_locked_page_separate()
     test_entry_window_10min()
+    test_tnod_intro_button()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
