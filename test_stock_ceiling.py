@@ -99,8 +99,13 @@ check("rise: katalog sama dengan base -> batas tetap berlaku",
       b.get_stock_ceiling("regular_1d", catalog_stock=27) == 9)
 check("rise: katalog di bawah base -> batas tetap berlaku",
       b.get_stock_ceiling("regular_1d", catalog_stock=26) == 9)
-check("rise: katalog naik di atas base -> batas hilang",
-      b.get_stock_ceiling("regular_1d", catalog_stock=28) is None)
+# Aturan baru (analisa harian 4 Des 2026 06:12 WIB): entri baru basi
+# kalau katalog naik LEBIH dari max(n, 10) di atas base; naik 1-2
+# angka hanya fluktuasi biasa, bukan restock.
+check("rise: katalog naik 1 di atas base -> batas tetap (fluktuasi)",
+      b.get_stock_ceiling("regular_1d", catalog_stock=28) == 9)
+check("rise: katalog naik > max(n, 10) di atas base -> batas hilang",
+      b.get_stock_ceiling("regular_1d", catalog_stock=38) is None)
 check("rise: entri yang basi sudah dihapus dari file",
       "regular_1d" not in b.load_stock_ceiling())
 reset_cache()
@@ -111,8 +116,10 @@ check("rise: record menyimpan base katalog",
       "got %r" % (_entry,))
 check("rise: get acak dengan katalog 27 -> 9",
       b.get_stock_ceiling("regular_1d", "acak", catalog_stock=27) == 9)
-check("rise: get acak dengan katalog 28 -> None (restock)",
-      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=28) is None)
+check("rise: get acak dengan katalog 28 -> 9 (fluktuasi)",
+      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=28) == 9)
+check("rise: get acak dengan katalog 38 -> None (restock)",
+      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=38) is None)
 check("rise: sesudah restock, get tanpa katalog juga None",
       b.get_stock_ceiling("regular_1d", "acak") is None)
 
@@ -208,8 +215,8 @@ b._save_stock_ceiling({"regular_1d:acak": {"n": 9, "base": 27,
                                           "at": int(time.time())},
                        "regular_1d:urut": {"n": 0, "base": 27,
                                           "at": int(time.time())}})
-check("tipe: entri acak basi saat katalog naik ke 28",
-      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=28) is None)
+check("tipe: entri acak basi saat katalog naik > max(n, 10) (ke 38)",
+      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=38) is None)
 check("tipe: entri urut segar tetap dipakai saat katalog 27",
       b.get_stock_ceiling("regular_1d", "urut", catalog_stock=27) == 0)
 check("tipe: tampilan pakai max dari yang segar saja (0)",
@@ -247,9 +254,12 @@ reset_cache()
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
 check("eff rise: katalog 27 (sama base) -> batas 9 dipakai",
       b.effective_stock(prod, 83000, "acak") == 9)
-check("eff rise: katalog naik ke 28 -> batas dibuka, eff 28",
+check("eff rise: katalog naik ke 28 -> batas tetap, eff 9 (fluktuasi)",
       b.effective_stock({"id": "regular_1d", "raw_stock": 28,
-                         "price_per_account": 150}, 83000, "acak") == 28)
+                         "price_per_account": 150}, 83000, "acak") == 9)
+check("eff rise: katalog naik ke 38 -> batas dibuka, eff 38",
+      b.effective_stock({"id": "regular_1d", "raw_stock": 38,
+                         "price_per_account": 150}, 83000, "acak") == 38)
 # (Pemeriksaan naik di atas menghapus entri yang basi; catat lagi
 # untuk pemeriksaan turun.)
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
