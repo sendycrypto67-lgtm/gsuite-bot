@@ -996,6 +996,100 @@ def test_locked_page_separate():
           and "Syarat & Ketentuan" not in (edits[-1][1] or ""))
 
 
+def test_entry_window_10min():
+    """Batas 10 menit halaman awal TopNod (Sendy, 4 Des 2026 15:50 WIB):
+    ketuk Order langsung pegang kunci (entry), ketuk Order kedua tidak
+    kirim prompt kedua, kode dalam window jadi pay_open, lewat 10 menit
+    entry lepas + penunggu berikut dikabari."""
+    check("batas ketik kode 10 menit", b.TNOD_ENTRY_WINDOW == 600)
+    # Ketuk Order -> entry pegang kunci, prompt ketik kode SEKALI.
+    reset()
+    b.handle_callback(_cb(BETA, "topnod_buy"))
+    _entry = b._tnod_entry()
+    check("ketuk Order buat entry 10 menit",
+          _entry and _entry.get("chat_id") == BETA
+          and now() < int(_entry.get("until") or 0) <= now() + 600)
+    check("entry pegang kunci",
+          (b._tnod_lock_holder() or {}).get("kind") == "entry")
+    check("ketuk Order kirim prompt ketik kode sekali",
+          len([s for s in sent if "Ketik kode referral" in (s[1] or "")]) == 1
+          and (state_store.get(str(BETA)) or {}).get("input") == "tnod_code")
+    # Pembeli lain ketuk Order selagi entry aktif -> daftar tunggu.
+    b.handle_callback(_cb(ADMIN, "topnod_buy"))
+    check("pembeli lain saat entry aktif masuk daftar tunggu",
+          len(b._tnod_waitlist()) == 1
+          and b._tnod_waitlist()[0].get("chat_id") == ADMIN
+          and (b._tnod_entry() or {}).get("chat_id") == BETA)
+    check("pembeli lain saat entry aktif lihat halaman terkunci",
+          any("🔒 TopNod x USDC (Spin) 🎡" in (e[1] or "") for e in edits))
+    # Ketuk Order kedua oleh pemegang entry: TIDAK ada prompt kedua.
+    b.handle_callback(_cb(BETA, "topnod_buy"))
+    check("ketuk Order kedua tidak kirim prompt kedua",
+          len([s for s in sent if "Ketik kode referral" in (s[1] or "")]) == 1)
+    check("ketuk Order kedua kirim pengingat singkat sisa waktu",
+          any("masih punya waktu" in (s[1] or "") and "menit" in (s[1] or "")
+              for s in sent))
+    # Pemegang entry tetap lihat S&K / layar order (bukan halaman terkunci).
+    edits[:] = []
+    b.show_tnod_intro(BETA)
+    check("pemegang entry tetap lihat S&K",
+          any("Syarat & Ketentuan" in (e[1] or "") for e in edits))
+    edits[:] = []
+    b.show_tnod_order(BETA)
+    check("pemegang entry tetap lihat layar order",
+          any("10 referral = Rp10.000" in (e[1] or "") for e in edits))
+    # Kode diketik dalam window -> pay_open, entry dikonsumsi.
+    b.handle_input_state(BETA, "tester", CODE1)
+    check("kode dalam window jadi pay_open",
+          len(orders_store) == 1
+          and orders_store[0].get("status") == "tnod_pay_open")
+    check("entry dikonsumsi setelah order dibuat",
+          b._tnod_entry() is None
+          and (b._tnod_lock_holder() or {}).get("kind") == "order")
+    # Timeout entry: lepas + kabari pembeli + penunggu berikut dikabari.
+    reset()
+    b.handle_callback(_cb(BETA, "topnod_buy"))
+    b.handle_callback(_cb(ADMIN, "topnod_buy"))
+    check("sebelum timeout entry masih ada",
+          b._tnod_entry() is not None and len(b._tnod_waitlist()) == 1)
+    n = b.tnod_sweep_once(now() + 700)
+    check("sweep lepas entry lewat 10 menit",
+          n >= 1 and b._tnod_entry() is None)
+    check("sweep kabari pembeli entry habis",
+          any(s[0] == BETA
+              and "Waktu 10 menit untuk ketik kode referral sudah habis" in (s[1] or "")
+              for s in sent))
+    check("sweep kabari penunggu berikut setelah entry habis",
+          any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+              for s in sent))
+    check("penunggu berikut dapat hold 15 menit",
+          (b._tnod_hold() or {}).get("chat_id") == ADMIN)
+    # Penunggu yang dikabari ketuk Order: waiter hold dikonsumsi,
+    # diganti entry 10 menit (tidak dobel mengunci).
+    sent[:] = []
+    b.handle_callback(_cb(ADMIN, "topnod_buy"))
+    check("penunggu ketuk Order: waiter hold dikonsumsi",
+          b._tnod_hold() is None)
+    check("penunggu ketuk Order: dapat entry 10 menit",
+          (b._tnod_entry() or {}).get("chat_id") == ADMIN)
+    check("penunggu ketuk Order: prompt ketik kode sekali",
+          len([s for s in sent if "Ketik kode referral" in (s[1] or "")]) == 1)
+    # Penunggu dengan hold ketik kode langsung (tanpa ketuk Order):
+    # gilirannya tetap berlaku, order dibuat.
+    reset()
+    b._tnod_join_waitlist(BETA)
+    b._tnod_notify_next_waiter()
+    check("penunggu dapat hold giliran",
+          (b._tnod_hold() or {}).get("chat_id") == BETA)
+    state_store[str(BETA)] = {"input": "tnod_code"}
+    b.handle_input_state(BETA, "tester", CODE1)
+    check("penunggu ketik kode langsung jadi pay_open",
+          len(orders_store) == 1
+          and orders_store[0].get("status") == "tnod_pay_open")
+    check("hold penunggu dikonsumsi setelah order dibuat",
+          b._tnod_hold() is None)
+
+
 def _photo_cache():
     json_store[b._PHOTO_FILE_ID_CACHE] = {
         "banner.jpg": "fid-banner", "topnod_banner.jpg": "fid-tnod"}
@@ -1175,6 +1269,7 @@ def main():
     test_input_code_flow()
     test_no_queue_text()
     test_locked_page_separate()
+    test_entry_window_10min()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
