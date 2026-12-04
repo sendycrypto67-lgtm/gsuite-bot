@@ -600,6 +600,15 @@ def test_menu_topnod_button_danger():
           bool(btn) and btn[0].get("style") == "danger")
 
 
+def test_order_button_danger():
+    reset()
+    b.show_tnod_order(ADMIN)
+    kb = (edits[0][2] if edits else {}) or {}
+    btn = [x for x in _flat_kb(kb) if x.get("callback_data") == "topnod_buy"]
+    check("tombol Order 10 Reff merah (danger)",
+          bool(btn) and btn[0].get("style") == "danger")
+
+
 def test_intro_swaps_photo_to_topnod():
     reset()
     _photo_cache()
@@ -718,6 +727,7 @@ def main():
     test_line_status()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
+    test_order_button_danger()
     test_intro_swaps_photo_to_topnod()
     test_intro_keeps_photo_when_already_topnod()
     test_menu_swaps_photo_back_to_gsuite()
