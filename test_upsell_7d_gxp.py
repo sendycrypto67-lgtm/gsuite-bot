@@ -22,6 +22,13 @@ Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
    the rotating 365 template text (templates are NOT edited), with NO
    price, plus a "◈ Lihat GSuite X Payment" button (order_gxp).
    Hotmail-only empty: no GXP line, no button.
+4. Promo 10 pcs vs upsell (Sendy 4 Des 2026 08:03): while the promo
+   is live (new user, 10 pcs, 1 Hari, promo price Rp190) the nudge
+   line and the "Lihat 7 Hari" button stay hidden on the order screen,
+   so the nudge numbers never collide with the promo price and the
+   button never promises 10 accounts of 7 Hari (minimum 20).
+   Qty 20 and up: nudge + button stay as approved. Returning user
+   with qty 10 is normalized to 20 first, then the nudge shows for 20.
 """
 import calendar as _cal
 import os
@@ -295,6 +302,40 @@ _bcast.clear()
 check("U29 broadcast empty list sends nothing",
       b.broadcast_stock_empty([]) == (0, 0) and _bcast == [])
 b.broadcast_message = _orig_broadcast
+
+# ---------- 6. promo 10 pcs vs upsell 7 Hari: no collision ----------
+OLD = 222222
+
+
+def orders_with_done(chat_id):
+    return [{"buyer_chat_id": chat_id, "status": "done"}]
+
+
+install_stubs()
+b.show_gsuite_order(NEW, qty=10, dur="1")
+check("U30 new user qty 10 dur 1: promo line, no nudge, no button",
+      b.PROMO10_LINE in edits[-1][1]
+      and "💡 7 Hari" not in edits[-1][1]
+      and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
+      repr(edits[-1][1]))
+check("U30b new user qty 10 dur 1: promo price Rp190 shown",
+      "Harga Satuan: Rp190" in edits[-1][1]
+      and "Total Produk: Rp1.900" in edits[-1][1],
+      repr(edits[-1][1]))
+install_stubs()
+b.load_orders = lambda: orders_with_done(OLD)
+b.show_gsuite_order(OLD, qty=10, dur="1")
+check("U31 returning user qty 10 dur 1: normalized to 20, nudge for 20",
+      "Jumlah: 20 pcs" in edits[-1][1]
+      and b.upsell_7d_nudge_text(20) in edits[-1][1]
+      and ("⚡ Lihat 7 Hari", "odur:7") in buttons_of_last_edit(),
+      repr(edits[-1][1]))
+install_stubs()
+b.show_gsuite_order(NEW, qty=20, dur="1")
+check("U32 new user qty 20 dur 1: nudge + button present",
+      b.upsell_7d_nudge_text(20) in edits[-1][1]
+      and ("⚡ Lihat 7 Hari", "odur:7") in buttons_of_last_edit(),
+      repr(edits[-1][1]))
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
