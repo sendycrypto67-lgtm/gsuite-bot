@@ -6766,6 +6766,17 @@ TNOD_PAUSED_TEXT = (
     "cek lagi sebentar lagi ya 🙏"
 )
 
+# Penutupan HALUS TopNod (Sendy, 4 Des 2026 18:30 WIB): fitur ditutup
+# perlahan — pembeli umum hanya lihat "tidak tersedia", penunggu hanya
+# lihat "slot hari ini sudah penuh (5/5)". JANGAN pakai kata "ditutup".
+TNOD_CLOSED_TEXT = (
+    "🎡 Jasa Referral TopNod sedang tidak tersedia saat ini. "
+    "Terima kasih 🙏"
+)
+TNOD_CLOSED_FULL_TEXT = (
+    "🎡 Slot TopNod hari ini sudah penuh (5/5). Coba lagi besok."
+)
+
 
 def _tnod_is_admin(chat_id):
     try:
@@ -6815,9 +6826,38 @@ def _tnod_set_paused(paused):
     return _tnod_save_state(st)
 
 
+def _tnod_is_closed(st=None):
+    """TopNod sedang ditutup halus (flag "closed" di topnod.json) —
+    persisten, bisa dibuka lagi tanpa deploy (ubah flag jadi false)."""
+    st = st if st is not None else _tnod_load_state()
+    return bool(st.get("closed"))
+
+
+def _tnod_set_closed(closed):
+    st = _tnod_load_state()
+    st["closed"] = bool(closed)
+    return _tnod_save_state(st)
+
+
+def _tnod_is_waiter(chat_id, st=None):
+    st = st if st is not None else _tnod_load_state()
+    return any(int(w.get("chat_id") or 0) == int(chat_id)
+               for w in _tnod_waitlist(st))
+
+
+def _tnod_closed_text(chat_id, st=None):
+    """Teks penutupan sesuai siapa yang lihat (Sendy, 4 Des 2026
+    18:30 WIB): penunggu -> slot 5/5 penuh (kesan hari ini saja
+    habis), yang lain -> tidak tersedia."""
+    if _tnod_is_waiter(chat_id, st):
+        return TNOD_CLOSED_FULL_TEXT
+    return TNOD_CLOSED_TEXT
+
+
 # --- Daftar tunggu + kunci 1-1 -------------------------------------------
 # State TopNod (topnod.json):
 #   {"paused": bool,
+#    "closed": bool,  # penutupan halus (Sendy, 4 Des 2026 18:30 WIB)
 #    "waitlist": [{"chat_id": int, "code": str|None, "joined_at": int}, ...],
 #    "entry": {"kind": "entry", "chat_id": int, "until": int,
 #              "lock_told": bool} | None}
@@ -6957,6 +6997,11 @@ def _tnod_notify_all_waiters(orders=None, st=None):
     yang dikabari."""
     st = st if st is not None else _tnod_load_state()
     if _tnod_is_paused():
+        return None
+    if _tnod_is_closed(st):
+        # Penutupan halus (Sendy, 4 Des 2026 18:30 WIB): diam total,
+        # daftar tunggu JANGAN dikosongkan — penunggu tetap lihat
+        # "slot 5/5 penuh" kalau ketuk Order lagi.
         return None
     holder = _tnod_lock_holder(orders, st)
     if holder:
@@ -7280,6 +7325,8 @@ def _tnod_try_create_order(chat_id, username, code):
     "daily_max" / "code_blocked")."""
     with DATA_LOCK:
         orders = load_orders()
+        if _tnod_is_closed():
+            return None, "closed"
         if _tnod_is_paused():
             return None, "paused"
         if _tnod_daily_count(orders) >= TNOD_DAILY_MAX:
@@ -7353,6 +7400,14 @@ def show_tnod_intro(chat_id, message=None):
     _today = _tnod_today_count(orders)
     _paused = _tnod_is_paused()
     st = _tnod_load_state()
+    # Penutupan halus (Sendy, 4 Des 2026 18:30 WIB): penunggu lihat
+    # "slot 5/5 penuh", yang lain lihat "tidak tersedia". Dicek SEBELUM
+    # kunci, supaya tidak ada yang masuk alur order lagi.
+    if _tnod_is_closed(st):
+        _tnod_render_with_banner(
+            chat_id, message, _tnod_closed_text(chat_id, st),
+            inline_keyboard([[("« Kembali ke Menu", "menu")]]))
+        return
     holder = _tnod_lock_holder(orders, st)
     _is_holder = bool(holder and holder.get("kind") == "order"
                       and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
@@ -7385,6 +7440,12 @@ def show_tnod_order(chat_id, message=None):
     orders = load_orders()
     _today = _tnod_today_count(orders)
     _paused = _tnod_is_paused()
+    # Penutupan halus (Sendy, 4 Des 2026 18:30 WIB): tidak ada yang
+    # bisa masuk halaman order lagi.
+    if _tnod_is_closed():
+        edit_nav(chat_id, message, _tnod_closed_text(chat_id),
+                 inline_keyboard([[("« Kembali ke Menu", "menu")]]))
+        return
     text = ("🎡 Jasa Referral TopNod\n"
             "\n"
             "10 referral = Rp10.000 (Rp1.000/referral)\n"
@@ -11382,6 +11443,11 @@ def handle_input_state(chat_id, username, text):
             send_message(chat_id, "Fitur ini belum tersedia.")
             clear_state(chat_id)
             return True
+        if _tnod_is_closed():
+            send_message(chat_id, _tnod_closed_text(chat_id))
+            clear_state(chat_id)
+            show_tnod_intro(chat_id)
+            return True
         code = (text or "").strip().upper()
         if not code.startswith(TNOD_CODE_PREFIX) or len(code) <= len(TNOD_CODE_PREFIX):
             send_message(chat_id, "Kode referral biasanya diawali %s (contoh: %s......). Ketik lagi kode referral kamu." % (TNOD_CODE_PREFIX, TNOD_CODE_PREFIX))
@@ -11417,7 +11483,9 @@ def handle_input_state(chat_id, username, text):
         order, _reason = _tnod_try_create_order(chat_id, username, code)
         clear_state(chat_id)
         if not order:
-            if _reason == "locked":
+            if _reason == "closed":
+                send_message(chat_id, _tnod_closed_text(chat_id))
+            elif _reason == "locked":
                 # Konfirmasi HANYA kalau baru masuk daftar tunggu
                 # (cacat 4 Des 2026: konfirmasi kekirim dua kali).
                 if not _was_waiting:
@@ -11973,6 +12041,10 @@ def handle_callback(query):
         if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
+        if _tnod_is_closed():
+            send_message(chat_id, _tnod_closed_text(chat_id))
+            show_tnod_intro(chat_id, message=msg)
+            return
         if _tnod_is_paused():
             send_message(chat_id, TNOD_PAUSED_TEXT)
             show_tnod_intro(chat_id, message=msg)
@@ -12023,6 +12095,11 @@ def handle_callback(query):
         if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
+        if _tnod_is_closed():
+            # Penutupan halus: tidak ada yang bisa ikut daftar tunggu
+            # lagi; intro menampilkan teks penutupan.
+            show_tnod_intro(chat_id, message=msg)
+            return
         _holder = _tnod_lock_holder()
         if not _holder:
             show_tnod_order(chat_id, message=msg)
@@ -12043,6 +12120,9 @@ def handle_callback(query):
     if data.startswith("topnod_pay:"):
         if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
+            return
+        if _tnod_is_closed():
+            send_message(chat_id, _tnod_closed_text(chat_id))
             return
         _tnod_pay(chat_id, data.split(":", 1)[1], msg)
         return
