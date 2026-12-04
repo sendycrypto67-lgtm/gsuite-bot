@@ -11649,6 +11649,16 @@ def handle_callback(query):
             return
         show_tnod_intro(chat_id, message=msg)
         return
+    if data == "tnod_intro":
+        # Tombol "🎡 Buka TopNod" dari notifikasi giliran penunggu
+        # (4 Des 2026): sama seperti "topnod" — gate beta + intro
+        # (show_tnod_intro sendiri yang cek kunci: pemegang hold/entry
+        # tetap lihat S&K, yang lain lihat halaman terkunci).
+        if not _tnod_can_use(chat_id):
+            send_message(chat_id, "Fitur ini belum tersedia.")
+            return
+        show_tnod_intro(chat_id, message=msg)
+        return
     if data == "topnod_order":
         if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
