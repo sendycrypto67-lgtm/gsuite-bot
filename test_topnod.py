@@ -1,9 +1,11 @@
 """Tests for Jasa Referral TopNod (Sendy, 4 Des 2026) — VERSI BETA KHUSUS
-ADMIN: tombol TopNod hanya untuk admin, pengerjaan manual, antrean
-berurutan, kunci pembayaran (1 pembeli bayar, 15 menit), 1 kode = 1 order
-per 24 jam (reset 24 jam setelah selesai), harga Rp10.000/order (10
-referral), maks 5 order/hari, bayar HANYA QRIS (provider DANA via Karuhun,
-dompet TIDAK BISA dipakai), TopNod TIDAK PERNAH masuk order MM.
+ADMIN, SISTEM 1-1 + KUNCI + NOTIFIKASI (gantikan antrean 4 Des 2026
+15:08 WIB): hanya 1 order aktif, kunci dipegang dari masuk menu bayar
+sampai selesai/batal/waktu habis, penunggu dikabari satu per satu (FCFS,
+jendela 15 menit), 1 kode = 1 order per 24 jam (reset 24 jam setelah
+selesai), harga Rp10.000/order (10 referral), maks 5 order/hari, bayar
+HANYA QRIS (provider DANA via Karuhun, dompet TIDAK BISA dipakai), TopNod
+TIDAK PERNAH masuk order MM.
 Mock-based, no network, no Telegram. Run: python3 test_topnod.py
 """
 import os
@@ -32,6 +34,7 @@ def check(name, cond, extra=""):
 
 ADMIN = 581445854
 BUYER = 123456789
+BUYER2 = 987654321
 CODE1 = "TRTN1_ABCDEFGH"
 CODE2 = "TRTN1_IJKLMNOP"
 
@@ -176,6 +179,7 @@ def install_stubs():
     b._karuhun_check_any_paid = fake_karuhun_check_any_paid
     b.karuhun_request = fake_karuhun_request
     b.get_karuhun_provider = fake_get_karuhun_provider
+    b.tg_call = fake_tg_call
     b._load_json = fake_load_json
     b._save_json = fake_save_json
     b.is_dynamic_enabled = lambda: True
@@ -201,6 +205,7 @@ def reset():
     show_qris_result[0] = True
     check_paid_result[:] = ["unpaid", None]
     photos[:] = []
+    tg_calls[:] = []
     json_store.clear()
     b._tnod_set_paused(False)
 
@@ -209,7 +214,7 @@ def now():
     return int(time.time())
 
 
-def make_tnod(chat_id=BUYER, code=CODE1, status="tnod_queued", **kw):
+def make_tnod(chat_id=BUYER, code=CODE1, status="tnod_pay_open", **kw):
     o = {
         "order_id": b.new_order_id(), "buyer_chat_id": chat_id,
         "buyer_username": "pembeli", "product": b.TNOD_PRODUCT,
@@ -221,6 +226,7 @@ def make_tnod(chat_id=BUYER, code=CODE1, status="tnod_queued", **kw):
         "domain": "otomatis", "req_password": "", "tipe": "urut",
         "nama": "TopNod Referral",
         "status": status, "created_at": now(),
+        "tnod_pay_until": now() + 600 if status == "tnod_pay_open" else 0,
         "proof_file_id": None, "trx_id": None, "accounts": [],
         "tnod_code": code, "tnod_no": 1, "tnod_progress": 0,
         "karuhun_provider": b.TNOD_PROVIDER,
@@ -266,7 +272,7 @@ def test_menu_admin_only():
 
 def test_code_blocked():
     reset()
-    make_tnod(status="tnod_queued")
+    make_tnod(status="tnod_pay_open")
     blocked, _ = b._tnod_code_blocked(CODE1, orders_store)
     check("kode order aktif diblokir", blocked)
     blocked2, _ = b._tnod_code_blocked(CODE2, orders_store)
@@ -297,55 +303,157 @@ def test_today_count():
 
 def test_create_order():
     reset()
-    o = b._tnod_create_order(BUYER, "pembeli", CODE1)
-    check("order baru status queued", o.get("status") == "tnod_queued")
+    o, reason = b._tnod_try_create_order(BUYER, "pembeli", CODE1)
+    check("order baru status pay_open (langsung kunci)", o is not None
+          and o.get("status") == "tnod_pay_open")
+    check("order baru jendela bayar 15 menit",
+          int(o.get("tnod_pay_until") or 0) > now())
     check("order baru 10 reff Rp10.000",
           o.get("quantity") == 10 and o.get("sell_total") == 10000)
     check("order baru provider DANA", o.get("karuhun_provider") == "custom:dana-1")
     check("order baru produk topnod", o.get("product") == "topnod")
     check("order baru modal 0", o.get("modal_total") == 0)
-    o2 = b._tnod_create_order(BUYER, "pembeli", CODE2)
-    check("nomor antre naik", o2.get("tnod_no") == o.get("tnod_no") + 1)
+    o2 = b._tnod_create_order_locked(BUYER2, "pembeli2", CODE2)
+    check("nomor internal naik", o2.get("tnod_no") == o.get("tnod_no") + 1)
 
 
-def test_advance_and_sweep():
+def test_lock_and_notify():
+    # Kunci aktif begitu order pay_open dibuat; create kedua -> waitlist.
     reset()
-    a = make_tnod(code=CODE1, tnod_no=1)
-    c = make_tnod(code=CODE2, tnod_no=2)
-    nxt = b._tnod_advance()
-    check("advance buka giliran order pertama",
-          nxt and nxt["order_id"] == a["order_id"]
-          and a.get("status") == "tnod_pay_open"
-          and int(a.get("tnod_pay_until") or 0) > now())
-    check("advance kabari pembeli", any(
-        s[0] == BUYER and "Giliran kamu tiba" in (s[1] or "") for s in sent))
-    check("advance tidak buka order kedua selagi pertama pay_open",
-          c.get("status") == "tnod_queued")
-    check("advance tidak buka lagi kalau sudah ada pay_open",
-          b._tnod_advance() is None)
-    # Sweep: jendela bayar habis -> batal + giliran ke berikutnya.
-    a["tnod_pay_until"] = now() - 10
+    o, _ = b._tnod_try_create_order(BUYER, "pembeli", CODE1)
+    check("create pertama jadi pay_open + pegang kunci", o is not None
+          and o.get("status") == "tnod_pay_open")
+    holder = b._tnod_lock_holder()
+    check("kunci aktif: pemegang order pay_open",
+          holder and holder.get("kind") == "order")
+    o2, reason = b._tnod_try_create_order(BUYER2, "pembeli2", CODE2)
+    check("create kedua ditolak kunci, masuk daftar tunggu",
+          o2 is None and reason == "locked")
+    check("daftar tunggu berisi 1 penunggu",
+          len(b._tnod_waitlist()) == 1
+          and b._tnod_waitlist()[0].get("chat_id") == BUYER2)
+    check("sweep tidak sentuh pay_open dalam jendela",
+          b.tnod_sweep_once() == 0)
+    # Jendela bayar habis -> batal + penunggu berkode dapat order.
+    o["tnod_pay_until"] = now() - 10
     n = b.tnod_sweep_once()
     check("sweep batalkan 1 order lewat waktu", n == 1
-          and a.get("status") == "cancelled")
-    check("sweep teruskan giliran ke antre berikutnya",
-          c.get("status") == "tnod_pay_open")
-    # Sweep tidak sentuh yang masih dalam jendela.
-    n2 = b.tnod_sweep_once()
-    check("sweep tidak sentuh pay_open dalam jendela", n2 == 0)
+          and o.get("status") == "cancelled")
+    _b_order = [x for x in orders_store
+                if x.get("buyer_chat_id") == BUYER2
+                and x.get("status") == "tnod_pay_open"]
+    check("sweep kabari penunggu: order baru pay_open untuk penunggu",
+          len(_b_order) == 1 and _b_order[0].get("tnod_code") == CODE2)
+    check("sweep kabari penunggu: pesan giliran tiba",
+          any(s[0] == BUYER2 and "Giliran kamu tiba" in (s[1] or "")
+              for s in sent))
+    check("sweep kabari penunggu: tombol bayar di pesan",
+          any(s[0] == BUYER2 and any(
+              (btn.get("callback_data") or "").startswith("topnod_pay:")
+              for row in ((s[2] or {}).get("inline_keyboard") or [])
+              for btn in row) for s in sent))
 
 
-def test_advance_blocked_by_active_and_pause():
+def test_lock_blocked_and_pause():
     reset()
     make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
-    make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
-    check("advance tertahan kalau ada order dibayar",
-          b._tnod_advance() is None)
+    holder = b._tnod_lock_holder()
+    check("kunci aktif saat ada order dibayar",
+          holder and holder.get("kind") == "order")
+    check("teks kunci kerja = admin mengerjakan",
+          "Admin sedang mengerjakan orderan lain, harap tunggu."
+          in b._tnod_lock_text(holder))
+    o, reason = b._tnod_try_create_order(BUYER2, "p2", CODE2)
+    check("create ditolak selagi kunci aktif", o is None and reason == "locked")
     reset()
-    make_tnod(code=CODE1, tnod_no=1)
+    make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600)
+    holder = b._tnod_lock_holder()
+    check("teks kunci bayar = sedang diorder orang lain",
+          "Sedang diorder orang lain, harap tunggu."
+          in b._tnod_lock_text(holder))
+    reset()
     b._tnod_set_paused(True)
-    check("advance tertahan saat dijeda", b._tnod_advance() is None)
     check("status dijeda terbaca", b._tnod_is_paused() is True)
+    o, reason = b._tnod_try_create_order(BUYER, "p", CODE1)
+    check("create ditolak saat dijeda", o is None and reason == "paused")
+    check("notify diam saat dijeda", b._tnod_notify_next_waiter() is None)
+
+
+def test_atomic_two_creates():
+    import threading
+    reset()
+    results = {}
+    barrier = threading.Barrier(2)
+    def run(chat_id, code, key):
+        barrier.wait(timeout=5)
+        results[key] = b._tnod_try_create_order(chat_id, "p", code)
+    t1 = threading.Thread(target=run, args=(BUYER, CODE1, "a"))
+    t2 = threading.Thread(target=run, args=(BUYER2, CODE2, "b"))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    created = [v[0] for v in results.values() if v and v[0]]
+    check("dua create bersamaan: hanya 1 order aktif", len(created) == 1)
+    check("dua create bersamaan: 1 masuk daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
+    check("dua create bersamaan: total pay_open 1",
+          len([o for o in orders_store
+               if o.get("status") == "tnod_pay_open"]) == 1)
+
+
+def test_waitlist_dedupe_and_hold():
+    reset()
+    check("gabung daftar tunggu pertama kali baru",
+          b._tnod_join_waitlist(BUYER2) is True)
+    check("ketuk berkali-kali tidak menduplikasi",
+          b._tnod_join_waitlist(BUYER2) is False
+          and len(b._tnod_waitlist()) == 1)
+    check("gabung dengan kode simpan kode",
+          b._tnod_join_waitlist(BUYER2, CODE2) is False
+          and b._tnod_waitlist()[0].get("code") == CODE2
+          and len(b._tnod_waitlist()) == 1)
+    # Penunggu tanpa kode -> hold 15 menit + tombol Buka TopNod.
+    reset()
+    b._tnod_join_waitlist(BUYER2)
+    b._tnod_notify_next_waiter()
+    hold = b._tnod_hold()
+    check("penunggu tanpa kode dapat hold 15 menit",
+          hold and hold.get("chat_id") == BUYER2
+          and int(hold.get("until") or 0) > now())
+    check("penunggu tanpa kode dikabari + tombol Buka TopNod",
+          any(s[0] == BUYER2 and "Giliran kamu tiba" in (s[1] or "")
+              and any((btn.get("callback_data") or "") == "tnod_intro"
+                      for row in ((s[2] or {}).get("inline_keyboard") or [])
+                      for btn in row) for s in sent))
+    check("hold memegang kunci", (b._tnod_lock_holder() or {}).get("kind") == "waiter")
+    # Hold habis tanpa order -> penunggu berikut dikabari.
+    b._tnod_join_waitlist(BUYER, CODE1)
+    _st = b._tnod_load_state()
+    _st["hold"]["until"] = now() - 5
+    b._tnod_save_state(_st)
+    n = b.tnod_sweep_once(now() + 10)
+    check("sweep lepas hold habis + kabari penunggu berikut",
+          n >= 1 and b._tnod_hold() is None
+          and any(s[0] == BUYER and "Giliran kamu tiba" in (s[1] or "")
+                  for s in sent))
+
+
+def test_daily_max_inside_create():
+    reset()
+    for i in range(5):
+        make_tnod(chat_id=1000 + i, code="TRTN1_MAX%02d" % i,
+                  status="done", tnod_done_at=now() - 100)
+    o, reason = b._tnod_try_create_order(BUYER2, "p2", CODE2)
+    check("create ditolak saat slot harian penuh", o is None
+          and reason == "daily_max")
+    # Slot habis -> semua penunggu dikabari + daftar tunggu dikosongkan.
+    b._tnod_join_waitlist(BUYER2, CODE2)
+    b._tnod_notify_next_waiter()
+    check("slot penuh: penunggu dikabari slot habis",
+          any(s[0] == BUYER2 and "sudah habis" in (s[1] or "") for s in sent))
+    check("slot penuh: daftar tunggu dikosongkan",
+          b._tnod_waitlist() == [])
 
 
 def test_mark_paid_no_mm():
@@ -420,22 +528,26 @@ def test_pay_flow():
     show_qris_result[0] = False
     b._tnod_pay(BUYER, o["order_id"])
     check("pay gagal kembali ke pay_open", o.get("status") == "tnod_pay_open")
-    # Jendela habis -> batal + advance.
+    # Jendela habis -> batal + penunggu dikabari.
     reset()
     a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() - 5, tnod_no=1)
-    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_join_waitlist(BUYER2, CODE2)
     b._tnod_pay(BUYER, a["order_id"])
     check("pay lewat waktu batalkan order", a.get("status") == "cancelled")
-    check("pay lewat waktu teruskan giliran", c.get("status") == "tnod_pay_open")
+    check("pay lewat waktu kabari penunggu (order baru)",
+          any(o.get("buyer_chat_id") == BUYER2
+              and o.get("status") == "tnod_pay_open" for o in orders_store))
 
 
 def test_cancel_flow():
     reset()
-    a = make_tnod(code=CODE1, status="tnod_queued", tnod_no=1)
-    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600, tnod_no=1)
+    b._tnod_join_waitlist(BUYER2, CODE2)
     b._tnod_cancel(BUYER, a["order_id"])
-    check("batal antre status cancelled", a.get("status") == "cancelled")
-    check("batal antre teruskan giliran", c.get("status") == "tnod_pay_open")
+    check("batal sebelum bayar -> cancelled", a.get("status") == "cancelled")
+    check("batal sebelum bayar -> fitur bebas + penunggu dikabari",
+          any(o.get("buyer_chat_id") == BUYER2
+              and o.get("status") == "tnod_pay_open" for o in orders_store))
     # Batal saat QRIS sudah dibuat: cek bayar dulu, batalkan order INI.
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1,
@@ -450,6 +562,30 @@ def test_cancel_flow():
     check_paid_result[:] = ["paid", "tx1"]
     b._tnod_cancel(BUYER, a["order_id"])
     check("batal QRIS sudah bayar ditolak", a.get("status") == "awaiting_karuhun")
+
+
+def test_cancel_spam():
+    # Menekan batal pada order yang SUDAH batal: teks benar, sekali saja,
+    # tombol basi dinetralkan, tidak ada spam teks lama.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600)
+    b._tnod_cancel(BUYER, a["order_id"])
+    check("batal pertama -> cancelled", a.get("status") == "cancelled")
+    sent[:] = []
+    tg_calls[:] = []
+    msg = {"message_id": 99}
+    b._tnod_cancel(BUYER, a["order_id"], message=msg)
+    b._tnod_cancel(BUYER, a["order_id"], message=msg)
+    b._tnod_cancel(BUYER, a["order_id"], message=msg)
+    check("batal sudah-batal: teks benar sekali saja",
+          sum(1 for s in sent if "sudah dibatalkan" in (s[1] or "")) == 1)
+    check("batal sudah-batal: teks lama TIDAK muncul",
+          not any("sudah tidak bisa dibatalkan" in (s[1] or "") for s in sent))
+    check("batal sudah-batal: tombol basi dinetralkan",
+          any(m == "editMessageReplyMarkup"
+              and (p.get("message_id") == 99)
+              and (p.get("reply_markup") or {}).get("inline_keyboard") == []
+              for m, p in tg_calls))
 
 
 def _fake_create_karuhun_ok(order):
@@ -501,45 +637,41 @@ def test_qris_cancel_button():
         b.karuhun_create_transaction = _old_create
         b.karuhun_qr_image_local = _old_qr
         b.send_photo = _old_photo
-    # (c) Label kontekstual: antre -> "Batalkan Antrean", giliran -> "Batalkan".
-    reset()
-    a = make_tnod(status="tnod_queued", tnod_no=1)
-    b.show_tnod_status(BUYER)
-    kb = (edits[-1][2] if edits else {}) or {}
-    btn = _cancel_btn(kb)
-    check("status antre: tombol Batalkan Antrean", len(btn) == 1
-          and btn[0].get("text") == "❌ Batalkan Antrean")
+    # (c) Label: layar status order hanya "Batalkan", tanpa kata Antrean.
     reset()
     a = make_tnod(status="tnod_pay_open", tnod_pay_until=now() + 600, tnod_no=1)
     b.show_tnod_status(BUYER)
     kb = (edits[-1][2] if edits else {}) or {}
     btn = _cancel_btn(kb)
-    check("status giliran: tombol Batalkan tanpa Antrean", len(btn) == 1
+    check("status order: tombol Batalkan saja", len(btn) == 1
           and btn[0].get("text") == "❌ Batalkan")
-    # Pesan giliran dari _tnod_advance juga pakai "Batalkan".
+    check("status order: tanpa kata Antrean", "Antrean" not in (edits[-1][1] or ""))
+    # Pesan giliran dari _tnod_notify_next_waiter juga pakai "Batalkan".
     reset()
-    a = make_tnod(code=CODE1, status="tnod_queued", tnod_no=1)
-    b._tnod_advance()
+    b._tnod_join_waitlist(BUYER2, CODE2)
+    b._tnod_notify_next_waiter()
     kb = (sent[-1][2] if sent else {}) or {}
     btn = _cancel_btn(kb)
     check("pesan giliran: tombol Batalkan tanpa Antrean", len(btn) == 1
           and btn[0].get("text") == "❌ Batalkan")
-    # (d) Batal QRIS belum bayar -> cancelled + giliran diteruskan.
+    # (d) Batal QRIS belum bayar -> cancelled + penunggu dikabari.
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
-    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_join_waitlist(BUYER2, CODE2)
     check_paid_result[:] = ["unpaid", None]
     b._tnod_cancel(BUYER, a["order_id"])
     check("batal QRIS belum bayar -> cancelled", a.get("status") == "cancelled")
-    check("batal QRIS teruskan giliran ke antrean berikut",
-          c.get("status") == "tnod_pay_open")
+    check("batal QRIS kabari penunggu (order baru)",
+          any(o.get("buyer_chat_id") == BUYER2
+              and o.get("status") == "tnod_pay_open" for o in orders_store))
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
     check_paid_result[:] = ["unpaid", None]
     b._tnod_cancel(BUYER, a["order_id"])
-    check("batal QRIS antrean kosong: slot tetap kosong",
+    check("batal QRIS daftar tunggu kosong: fitur tetap bebas",
           a.get("status") == "cancelled"
-          and not any(o.get("status") == "tnod_pay_open" for o in orders_store))
+          and not any(o.get("status") == "tnod_pay_open" for o in orders_store)
+          and b._tnod_lock_holder() is None)
     # (e) Batal QRIS sudah bayar -> ditolak.
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
@@ -549,14 +681,15 @@ def test_qris_cancel_button():
     # (f) /batal untuk TopNod awaiting_karuhun sampai ke _tnod_cancel.
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
-    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_join_waitlist(BUYER2, CODE2)
     check_paid_result[:] = ["unpaid", None]
     b.handle_message({"chat": {"id": BUYER},
                       "from": {"id": BUYER, "username": "pembeli"},
                       "text": "/batal"})
     check("/batal QRIS TopNod -> cancelled", a.get("status") == "cancelled")
-    check("/batal QRIS TopNod teruskan giliran",
-          c.get("status") == "tnod_pay_open")
+    check("/batal QRIS TopNod kabari penunggu",
+          any(o.get("buyer_chat_id") == BUYER2
+              and o.get("status") == "tnod_pay_open" for o in orders_store))
     check("/batal QRIS TopNod pesan khas TopNod",
           any("Pesanan TopNod" in (s[1] or "") for s in sent))
 
@@ -565,11 +698,13 @@ def test_handle_expired():
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1,
                   karuhun_amount=10007)
-    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_join_waitlist(BUYER2, CODE2)
     b._tnod_handle_expired(a)
     check("expired QRIS batalkan order", a.get("status") == "cancelled")
     check("expired QRIS pudar QR", fades == [(BUYER, a["order_id"])])
-    check("expired QRIS teruskan giliran", c.get("status") == "tnod_pay_open")
+    check("expired QRIS kabari penunggu (order baru)",
+          any(o.get("buyer_chat_id") == BUYER2
+              and o.get("status") == "tnod_pay_open" for o in orders_store))
 
 
 def test_late_payment_credit():
@@ -588,7 +723,7 @@ def test_late_payment_credit():
 def test_admin_work_flow():
     reset()
     a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
-    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_join_waitlist(BUYER2, CODE2)
     b._tnod_start(ADMIN, a["order_id"])
     check("admin mulai -> working 0/10", a.get("status") == "tnod_working"
           and a.get("tnod_progress") == 0)
@@ -605,13 +740,15 @@ def test_admin_work_flow():
           a.get("status") == "done" and int(a.get("tnod_done_at") or 0) > 0)
     check("selesai kabari pembeli", any(
         s[0] == BUYER and "selesai! 10/10" in (s[1] or "") for s in sent))
-    check("selesai teruskan giliran", c.get("status") == "tnod_pay_open")
+    check("selesai kabari penunggu (order baru)",
+          any(o.get("buyer_chat_id") == BUYER2
+              and o.get("status") == "tnod_pay_open" for o in orders_store))
 
 
 def test_admin_refund():
     reset()
     a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1, karuhun_amount=10007)
-    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_join_waitlist(BUYER2, CODE2)
     b._tnod_refund_request(ADMIN, a["order_id"])
     check("refund minta konfirmasi", a.get("tnod_refund_pending") is True
           and any("Refund order TopNod" in (e[1] or "") for e in edits))
@@ -621,7 +758,9 @@ def test_admin_refund():
           and a.get("refunded_via") == "admin_manual")
     check("refund kabari pembeli transfer manual", any(
         s[0] == BUYER and "transfer manual" in (s[1] or "") for s in sent))
-    check("refund teruskan giliran", c.get("status") == "tnod_pay_open")
+    check("refund kabari penunggu (order baru)",
+          any(o.get("buyer_chat_id") == BUYER2
+              and o.get("status") == "tnod_pay_open" for o in orders_store))
     # Refund tanpa konfirmasi dulu ditolak.
     reset()
     a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
@@ -643,7 +782,7 @@ def test_input_code_flow():
     reset()
     state_store[str(ADMIN)] = {"input": "tnod_code"}
     b.handle_input_state(ADMIN, "admin", "TRTN1_XYZABC")
-    check("input kode buat order antre", len(orders_store) == 1
+    check("input kode buat order pay_open (langsung kunci)", len(orders_store) == 1
           and orders_store[0].get("status") == "tnod_pay_open")
     check("input kode simpan kode", orders_store[0].get("tnod_code") == "TRTN1_XYZABC")
     reset()
@@ -652,20 +791,53 @@ def test_input_code_flow():
     check("input kode tanpa prefix ditolak", orders_store == []
           and any("diawali TRTN1_" in (s[1] or "") for s in sent))
     reset()
-    make_tnod(chat_id=ADMIN, code=CODE1, status="tnod_queued")
+    make_tnod(chat_id=ADMIN, code=CODE1, status="tnod_pay_open")
     state_store[str(ADMIN)] = {"input": "tnod_code"}
     b.handle_input_state(ADMIN, "admin", CODE2)
     check("input kode kedua ditolak selagi ada order aktif", len(orders_store) == 1)
-
-
-def test_line_status():
+    # Input kode saat fitur terkunci orang lain -> daftar tunggu.
     reset()
-    a = make_tnod(code=CODE1, status="tnod_working", tnod_no=1, tnod_progress=5)
-    make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
-    make_tnod(code="TRTN1_QQQQQQ", status="tnod_queued", tnod_no=3)
-    line = b._tnod_line_status(orders_store)
-    check("baris antrean format benar",
-          line == "Sedang mengerjakan orderan #1. Antrean: #2, #3.")
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    state_store[str(ADMIN)] = {"input": "tnod_code"}
+    b.handle_input_state(ADMIN, "admin", CODE1)
+    check("input kode saat terkunci -> masuk daftar tunggu",
+          len(orders_store) == 1
+          and orders_store[0].get("buyer_chat_id") == BUYER2
+          and len(b._tnod_waitlist()) == 1
+          and b._tnod_waitlist()[0].get("chat_id") == ADMIN)
+
+
+def test_no_queue_text():
+    import re
+    reset()
+    make_tnod(code=CODE1, status="tnod_working", tnod_no=1, tnod_progress=5)
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.show_tnod_intro(BUYER)
+    b.show_tnod_order(BUYER)
+    b.show_tnod_status(BUYER)
+    b.show_tnod_admin(ADMIN)
+    _texts = [e[1] or "" for e in edits]
+    check("layar pembeli tanpa judul Antrean TopNod",
+          not any("Antrean TopNod" in t for t in _texts))
+    check("layar pembeli tanpa daftar Antrean:",
+          not any("Antrean:" in t for t in _texts))
+    check("layar pembeli tanpa nomor antrean #N",
+          not any(re.search(r"#\d", t) for t in _texts))
+    check("intro terkunci tampilkan teks tunggu kerja",
+          any("Admin sedang mengerjakan orderan lain, harap tunggu." in t
+              for t in _texts))
+    check("intro terkunci tawarkan daftar tunggu",
+          any("daftar tunggu" in t for t in _texts))
+    # Skenario kunci tahap bayar: teksnya beda.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.show_tnod_intro(BUYER)
+    check("intro terkunci tahap bayar tampilkan teks tunggu",
+          any("Sedang diorder orang lain, harap tunggu." in (e[1] or "")
+              for e in edits))
 
 
 def _photo_cache():
@@ -824,8 +996,11 @@ def main():
     test_code_blocked()
     test_today_count()
     test_create_order()
-    test_advance_and_sweep()
-    test_advance_blocked_by_active_and_pause()
+    test_lock_and_notify()
+    test_lock_blocked_and_pause()
+    test_atomic_two_creates()
+    test_waitlist_dedupe_and_hold()
+    test_daily_max_inside_create()
     test_mark_paid_no_mm()
     test_fulfill_guard()
     test_pay_with_balance_refused()
@@ -833,6 +1008,7 @@ def main():
     test_karuhun_provider_override()
     test_pay_flow()
     test_cancel_flow()
+    test_cancel_spam()
     test_qris_cancel_button()
     test_handle_expired()
     test_late_payment_credit()
@@ -840,7 +1016,7 @@ def main():
     test_admin_refund()
     test_has_completed_excludes_topnod()
     test_input_code_flow()
-    test_line_status()
+    test_no_queue_text()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
