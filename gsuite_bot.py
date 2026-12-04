@@ -6883,9 +6883,9 @@ def _tnod_lock_text(holder, orders=None):
     if holder.get("kind") == "order":
         o = holder.get("order") or {}
         if o.get("status") in ("tnod_paid", "tnod_working"):
-            return "Admin sedang mengerjakan orderan lain, harap tunggu."
-        return "Sedang diorder orang lain, harap tunggu."
-    return "Sedang diorder orang lain, harap tunggu."
+            return "⏳ Admin sedang mengerjakan orderan lain, harap tunggu ya."
+        return "⏳ Sedang diorder orang lain, harap tunggu ya."
+    return "⏳ Sedang diorder orang lain, harap tunggu ya."
 
 
 def _tnod_daily_count(orders=None):
@@ -7103,39 +7103,9 @@ def _tnod_try_create_order(chat_id, username, code):
                                          orders=orders), ""
 
 
-def show_tnod_intro(chat_id, message=None):
-    orders = load_orders()
-    _today = _tnod_today_count(orders)
-    _paused = _tnod_is_paused()
-    text = TNOD_SK_TEXT + "\n\nSlot hari ini: %s/%s" % (_today, TNOD_DAILY_MAX)
-    if _paused:
-        text += "\n⏸ Fitur TopNod sedang dijeda admin, belum bisa order."
-    rows = []
-    st = _tnod_load_state()
-    holder = _tnod_lock_holder(orders, st)
-    _in_waitlist = any(int(w.get("chat_id") or 0) == int(chat_id)
-                       for w in _tnod_waitlist(st))
-    _is_holder = bool(holder and holder.get("kind") == "order"
-                      and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
-    _own_hold = bool(holder and holder.get("kind") == "waiter"
-                     and (holder.get("hold") or {}).get("chat_id") == chat_id)
-    if not _paused and (not holder or _own_hold):
-        rows.append([("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order", "danger")])
-    elif not _paused and holder and not _is_holder:
-        text += "\n\n%s" % _tnod_lock_text(holder, orders)
-        if _in_waitlist:
-            text += "\nKamu sudah masuk daftar tunggu. Kamu akan dikabari begitu giliran kamu tiba."
-        else:
-            text += "\nKetuk tombol di bawah untuk ikut daftar tunggu, kamu akan dikabari begitu giliran kamu tiba."
-            rows.append([("🔔 Ikut Daftar Tunggu", "tnod_waitlist_join", "primary")])
-    if _tnod_active_for_buyer(orders, chat_id) or _is_holder:
-        rows.append([("📋 Lihat Order TopNod Saya", "topnod_status")])
-    rows.append([("« Kembali ke Menu", "menu")])
-    kb = inline_keyboard(rows)
-    # Banner TopNod (4 Des 2026, kata Sendy): masuk layar TopNod ->
-    # fotonya diganti ke banner TopNod. Kalau fotonya sudah banner
-    # TopNod, cukup edit caption. Tanpa pesan foto (mis. habis ketik
-    # kode), jalurnya tetap teks seperti sebelumnya.
+def _tnod_render_with_banner(chat_id, message, text, kb):
+    """Tampilkan teks layar TopNod: kalau pesannya berfoto, fotonya
+    diganti ke banner TopNod; kalau tidak, cukup edit caption/teks."""
     if message and message.get("photo"):
         cur = _photo_msg_file_id(message)
         cache = _load_photo_file_ids()
@@ -7150,6 +7120,63 @@ def show_tnod_intro(chat_id, message=None):
         log("tnod intro ganti foto gagal (%s), fallback caption"
             % res.get("description"))
     edit_nav(chat_id, message, text, kb)
+
+
+def show_tnod_locked(chat_id, message=None):
+    """Halaman TERKUNCI TopNod (4 Des 2026, kata Sendy): halaman SENDIRI,
+    bukan tempelan di bawah S&K. Selama fitur terkunci, S&K tidak bisa
+    dibuka sama sekali — pengetuk hanya melihat halaman ini."""
+    orders = load_orders()
+    st = _tnod_load_state()
+    holder = _tnod_lock_holder(orders, st)
+    _in_waitlist = any(int(w.get("chat_id") or 0) == int(chat_id)
+                       for w in _tnod_waitlist(st))
+    text = ("🔒 TopNod x USDC (Spin) 🎡\n"
+            "\n"
+            "%s" % _tnod_lock_text(holder, orders))
+    rows = []
+    if _in_waitlist:
+        text += ("\n\nKamu sudah masuk daftar tunggu. "
+                 "Kamu akan dikabari begitu giliran kamu tiba. 🔔")
+    else:
+        text += ("\n\n👆 Ketuk tombol di bawah untuk ikut daftar tunggu, "
+                 "kamu akan dikabari begitu giliran kamu tiba. 🔔")
+        rows.append([("🎡 Ikut Daftar Tunggu", "tnod_waitlist_join", "primary")])
+    rows.append([("« Kembali ke Menu", "menu")])
+    _tnod_render_with_banner(chat_id, message, text, inline_keyboard(rows))
+
+
+def show_tnod_intro(chat_id, message=None):
+    orders = load_orders()
+    _today = _tnod_today_count(orders)
+    _paused = _tnod_is_paused()
+    st = _tnod_load_state()
+    holder = _tnod_lock_holder(orders, st)
+    _is_holder = bool(holder and holder.get("kind") == "order"
+                      and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
+    _own_hold = bool(holder and holder.get("kind") == "waiter"
+                     and (holder.get("hold") or {}).get("chat_id") == chat_id)
+    # Kunci dicek DULU (4 Des 2026, kata Sendy): saat fitur terkunci,
+    # S&K TIDAK ditampilkan sama sekali — pengetuk hanya lihat halaman
+    # terkunci sendiri. Pemegang kunci / pemegang giliran tetap lihat S&K.
+    if holder and not _is_holder and not _own_hold:
+        show_tnod_locked(chat_id, message=message)
+        return
+    text = TNOD_SK_TEXT + "\n\nSlot hari ini: %s/%s" % (_today, TNOD_DAILY_MAX)
+    if _paused:
+        text += "\n⏸ Fitur TopNod sedang dijeda admin, belum bisa order."
+    rows = []
+    if not _paused and (not holder or _own_hold):
+        rows.append([("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order", "danger")])
+    if _tnod_active_for_buyer(orders, chat_id) or _is_holder:
+        rows.append([("📋 Lihat Order TopNod Saya", "topnod_status")])
+    rows.append([("« Kembali ke Menu", "menu")])
+    kb = inline_keyboard(rows)
+    # Banner TopNod (4 Des 2026, kata Sendy): masuk layar TopNod ->
+    # fotonya diganti ke banner TopNod. Kalau fotonya sudah banner
+    # TopNod, cukup edit caption. Tanpa pesan foto (mis. habis ketik
+    # kode), jalurnya tetap teks seperti sebelumnya.
+    _tnod_render_with_banner(chat_id, message, text, kb)
 
 
 def show_tnod_order(chat_id, message=None):
@@ -7169,14 +7196,14 @@ def show_tnod_order(chat_id, message=None):
                       and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
     _own_hold = bool(holder and holder.get("kind") == "waiter"
                      and (holder.get("hold") or {}).get("chat_id") == chat_id)
+    # Terkunci -> halaman terkunci sendiri (bukan tempelan di bawah teks).
+    if holder and not _is_holder and not _own_hold:
+        show_tnod_locked(chat_id, message=message)
+        return
     if _paused:
         text += "\n\n⏸ Fitur TopNod sedang dijeda admin, belum bisa order."
     elif _today >= TNOD_DAILY_MAX:
         text += "\n\nSlot hari ini sudah penuh, coba lagi besok."
-    elif holder and not _is_holder and not _own_hold:
-        text += "\n\n%s" % _tnod_lock_text(holder, orders)
-        text += "\nKetuk tombol di bawah untuk ikut daftar tunggu, kamu akan dikabari begitu giliran kamu tiba."
-        rows.append([("🔔 Ikut Daftar Tunggu", "tnod_waitlist_join", "primary")])
     else:
         rows.append([("🎡 Order 10 Reff — Rp10.000", "topnod_buy", "danger")])
     rows.append([("« Kembali", "topnod")])
