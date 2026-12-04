@@ -33,6 +33,7 @@ def check(name, cond, extra=""):
 
 
 ADMIN = 581445854
+BETA = 5310306538  # @modularbase, akun Telegram kedua Sendy (beta tester)
 BUYER = 123456789
 BUYER2 = 987654321
 CODE1 = "TRTN1_ABCDEFGH"
@@ -257,6 +258,73 @@ def test_constants():
     check("provider TopNod DANA", b.TNOD_PROVIDER == "custom:dana-1")
     check("prefix kode TRTN1_", b.TNOD_CODE_PREFIX == "TRTN1_")
     check("cooldown 24 jam", b.TNOD_CODE_COOLDOWN == 86400)
+
+
+def _cb(chat_id, data):
+    return {"id": "q1", "data": data,
+            "from": {"id": chat_id, "username": "tester"},
+            "message": {"message_id": 1, "chat": {"id": chat_id}}}
+
+
+def test_beta_access():
+    """Beta tester @modularbase boleh pakai alur pembeli, panel admin
+    TETAP hanya admin (Sendy, 4 Des 2026 15:35 WIB)."""
+    reset()
+    check("beta tester boleh pakai TopNod", b._tnod_can_use(BETA))
+    check("admin tetap boleh pakai TopNod", b._tnod_can_use(ADMIN))
+    check("pembeli biasa TIDAK boleh pakai TopNod", not b._tnod_can_use(BUYER))
+    check("beta tester ada di allowlist",
+          BETA in b.TNOD_BETA_CHAT_IDS and 5310306538 in b.TNOD_BETA_CHAT_IDS)
+    _flat = lambda kb: [btn.get("callback_data") for row in
+                        (kb.get("inline_keyboard") or []) for btn in row]
+    check("menu beta ada tombol TopNod",
+          "topnod" in _flat(b.main_menu_keyboard(BETA)))
+    check("menu pembeli biasa TANPA tombol TopNod",
+          "topnod" not in _flat(b.main_menu_keyboard(BUYER)))
+    # Callback intro: beta boleh masuk, pembeli biasa ditolak.
+    reset()
+    b.handle_callback(_cb(BETA, "topnod"))
+    check("beta bisa buka intro TopNod",
+          any("TopNod" in (e[1] or "") for e in edits)
+          and not any("Fitur ini belum tersedia." in (s[1] or "")
+                      for s in sent))
+    reset()
+    b.handle_callback(_cb(BUYER, "topnod"))
+    check("pembeli biasa ditolak buka intro TopNod",
+          any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
+    # Alur order beta: topnod_buy -> ketik kode -> order pay_open (kunci).
+    reset()
+    b.handle_callback(_cb(BETA, "topnod_buy"))
+    check("beta bisa masuk input kode",
+          (state_store.get(str(BETA)) or {}).get("input") == "tnod_code")
+    b.handle_input_state(BETA, "tester", CODE1)
+    check("beta bisa buat order pay_open (kunci)",
+          len(orders_store) == 1
+          and orders_store[0].get("status") == "tnod_pay_open"
+          and orders_store[0].get("buyer_chat_id") == BETA)
+    # Panel admin TETAP hanya admin.
+    reset()
+    b.handle_callback(_cb(BETA, "topnod_admin"))
+    check("beta tester ditolak buka panel admin",
+          any("Hanya admin yang bisa membuka panel TopNod." in (s[1] or "")
+              for s in sent))
+    reset()
+    b.handle_callback(_cb(BETA, "topnod_pause"))
+    check("beta tester ditolak jeda TopNod",
+          any("Hanya admin yang bisa jeda TopNod." in (s[1] or "")
+              for s in sent))
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
+    b.handle_callback(_cb(BETA, "topnod_start:%s" % a["order_id"]))
+    check("beta tester ditolak mulai kerjakan order",
+          a.get("status") == "tnod_paid"
+          and any("Hanya admin yang bisa mulai kerjakan" in (s[1] or "")
+                  for s in sent))
+    reset()
+    b.handle_callback(_cb(ADMIN, "topnod_admin"))
+    check("admin tetap bisa buka panel admin",
+          any("Panel Admin" in (e[1] or "") for e in edits)
+          or any("Panel Admin" in (s[1] or "") for s in sent))
 
 
 def test_menu_admin_only():
@@ -993,6 +1061,7 @@ def main():
     install_stubs()
     test_constants()
     test_menu_admin_only()
+    test_beta_access()
     test_code_blocked()
     test_today_count()
     test_create_order()
