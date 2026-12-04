@@ -1,12 +1,15 @@
 """Tests for Jasa Referral TopNod (Sendy, 4 Des 2026) — DIBUKA UNTUK UMUM
 4 Des 2026 16:34 WIB (sebelumnya beta khusus admin + @modularbase).
-SISTEM 1-1 + KUNCI + NOTIFIKASI (gantikan antrean 4 Des 2026
-15:08 WIB): hanya 1 order aktif, kunci dipegang dari masuk menu bayar
-sampai selesai/batal/waktu habis, penunggu dikabari satu per satu (FCFS,
-jendela 15 menit), 1 kode = 1 order per 24 jam (reset 24 jam setelah
-selesai), harga Rp10.000/order (10 referral), maks 5 order/hari, bayar
-HANYA QRIS (provider DANA via Karuhun, dompet TIDAK BISA dipakai), TopNod
-TIDAK PERNAH masuk order MM.
+SISTEM 1-1 + KUNCI + REBUTAN (gantikan antrean 4 Des 2026 15:08 WIB,
+kabar satu per satu diganti kabar SEMUA + rebutan 4 Des 2026 17:09 WIB):
+hanya 1 order aktif, kunci dipegang dari ketuk Order (entry 10 menit)
+sampai selesai/batal/waktu habis, saat slot kebuka SEMUA penunggu
+dikabari bareng-bareng dan siapa cepat ketuk Order dia dapat slotnya,
+1 kode = 1 order per 24 jam (reset 24 jam setelah selesai), harga
+Rp10.000/order (10 referral), maks 5 order/hari, bayar HANYA QRIS
+(provider DANA via Karuhun, dompet TIDAK BISA dipakai), TopNod TIDAK
+PERNAH masuk order MM. Admin dikabari tiap kunci/buka (17:04 WIB);
+jeda/lanjut DIAM TOTAL (17:10 WIB).
 Mock-based, no network, no Telegram. Run: python3 test_topnod.py
 """
 import os
@@ -460,24 +463,24 @@ def test_lock_and_notify():
           and b._tnod_waitlist()[0].get("chat_id") == BUYER2)
     check("sweep tidak sentuh pay_open dalam jendela",
           b.tnod_sweep_once() == 0)
-    # Jendela bayar habis -> batal + penunggu berkode dapat order.
+    # Jendela bayar habis -> batal + SEMUA penunggu dikabari (rebutan).
     o["tnod_pay_until"] = now() - 10
     n = b.tnod_sweep_once()
     check("sweep batalkan 1 order lewat waktu", n == 1
           and o.get("status") == "cancelled")
-    _b_order = [x for x in orders_store
-                if x.get("buyer_chat_id") == BUYER2
-                and x.get("status") == "tnod_pay_open"]
-    check("sweep kabari penunggu: order baru pay_open untuk penunggu",
-          len(_b_order) == 1 and _b_order[0].get("tnod_code") == CODE2)
-    check("sweep kabari penunggu: pesan giliran tiba",
-          any(s[0] == BUYER2 and "Giliran kamu tiba" in (s[1] or "")
-              for s in sent))
-    check("sweep kabari penunggu: tombol bayar di pesan",
-          any(s[0] == BUYER2 and any(
-              (btn.get("callback_data") or "").startswith("topnod_pay:")
-              for row in ((s[2] or {}).get("inline_keyboard") or [])
-              for btn in row) for s in sent))
+    check("sweep kabari penunggu: TIDAK ada order otomatis",
+          not any(x.get("buyer_chat_id") == BUYER2
+                  and x.get("status") == "tnod_pay_open"
+                  for x in orders_store))
+    check("sweep kabari penunggu: pesan rebutan",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              and "Siapa cepat, dia dapat" in (s[1] or "") for s in sent))
+    check("sweep kabari penunggu: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 1
+          and b._tnod_waitlist()[0].get("chat_id") == BUYER2)
+    check("sweep kabari admin buka (tidak bayar)",
+          any(s[0] == ADMIN and "TERBUKA" in (s[1] or "")
+              and "tidak bayar" in (s[1] or "") for s in sent))
 
 
 def test_lock_blocked_and_pause():
@@ -502,7 +505,7 @@ def test_lock_blocked_and_pause():
     check("status dijeda terbaca", b._tnod_is_paused() is True)
     o, reason = b._tnod_try_create_order(BUYER, "p", CODE1)
     check("create ditolak saat dijeda", o is None and reason == "paused")
-    check("notify diam saat dijeda", b._tnod_notify_next_waiter() is None)
+    check("notify diam saat dijeda", b._tnod_notify_all_waiters() is None)
 
 
 def test_atomic_two_creates():
@@ -539,30 +542,30 @@ def test_waitlist_dedupe_and_hold():
           b._tnod_join_waitlist(BUYER2, CODE2) is False
           and b._tnod_waitlist()[0].get("code") == CODE2
           and len(b._tnod_waitlist()) == 1)
-    # Penunggu tanpa kode -> hold 15 menit + tombol Buka TopNod.
+    # Rebutan (Sendy 4 Des 2026 17:09 WIB): kabar ke SEMUA penunggu
+    # sekaligus, TIDAK ada hold, TIDAK ada order otomatis, penunggu
+    # tetap menunggu untuk bukaan berikutnya.
     reset()
     b._tnod_join_waitlist(BUYER2)
-    b._tnod_notify_next_waiter()
-    hold = b._tnod_hold()
-    check("penunggu tanpa kode dapat hold 15 menit",
-          hold and hold.get("chat_id") == BUYER2
-          and int(hold.get("until") or 0) > now())
-    check("penunggu tanpa kode dikabari + tombol Buka TopNod",
-          any(s[0] == BUYER2 and "Giliran kamu tiba" in (s[1] or "")
-              and any((btn.get("callback_data") or "") == "tnod_intro"
-                      for row in ((s[2] or {}).get("inline_keyboard") or [])
-                      for btn in row) for s in sent))
-    check("hold memegang kunci", (b._tnod_lock_holder() or {}).get("kind") == "waiter")
-    # Hold habis tanpa order -> penunggu berikut dikabari.
     b._tnod_join_waitlist(BUYER, CODE1)
-    _st = b._tnod_load_state()
-    _st["hold"]["until"] = now() - 5
-    b._tnod_save_state(_st)
-    n = b.tnod_sweep_once(now() + 10)
-    check("sweep lepas hold habis + kabari penunggu berikut",
-          n >= 1 and b._tnod_hold() is None
-          and any(s[0] == BUYER and "Giliran kamu tiba" in (s[1] or "")
-                  for s in sent))
+    told = b._tnod_notify_all_waiters()
+    check("kabar semua: kedua penunggu dikabari",
+          told is not None and set(told) == {BUYER, BUYER2})
+    check("kabar semua: pesan rebutan ke kedua penunggu",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              and "Siapa cepat, dia dapat" in (s[1] or "") for s in sent)
+          and any(s[0] == BUYER and "Slot TopNod sudah terbuka" in (s[1] or "")
+                  and "Siapa cepat, dia dapat" in (s[1] or "") for s in sent))
+    check("kabar semua: penunggu berkode TIDAK dibuatkan order otomatis",
+          not any(o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("kabar semua: TIDAK ada hold penunggu",
+          not hasattr(b, "_tnod_hold"))
+    check("kabar semua: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 2)
+    check("kabar semua: bukan broadcast (pembeli luar tidak dikabari)",
+          not any(s[0] == ADMIN for s in sent)
+          and len([s for s in sent
+                   if "Slot TopNod sudah terbuka" in (s[1] or "")]) == 2)
 
 
 def test_daily_max_inside_create():
@@ -575,7 +578,7 @@ def test_daily_max_inside_create():
           and reason == "daily_max")
     # Slot habis -> semua penunggu dikabari + daftar tunggu dikosongkan.
     b._tnod_join_waitlist(BUYER2, CODE2)
-    b._tnod_notify_next_waiter()
+    b._tnod_notify_all_waiters()
     check("slot penuh: penunggu dikabari slot habis",
           any(s[0] == BUYER2 and "sudah habis" in (s[1] or "") for s in sent))
     check("slot penuh: daftar tunggu dikosongkan",
@@ -660,9 +663,12 @@ def test_pay_flow():
     b._tnod_join_waitlist(BUYER2, CODE2)
     b._tnod_pay(BUYER, a["order_id"])
     check("pay lewat waktu batalkan order", a.get("status") == "cancelled")
-    check("pay lewat waktu kabari penunggu (order baru)",
-          any(o.get("buyer_chat_id") == BUYER2
-              and o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("pay lewat waktu kabari penunggu (pesan rebutan)",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent))
+    check("pay lewat waktu: TIDAK ada order otomatis",
+          not any(o.get("buyer_chat_id") == BUYER2
+                  and o.get("status") == "tnod_pay_open" for o in orders_store))
 
 
 def test_cancel_flow():
@@ -672,8 +678,12 @@ def test_cancel_flow():
     b._tnod_cancel(BUYER, a["order_id"])
     check("batal sebelum bayar -> cancelled", a.get("status") == "cancelled")
     check("batal sebelum bayar -> fitur bebas + penunggu dikabari",
-          any(o.get("buyer_chat_id") == BUYER2
-              and o.get("status") == "tnod_pay_open" for o in orders_store))
+          b._tnod_lock_holder() is None
+          and any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+                  for s in sent))
+    check("batal sebelum bayar -> TIDAK ada order otomatis",
+          not any(o.get("buyer_chat_id") == BUYER2
+                  and o.get("status") == "tnod_pay_open" for o in orders_store))
     # Batal saat QRIS sudah dibuat: cek bayar dulu, batalkan order INI.
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1,
@@ -772,24 +782,32 @@ def test_qris_cancel_button():
     check("status order: tombol Batalkan saja", len(btn) == 1
           and btn[0].get("text") == "❌ Batalkan")
     check("status order: tanpa kata Antrean", "Antrean" not in (edits[-1][1] or ""))
-    # Pesan giliran dari _tnod_notify_next_waiter juga pakai "Batalkan".
+    # Pesan rebutan dari _tnod_notify_all_waiters: tanpa tombol, tanpa order.
     reset()
     b._tnod_join_waitlist(BUYER2, CODE2)
-    b._tnod_notify_next_waiter()
-    kb = (sent[-1][2] if sent else {}) or {}
-    btn = _cancel_btn(kb)
-    check("pesan giliran: tombol Batalkan tanpa Antrean", len(btn) == 1
-          and btn[0].get("text") == "❌ Batalkan")
-    # (d) Batal QRIS belum bayar -> cancelled + penunggu dikabari.
+    b._tnod_notify_all_waiters()
+    check("pesan rebutan: teks kabar semua + rebutan",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              and "Siapa cepat, dia dapat" in (s[1] or "") for s in sent))
+    check("pesan rebutan: tanpa order otomatis",
+          not any(o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("pesan rebutan: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
+    # (d) Batal QRIS belum bayar -> cancelled + penunggu dikabari rebutan.
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
     b._tnod_join_waitlist(BUYER2, CODE2)
     check_paid_result[:] = ["unpaid", None]
     b._tnod_cancel(BUYER, a["order_id"])
     check("batal QRIS belum bayar -> cancelled", a.get("status") == "cancelled")
-    check("batal QRIS kabari penunggu (order baru)",
-          any(o.get("buyer_chat_id") == BUYER2
-              and o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("batal QRIS kabari penunggu (pesan rebutan)",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent))
+    check("batal QRIS: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
+    check("batal QRIS: TIDAK ada order otomatis",
+          not any(o.get("buyer_chat_id") == BUYER2
+                  and o.get("status") == "tnod_pay_open" for o in orders_store))
     reset()
     a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1, karuhun_amount=10007)
     check_paid_result[:] = ["unpaid", None]
@@ -813,9 +831,12 @@ def test_qris_cancel_button():
                       "from": {"id": BUYER, "username": "pembeli"},
                       "text": "/batal"})
     check("/batal QRIS TopNod -> cancelled", a.get("status") == "cancelled")
-    check("/batal QRIS TopNod kabari penunggu",
-          any(o.get("buyer_chat_id") == BUYER2
-              and o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("/batal QRIS TopNod kabari penunggu (pesan rebutan)",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent))
+    check("/batal QRIS TopNod: TIDAK ada order otomatis",
+          not any(o.get("buyer_chat_id") == BUYER2
+                  and o.get("status") == "tnod_pay_open" for o in orders_store))
     check("/batal QRIS TopNod pesan khas TopNod",
           any("Pesanan TopNod" in (s[1] or "") for s in sent))
 
@@ -828,9 +849,12 @@ def test_handle_expired():
     b._tnod_handle_expired(a)
     check("expired QRIS batalkan order", a.get("status") == "cancelled")
     check("expired QRIS pudar QR", fades == [(BUYER, a["order_id"])])
-    check("expired QRIS kabari penunggu (order baru)",
-          any(o.get("buyer_chat_id") == BUYER2
-              and o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("expired QRIS kabari penunggu (pesan rebutan)",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent))
+    check("expired QRIS: TIDAK ada order otomatis",
+          not any(o.get("buyer_chat_id") == BUYER2
+                  and o.get("status") == "tnod_pay_open" for o in orders_store))
 
 
 def test_late_payment_credit():
@@ -866,9 +890,12 @@ def test_admin_work_flow():
           a.get("status") == "done" and int(a.get("tnod_done_at") or 0) > 0)
     check("selesai kabari pembeli", any(
         s[0] == BUYER and "selesai! 10/10" in (s[1] or "") for s in sent))
-    check("selesai kabari penunggu (order baru)",
-          any(o.get("buyer_chat_id") == BUYER2
-              and o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("selesai kabari penunggu (pesan rebutan)",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent))
+    check("selesai kabari admin selesai",
+          any(s[0] == ADMIN and "SELESAI" in (s[1] or "")
+              and "10/10" in (s[1] or "") for s in sent))
 
 
 def test_admin_refund():
@@ -884,9 +911,12 @@ def test_admin_refund():
           and a.get("refunded_via") == "admin_manual")
     check("refund kabari pembeli transfer manual", any(
         s[0] == BUYER and "transfer manual" in (s[1] or "") for s in sent))
-    check("refund kabari penunggu (order baru)",
-          any(o.get("buyer_chat_id") == BUYER2
-              and o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("refund kabari penunggu (pesan rebutan)",
+          any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent))
+    check("refund kabari admin buka (refund)",
+          any(s[0] == ADMIN and "TERBUKA" in (s[1] or "")
+              and "di-refund" in (s[1] or "") for s in sent))
     # Refund tanpa konfirmasi dulu ditolak.
     reset()
     a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
@@ -983,8 +1013,8 @@ def test_locked_page_separate():
     check("halaman terkunci tahap bayar teks baru",
           "⏳ Sedang diorder orang lain, harap tunggu ya." in _t)
     check("halaman terkunci ada baris daftar tunggu",
-          "👆 Ketuk tombol di bawah untuk ikut daftar tunggu, kamu akan "
-          "dikabari begitu giliran kamu tiba. 🔔" in _t)
+          "👆 Ketuk tombol di bawah untuk ikut daftar tunggu. Begitu slot "
+          "kebuka, semua penunggu dikabari bareng, siapa cepat dia dapat. 🔔" in _t)
     check("halaman terkunci tanpa S&K",
           "Syarat & Ketentuan" not in _t)
     _join = [x for x in _flat_kb(_kb)
@@ -1039,6 +1069,8 @@ def test_locked_page_separate():
           "Kamu sudah masuk daftar tunggu" in _t
           and not [x for x in _flat_kb(_kb)
                    if x.get("callback_data") == "tnod_waitlist_join"])
+    check("penunggu: halaman terkunci sebut kabar bareng + rebutan",
+          "semua penunggu dikabari bareng, siapa cepat dia dapat" in _t)
     # Jalur callback (tombol menu / Jasa Referral) juga ke halaman terkunci.
     reset()
     make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
@@ -1104,7 +1136,7 @@ def test_entry_window_10min():
     check("entry dikonsumsi setelah order dibuat",
           b._tnod_entry() is None
           and (b._tnod_lock_holder() or {}).get("kind") == "order")
-    # Timeout entry: lepas + kabari pembeli + penunggu berikut dikabari.
+    # Timeout entry: lepas + kabari pembeli + SEMUA penunggu dikabari (rebutan).
     reset()
     b.handle_callback(_cb(BETA, "topnod_buy"))
     b.handle_callback(_cb(ADMIN, "topnod_buy"))
@@ -1117,55 +1149,46 @@ def test_entry_window_10min():
           any(s[0] == BETA
               and "Waktu 10 menit untuk ketik kode referral sudah habis" in (s[1] or "")
               for s in sent))
-    check("sweep kabari penunggu berikut setelah entry habis",
-          any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+    check("sweep kabari penunggu setelah entry habis (rebutan)",
+          any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
               for s in sent))
-    check("penunggu berikut dapat hold 15 menit",
-          (b._tnod_hold() or {}).get("chat_id") == ADMIN)
-    # Penunggu yang dikabari ketuk Order: waiter hold dikonsumsi,
-    # diganti entry 10 menit (tidak dobel mengunci).
+    check("sweep: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
+    check("sweep kabari admin buka (tidak ketik kode)",
+          any(s[0] == ADMIN and "TERBUKA" in (s[1] or "")
+              and "tidak ketik kode" in (s[1] or "") for s in sent))
+    # Penunggu yang dikabari ketuk Order: menang rebutan, dapat entry 10 menit.
     sent[:] = []
     b.handle_callback(_cb(ADMIN, "topnod_buy"))
-    check("penunggu ketuk Order: waiter hold dikonsumsi",
-          b._tnod_hold() is None)
     check("penunggu ketuk Order: dapat entry 10 menit",
           (b._tnod_entry() or {}).get("chat_id") == ADMIN)
     check("penunggu ketuk Order: prompt ketik kode sekali",
           len([s for s in sent if "Ketik kode referral" in (s[1] or "")]) == 1)
-    # Penunggu dengan hold ketik kode langsung (tanpa ketuk Order):
-    # gilirannya tetap berlaku, order dibuat.
+    check("penunggu ketuk Order: admin dikabari kunci (entry)",
+          any(s[0] == ADMIN and "TERKUNCI" in (s[1] or "")
+              and "ketik kode referral" in (s[1] or "") for s in sent))
+    # Penunggu ketik kode langsung (tanpa ketuk Order) saat slot bebas:
+    # order tetap dibuat, penunggu keluar dari daftar tunggu.
     reset()
     b._tnod_join_waitlist(BETA)
-    b._tnod_notify_next_waiter()
-    check("penunggu dapat hold giliran",
-          (b._tnod_hold() or {}).get("chat_id") == BETA)
     state_store[str(BETA)] = {"input": "tnod_code"}
     b.handle_input_state(BETA, "tester", CODE1)
     check("penunggu ketik kode langsung jadi pay_open",
           len(orders_store) == 1
           and orders_store[0].get("status") == "tnod_pay_open")
-    check("hold penunggu dikonsumsi setelah order dibuat",
-          b._tnod_hold() is None)
+    check("penunggu keluar dari daftar tunggu setelah order dibuat",
+          b._tnod_waitlist() == [])
 
 
 def test_tnod_intro_button():
     """Tombol "🎡 Buka TopNod" (4 Des 2026): callback tnod_intro dulu
     MATI (tidak ada handler di handle_callback); sekarang membuka intro
     seperti "topnod" — gate beta + cek kunci lewat show_tnod_intro."""
-    # Penunggu dengan hold aktif ketuk Buka TopNod -> intro (S&K).
+    # Penunggu di daftar tunggu ketuk Buka TopNod saat slot bebas -> intro (S&K).
     reset()
     b._tnod_join_waitlist(BETA)
-    b._tnod_notify_next_waiter()
-    check("penunggu dapat hold + tombol Buka TopNod",
-          (b._tnod_hold() or {}).get("chat_id") == BETA
-          and any("Giliran kamu tiba" in (s[1] or "")
-                  and any((btn.get("callback_data") or "") == "tnod_intro"
-                          for row in ((s[2] or {}).get("inline_keyboard") or [])
-                          for btn in row) for s in sent))
-    sent[:] = []
-    edits[:] = []
     b.handle_callback(_cb(BETA, "tnod_intro"))
-    check("tnod_intro penunggu hold aktif buka intro S&K",
+    check("tnod_intro penunggu saat bebas buka intro S&K",
           any("Syarat & Ketentuan" in (e[1] or "") for e in edits)
           and not any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
     # Pembeli biasa (dibuka untuk umum) -> bisa buka intro.
@@ -1173,17 +1196,13 @@ def test_tnod_intro_button():
     b.handle_callback(_cb(BUYER, "tnod_intro"))
     check("tnod_intro pembeli biasa bisa buka intro",
           not any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
-    # Hold habis + kunci dipegang orang lain -> halaman terkunci.
+    # Kunci dipegang orang lain -> halaman terkunci.
     reset()
     b._tnod_join_waitlist(BETA)
-    b._tnod_notify_next_waiter()
-    _st = b._tnod_load_state()
-    _st["hold"]["until"] = now() - 5
-    b._tnod_save_state(_st)
     make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
               tnod_pay_until=now() + 600)
     b.handle_callback(_cb(BETA, "tnod_intro"))
-    check("tnod_intro hold habis + terkunci -> halaman terkunci",
+    check("tnod_intro terkunci -> halaman terkunci",
           bool(edits) and "🔒 TopNod x USDC (Spin) 🎡" in (edits[-1][1] or "")
           and "Syarat & Ketentuan" not in (edits[-1][1] or ""))
 
@@ -1222,12 +1241,12 @@ def test_back_releases_lock():
     check("kembali entry: state ketik kode dibersihkan",
           str(BETA) not in state_store)
     check("kembali entry: penunggu dikabari seketika tanpa sweep",
-          any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+          any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
               for s in sent))
-    check("kembali entry: penunggu dapat hold 15 menit",
-          (b._tnod_hold() or {}).get("chat_id") == ADMIN)
-    check("kembali entry: intro jadi halaman terkunci (giliran ADMIN)",
-          bool(edits) and "🔒 TopNod x USDC (Spin) 🎡" in (edits[-1][1] or ""))
+    check("kembali entry: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
+    check("kembali entry: intro jadi S&K (slot bebas, tanpa hold)",
+          bool(edits) and "Syarat & Ketentuan" in (edits[-1][1] or ""))
     # (b) Pemegang pay_open ketuk Kembali dari layar status.
     reset()
     a = make_tnod(chat_id=BETA, code=CODE1, status="tnod_pay_open",
@@ -1241,10 +1260,10 @@ def test_back_releases_lock():
           any(s[0] == BETA and "Order TopNod dibatalkan." in (s[1] or "")
               for s in sent))
     check("kembali pay_open: penunggu dikabari seketika tanpa sweep",
-          any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+          any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
               for s in sent))
-    check("kembali pay_open: penunggu dapat hold",
-          (b._tnod_hold() or {}).get("chat_id") == ADMIN)
+    check("kembali pay_open: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
     # (c) /start pemegang entry -> kunci lepas + penunggu dikabari.
     reset()
     _old_start = (b.load_users, b.save_users, b.get_products,
@@ -1266,7 +1285,7 @@ def test_back_releases_lock():
         check("/start pemegang entry: kunci lepas",
               b._tnod_entry() is None)
         check("/start pemegang entry: penunggu dikabari seketika",
-              any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+              any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
                   for s in sent))
     finally:
         (b.load_users, b.save_users, b.get_products,
@@ -1280,7 +1299,7 @@ def test_back_releases_lock():
     check("kembali order berbayar: order TIDAK batal",
           a.get("status") == "tnod_paid")
     check("kembali order berbayar: penunggu TIDAK dikabari",
-          not any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+          not any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
                   for s in sent)
           and len(b._tnod_waitlist()) == 1)
     # (e) QRIS sudah muncul (awaiting_karuhun): belum bayar -> batal +
@@ -1296,7 +1315,7 @@ def test_back_releases_lock():
     check("kembali QRIS belum bayar: QRIS dipudarkan",
           fades == [(BETA, a["order_id"])])
     check("kembali QRIS belum bayar: penunggu dikabari seketika",
-          any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+          any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
               for s in sent))
     reset()
     a = make_tnod(chat_id=BETA, code=CODE1, status="awaiting_karuhun",
@@ -1307,26 +1326,26 @@ def test_back_releases_lock():
     check("kembali QRIS sudah bayar: order TIDAK batal",
           a.get("status") == "awaiting_karuhun")
     check("kembali QRIS sudah bayar: penunggu TIDAK dikabari",
-          not any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+          not any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
                   for s in sent))
-    # (f) Pemegang waiter hold kembali -> hold lepas, penunggu berikut dikabari.
+    # (f) Dua penunggu: kunci lepas -> KEDUANYA dikabari bareng (rebutan).
     reset()
-    b._tnod_join_waitlist(BETA)
-    b._tnod_join_waitlist(ADMIN)
-    b._tnod_notify_next_waiter()   # BETA dapat hold
-    check("skenario: BETA pegang hold, ADMIN menunggu",
-          (b._tnod_hold() or {}).get("chat_id") == BETA
-          and len(b._tnod_waitlist()) == 1)
+    b.handle_callback(_cb(BETA, "topnod_buy"))       # entry BETA
+    b.handle_callback(_cb(ADMIN, "topnod_buy"))      # ADMIN -> waitlist
+    b.handle_callback(_cb(BUYER2, "topnod_buy"))     # BUYER2 -> waitlist
+    check("skenario: entry BETA + 2 penunggu",
+          b._tnod_entry() is not None and len(b._tnod_waitlist()) == 2)
     sent[:] = []
     b.handle_callback(_cb(BETA, "topnod_back"))
-    check("kembali pemegang hold: hold lepas",
-          b._tnod_hold() is None or
-          (b._tnod_hold() or {}).get("chat_id") != BETA)
-    check("kembali pemegang hold: penunggu berikut dikabari seketika",
-          any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
-              for s in sent))
-    check("kembali pemegang hold: penunggu berikut dapat hold",
-          (b._tnod_hold() or {}).get("chat_id") == ADMIN)
+    check("kembali entry: kunci lepas seketika",
+          b._tnod_entry() is None)
+    check("kembali entry: kedua penunggu dikabari bareng",
+          any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent)
+          and any(s[0] == BUYER2 and "Slot TopNod sudah terbuka" in (s[1] or "")
+                  for s in sent))
+    check("kembali entry: kedua penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 2)
     # (g) /batal pemegang entry -> kunci lepas, pesan batal sekali.
     reset()
     b.handle_callback(_cb(BETA, "topnod_buy"))
@@ -1347,8 +1366,8 @@ def test_back_releases_lock():
     b._tnod_join_waitlist(ADMIN)
     sent[:] = []
     b._tnod_cancel(BETA, a["order_id"])
-    check("audit batal: penunggu dikabari seketika (pesan giliran)",
-          any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+    check("audit batal: penunggu dikabari seketika (pesan rebutan)",
+          any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
               for s in sent))
     # (i) Tombol Kembali ke Menu dari intro saat pegang entry.
     reset()
@@ -1364,7 +1383,7 @@ def test_back_releases_lock():
         check("menu dari intro pemegang entry: kunci lepas",
               b._tnod_entry() is None)
         check("menu dari intro pemegang entry: penunggu dikabari seketika",
-              any(s[0] == ADMIN and "Giliran kamu tiba" in (s[1] or "")
+              any(s[0] == ADMIN and "Slot TopNod sudah terbuka" in (s[1] or "")
                   for s in sent))
     finally:
         (b.get_products, b.welcome_text, b.send_menu_photo) = _old_menu
@@ -1492,20 +1511,260 @@ def test_stale_buttons_neutralized():
     check("terbayar: tombol status lama hilang", _neutralized(_mid))
     check("terbayar: pembeli tetap dikabari",
           any("Pembayaran TopNod diterima" in (s[1] or "") for s in sent))
-    # (f) Pesan "Giliran kamu tiba!" tercatat + dinetralkan saat batal.
+    # (f) Kabar semua ke penunggu berkode: pesan rebutan, TANPA order
+    # otomatis, penunggu tetap di daftar tunggu (rebutan, 4 Des 2026).
     reset()
     b._tnod_join_waitlist(BUYER, CODE1)
-    b._tnod_notify_next_waiter()
-    _created = [o for o in orders_store
-                if o.get("buyer_chat_id") == BUYER
-                and o.get("status") == "tnod_pay_open"]
-    check("penunggu berkode dibuatkan order", len(_created) == 1)
-    _mid = ((_created[0].get("tnod_msg_ids") or [None])[0] if _created else None)
-    check("pesan giliran tercatat message_id-nya", bool(_mid))
-    tg_calls[:] = []
-    b._tnod_cancel(BUYER, _created[0]["order_id"], {"message_id": _mid})
-    check("batal giliran -> cancelled", _created[0].get("status") == "cancelled")
-    check("batal giliran: tombol pesan giliran hilang", _neutralized(_mid))
+    b._tnod_notify_all_waiters()
+    check("kabar semua penunggu berkode: pesan rebutan",
+          any(s[0] == BUYER and "Slot TopNod sudah terbuka" in (s[1] or "")
+              for s in sent))
+    check("kabar semua penunggu berkode: TANPA order otomatis",
+          not any(o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("kabar semua penunggu berkode: tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
+
+
+def _set_users_first_name(chat_id, first_name, username=""):
+    json_store[b.USERS_FILE] = {
+        str(chat_id): {"first_name": first_name, "username": username}}
+
+
+def test_admin_lock_unlock_notify():
+    """Notifikasi kunci/buka ke admin (Sendy, 4 Des 2026 17:04 WIB):
+    entry -> kunci; kirim kode -> kunci; batal -> buka; timeout entry/pay
+    -> buka (alasan benar); selesai -> selesai; refund -> buka; sapuan
+    ganda / tap batal ganda tidak kirim dua kali."""
+    _admin_msgs = lambda: [s for s in sent if s[0] == ADMIN]
+    # (a) Ketuk Order (entry) -> 1 pesan kunci ke admin, label first_name.
+    reset()
+    _set_users_first_name(BUYER, "ASINAN", "asinan")
+    b.handle_callback(_cb(BUYER, "topnod_buy"))
+    check("kunci entry: 1 pesan kunci ke admin",
+          len([s for s in _admin_msgs()
+               if "TERKUNCI" in (s[1] or "")]) == 1
+          and any("🔒 TopNod TERKUNCI — ASINAN lagi ketik kode referral "
+                  "(waktu 10 menit)." in (s[1] or "") for s in _admin_msgs()))
+    check("kunci entry: flag lock_told di entry",
+          (b._tnod_entry() or {}).get("lock_told") is True)
+    # (b) Ketuk Order lagi (entry sendiri) -> TIDAK ada kunci kedua.
+    b.handle_callback(_cb(BUYER, "topnod_buy"))
+    check("kunci entry: ketuk kedua tanpa kunci kedua",
+          len([s for s in _admin_msgs()
+               if "TERKUNCI" in (s[1] or "")]) == 1)
+    # (c) Kirim kode -> pay_open + 1 pesan kunci (bayar).
+    b.handle_input_state(BUYER, "pembeli", CODE1)
+    check("kunci pay_open: order dibuat",
+          len(orders_store) == 1
+          and orders_store[0].get("status") == "tnod_pay_open")
+    check("kunci pay_open: 1 pesan kunci ke admin",
+          any("🔒 TopNod TERKUNCI — ASINAN (kode %s) lagi bayar, QRIS sudah "
+              "dibuat (waktu 15 menit)." % CODE1 in (s[1] or "")
+              for s in _admin_msgs()))
+    check("kunci pay_open: flag tnod_lock_told",
+          orders_store[0].get("tnod_lock_told") is True)
+    # (d) Batal -> 1 pesan buka; tap batal kedua -> TIDAK ada buka kedua.
+    _oid = orders_store[0]["order_id"]
+    b._tnod_cancel(BUYER, _oid)
+    check("buka batal: 1 pesan buka ke admin",
+          any("🔓 TopNod TERBUKA — ASINAN membatalkan order (kode %s). "
+              "Slot bebas lagi." % CODE1 in (s[1] or "")
+              for s in _admin_msgs()))
+    check("buka batal: flag tnod_unlock_told",
+          orders_store[0].get("tnod_unlock_told") is True)
+    b._tnod_cancel(BUYER, _oid)
+    check("buka batal: tap kedua tanpa buka kedua",
+          len([s for s in _admin_msgs()
+               if "TERBUKA" in (s[1] or "")]) == 1)
+    # (e) Timeout entry -> buka (tidak ketik kode); sweep ganda tidak dobel.
+    reset()
+    _set_users_first_name(BUYER, "ASINAN", "asinan")
+    b.handle_callback(_cb(BUYER, "topnod_buy"))
+    b.tnod_sweep_once(now() + 700)
+    check("buka timeout entry: pesan tidak ketik kode",
+          any("🔓 TopNod TERBUKA — waktu ASINAN habis (tidak ketik kode). "
+              "Slot bebas lagi." in (s[1] or "") for s in _admin_msgs()))
+    b.tnod_sweep_once(now() + 800)
+    check("buka timeout entry: sweep ganda tanpa buka kedua",
+          len([s for s in _admin_msgs()
+               if "TERBUKA" in (s[1] or "")]) == 1)
+    # (f) Timeout bayar -> buka (tidak bayar).
+    reset()
+    _set_users_first_name(BUYER, "ASINAN", "asinan")
+    make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() - 5)
+    b.tnod_sweep_once(now())
+    check("buka timeout bayar: pesan tidak bayar",
+          any("🔓 TopNod TERBUKA — waktu ASINAN habis (tidak bayar). "
+              "Slot bebas lagi." in (s[1] or "") for s in _admin_msgs()))
+    # (g) Selesai dikerjakan -> pesan selesai.
+    reset()
+    _set_users_first_name(BUYER, "ASINAN", "asinan")
+    a = make_tnod(code=CODE1, status="tnod_working", tnod_progress=10)
+    b._tnod_done(ADMIN, a["order_id"])
+    check("selesai: pesan selesai ke admin",
+          any("✅ TopNod SELESAI — order ASINAN (kode %s) selesai 10/10. "
+              "Slot bebas lagi." % CODE1 in (s[1] or "")
+              for s in _admin_msgs()))
+    # (h) Refund -> pesan buka (refund).
+    reset()
+    _set_users_first_name(BUYER, "ASINAN", "asinan")
+    a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1, karuhun_amount=10007)
+    b._tnod_refund_request(ADMIN, a["order_id"])
+    b._tnod_refund_confirm(ADMIN, a["order_id"])
+    check("refund: pesan buka (refund) ke admin",
+          any("🔓 TopNod TERBUKA — order ASINAN (kode %s) di-refund. "
+              "Slot bebas lagi." % CODE1 in (s[1] or "")
+              for s in _admin_msgs()))
+    # (i) Unlock idempoten walau dipanggil dua kali langsung.
+    reset()
+    a = make_tnod(code=CODE1, status="cancelled")
+    b._tnod_notify_admin_unlock(a, "batal")
+    b._tnod_notify_admin_unlock(a, "batal")
+    check("unlock sekali walau dipanggil dua kali",
+          len([s for s in _admin_msgs()
+               if "TERBUKA" in (s[1] or "")]) == 1)
+    # (j) Label fallback: tanpa first_name/username -> chat id.
+    # (Langsung via helper, tanpa handle_callback: callback selalu
+    # membawa username sehingga fallback chat id tidak terjangkau.)
+    reset()
+    b._tnod_set_entry(555666777)
+    b._tnod_notify_admin_lock_entry(555666777)
+    check("label fallback chat id kalau tanpa nama",
+          any(s[0] == ADMIN and "555666777" in (s[1] or "")
+              and "TERKUNCI" in (s[1] or "") for s in sent))
+    # (k) Label fallback @username kalau ada username tapi tanpa first_name.
+    reset()
+    _set_users_first_name(BUYER, "", "pembeli_x")
+    b._tnod_set_entry(BUYER)
+    b._tnod_notify_admin_lock_entry(BUYER)
+    check("label fallback @username kalau tanpa first_name",
+          any(s[0] == ADMIN and "@pembeli_x" in (s[1] or "")
+              and "TERKUNCI" in (s[1] or "") for s in sent))
+
+
+def test_notify_all_waiters_race():
+    """Kabar SEMUA penunggu + rebutan (Sendy, 4 Des 2026 17:09 WIB):
+    3 penunggu -> ketiganya dapat pesan rebutan; penunggu berkode TIDAK
+    dibuatkan order otomatis; TIDAK ada hold; yang kalah tetap di
+    waitlist; slot penuh 5/5 -> pesan habis + waitlist kosong; HANYA
+    penunggu yang dikabari (bukan broadcast, Sendy 17:15 WIB)."""
+    reset()
+    b._tnod_join_waitlist(BUYER, CODE1)
+    b._tnod_join_waitlist(BUYER2, CODE2)
+    b._tnod_join_waitlist(BETA)
+    told = b._tnod_notify_all_waiters()
+    check("kabar semua: ketiganya dikabari",
+          told is not None and set(told) == {BUYER, BUYER2, BETA})
+    check("kabar semua: pesan rebutan ke ketiganya",
+          all(any(s[0] == c and "Slot TopNod sudah terbuka" in (s[1] or "")
+                  and "Siapa cepat, dia dapat" in (s[1] or "") for s in sent)
+              for c in (BUYER, BUYER2, BETA)))
+    check("kabar semua: penunggu berkode TIDAK dibuatkan order otomatis",
+          not any(o.get("status") == "tnod_pay_open" for o in orders_store))
+    check("kabar semua: TIDAK ada hold penunggu",
+          not hasattr(b, "_tnod_hold"))
+    check("kabar semua: ketiganya tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 3)
+    check("kabar semua: bukan broadcast (pembeli luar tidak dikabari)",
+          not any(s[0] == ADMIN for s in sent)
+          and len([s for s in sent
+                   if "Slot TopNod sudah terbuka" in (s[1] or "")]) == 3)
+    # Slot penuh 5/5 -> pesan habis + waitlist kosong.
+    reset()
+    for i in range(5):
+        make_tnod(chat_id=1000 + i, code="TRTN1_MAX%02d" % i,
+                  status="done", tnod_done_at=now() - 100)
+    b._tnod_join_waitlist(BUYER, CODE1)
+    b._tnod_join_waitlist(BUYER2, CODE2)
+    b._tnod_notify_all_waiters()
+    check("slot penuh: semua penunggu dikabari slot habis",
+          any(s[0] == BUYER and "sudah habis" in (s[1] or "") for s in sent)
+          and any(s[0] == BUYER2 and "sudah habis" in (s[1] or "") for s in sent))
+    check("slot penuh: daftar tunggu dikosongkan",
+          b._tnod_waitlist() == [])
+    # Dijeda -> diam.
+    reset()
+    b._tnod_join_waitlist(BUYER, CODE1)
+    b._tnod_set_paused(True)
+    check("kabar semua diam saat dijeda",
+          b._tnod_notify_all_waiters() is None
+          and not any(s[0] == BUYER for s in sent))
+    # Kunci masih aktif -> diam.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b._tnod_join_waitlist(BUYER, CODE1)
+    check("kabar semua diam saat kunci masih aktif",
+          b._tnod_notify_all_waiters() is None
+          and not any(s[0] == BUYER for s in sent))
+    # Rebutan entry: dua ketuk Order bersamaan -> hanya 1 yang dapat entry.
+    reset()
+    import threading
+    _bar = threading.Barrier(2)
+
+    def _tap(cid):
+        _bar.wait(timeout=5)
+        b.handle_callback(_cb(cid, "topnod_buy"))
+
+    _t1 = threading.Thread(target=_tap, args=(BUYER,))
+    _t2 = threading.Thread(target=_tap, args=(BUYER2,))
+    _t1.start()
+    _t2.start()
+    _t1.join(timeout=10)
+    _t2.join(timeout=10)
+    check("rebutan ketuk Order: hanya 1 entry",
+          b._tnod_entry() is not None)
+    check("rebutan ketuk Order: 1 masuk daftar tunggu",
+          len(b._tnod_waitlist()) == 1)
+    check("rebutan ketuk Order: 1 prompt ketik kode",
+          len([s for s in sent if "Ketik kode referral" in (s[1] or "")]) == 1)
+
+
+def test_silent_pause_resume():
+    """Jeda/lanjut DIAM TOTAL (Sendy, 4 Des 2026 17:10 WIB): hanya
+    konfirmasi ke admin, NOL pesan ke penunggu/pembeli."""
+    reset()
+    b._tnod_join_waitlist(BUYER, CODE1)
+    b._tnod_join_waitlist(BUYER2, CODE2)
+    sent[:] = []
+    b._tnod_toggle_pause(ADMIN)
+    check("jeda: hanya pesan admin",
+          len(sent) == 1 and sent[0][0] == ADMIN
+          and "dijeda" in (sent[0][1] or ""))
+    check("jeda: nol pesan ke penunggu",
+          not any(s[0] in (BUYER, BUYER2) for s in sent))
+    sent[:] = []
+    b._tnod_toggle_pause(ADMIN)
+    check("lanjut: hanya pesan admin",
+          len(sent) == 1 and sent[0][0] == ADMIN
+          and "dilanjutkan lagi" in (sent[0][1] or ""))
+    check("lanjut: nol pesan ke penunggu",
+          not any(s[0] in (BUYER, BUYER2) for s in sent))
+    check("lanjut: penunggu tetap di daftar tunggu",
+          len(b._tnod_waitlist()) == 2)
+
+
+def test_locked_page_race_text():
+    """Halaman terkunci menyebut kabar bareng + rebutan (aturan baru)."""
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.show_tnod_intro(BUYER)
+    _t = edits[-1][1] if edits else ""
+    check("halaman terkunci: kabar bareng + rebutan",
+          "semua penunggu dikabari bareng, siapa cepat dia dapat" in _t)
+    check("halaman terkunci: tanpa kata giliran kamu tiba",
+          "giliran kamu tiba" not in _t)
+    # Sudah masuk daftar tunggu -> baris penunggu juga sebut rebutan.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b._tnod_join_waitlist(BUYER)
+    b.show_tnod_intro(BUYER)
+    _t = edits[-1][1] if edits else ""
+    check("halaman terkunci penunggu: kabar bareng + rebutan",
+          "Kamu sudah masuk daftar tunggu" in _t
+          and "semua penunggu dikabari bareng, siapa cepat dia dapat" in _t)
 
 
 def _photo_cache():
@@ -1692,6 +1951,10 @@ def main():
     test_back_releases_lock()
     test_waitlist_confirm_once()
     test_stale_buttons_neutralized()
+    test_admin_lock_unlock_notify()
+    test_notify_all_waiters_race()
+    test_silent_pause_resume()
+    test_locked_page_race_text()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
