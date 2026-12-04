@@ -292,6 +292,10 @@ TNOD_PROVIDER = "custom:dana-1"
 TNOD_CODE_PREFIX = "TRTN1_"
 TNOD_CODE_COOLDOWN = 86400   # 24 jam setelah order terakhir selesai
 TNOD_FILE = os.path.join(BASE_DIR, "topnod.json")
+# Beta tester TopNod (Sendy 4 Des 2026 15:35 WIB): akun Telegram kedua
+# Sendy @modularbase boleh ikut tes fitur kunci 1-1 dengan dua akun.
+# Panel admin TETAP hanya admin (lihat _is_admin_callback).
+TNOD_BETA_CHAT_IDS = {5310306538}  # @modularbase
 TNOD_STATUSES_ACTIVE = ("tnod_pay_open", "awaiting_karuhun",
                         "tnod_paid", "tnod_working")
 
@@ -1214,13 +1218,13 @@ def main_menu_keyboard(chat_id=None):
         [("💰 Saldo Saya", "saldo", "primary")],
         [("◈ Settings", "settings", "primary")],
     ]
-    # TopNod BETA KHUSUS ADMIN (Sendy 4 Des 2026): tombol khas TopNod
-    # di antara Settings dan Refresh Stok, HANYA untuk admin.
+    # TopNod BETA (Sendy 4 Des 2026): tombol khas TopNod di antara
+    # Settings dan Refresh Stok, HANYA untuk admin + beta tester.
     # Warna: ungu TIDAK ADA di Bot API (hanya primary/success/danger);
     # Sendy pilih MERAH (danger) 14:37 WIB sebagai warna khas TopNod.
     if chat_id is not None:
         try:
-            if ADMIN_CHAT_ID and int(chat_id) == ADMIN_CHAT_ID:
+            if _tnod_can_use(chat_id):
                 rows.append([("🎡 TopNod x USDC (Spin)", "topnod", "danger")])
         except Exception:
             pass
@@ -6740,6 +6744,17 @@ def _tnod_is_admin(chat_id):
         return False
 
 
+def _tnod_can_use(chat_id):
+    """Boleh pakai alur PEMBELI TopNod (beta): admin atau beta tester.
+    Panel admin TETAP hanya admin (_is_admin_callback, bukan fungsi ini)."""
+    try:
+        if _tnod_is_admin(chat_id):
+            return True
+        return int(chat_id) in TNOD_BETA_CHAT_IDS
+    except Exception:
+        return False
+
+
 def _tnod_load_state():
     try:
         st = _load_json(TNOD_FILE, {})
@@ -11001,9 +11016,9 @@ def handle_input_state(chat_id, username, text):
     """Tangani teks saat bot menunggu input (password / jumlah manual)."""
     state = get_state(chat_id).get("input")
     if state == "tnod_code":
-        # Kode referral TopNod (BETA KHUSUS ADMIN): hanya admin yang
-        # bisa sampai ke sini, tapi tetap cek admin di sini juga.
-        if not _tnod_is_admin(chat_id):
+        # Kode referral TopNod (BETA: admin + beta tester): hanya mereka
+        # yang bisa sampai ke sini, tapi tetap cek di sini juga.
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             clear_state(chat_id)
             return True
@@ -11541,21 +11556,21 @@ def handle_callback(query):
     if data == "order_hotmail":
         show_hotmail_intro(chat_id, message=msg)
         return
-    # ---------- JASA REFERRAL TOPNOD (BETA KHUSUS ADMIN) ----------
+    # ---------- JASA REFERRAL TOPNOD (BETA: ADMIN + BETA TESTER) ----------
     if data == "topnod":
-        if not _tnod_is_admin(chat_id):
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         show_tnod_intro(chat_id, message=msg)
         return
     if data == "topnod_order":
-        if not _tnod_is_admin(chat_id):
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         show_tnod_order(chat_id, message=msg)
         return
     if data == "topnod_buy":
-        if not _tnod_is_admin(chat_id):
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         if _tnod_is_paused():
@@ -11576,7 +11591,7 @@ def handle_callback(query):
         send_message(chat_id, "🎡 Order Jasa Referral TopNod\n\nKetik kode referral pembeli (biasanya diawali TRTN1_, contoh: TRTN1_......).\n\n1 kode hanya bisa diorder 10 referral per 24 jam.")
         return
     if data == "tnod_waitlist_join":
-        if not _tnod_is_admin(chat_id):
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         _holder = _tnod_lock_holder()
@@ -11591,19 +11606,19 @@ def handle_callback(query):
         show_tnod_intro(chat_id, message=msg)
         return
     if data == "topnod_status":
-        if not _tnod_is_admin(chat_id):
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         show_tnod_status(chat_id, message=msg)
         return
     if data.startswith("topnod_pay:"):
-        if not _tnod_is_admin(chat_id):
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         _tnod_pay(chat_id, data.split(":", 1)[1], msg)
         return
     if data.startswith("topnod_cancel:"):
-        if not _tnod_is_admin(chat_id):
+        if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
             return
         _tnod_cancel(chat_id, data.split(":", 1)[1], msg)
