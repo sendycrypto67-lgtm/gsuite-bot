@@ -303,6 +303,10 @@ TNOD_FILE = os.path.join(BASE_DIR, "topnod.json")
 # Sendy @modularbase boleh ikut tes fitur kunci 1-1 dengan dua akun.
 # Panel admin TETAP hanya admin (lihat _is_admin_callback).
 TNOD_BETA_CHAT_IDS = {5310306538}  # @modularbase
+# DIBUKA UNTUK UMUM (Sendy 4 Des 2026 16:34 WIB): fitur TopNod tidak
+# lagi beta khusus admin + @modularbase, semua pembeli boleh pakai.
+# TNOD_BETA_CHAT_IDS di atas dipertahankan sebagai catatan saja.
+TNOD_OPEN_TO_PUBLIC = True
 TNOD_STATUSES_ACTIVE = ("tnod_pay_open", "awaiting_karuhun",
                         "tnod_paid", "tnod_working")
 
@@ -1225,8 +1229,9 @@ def main_menu_keyboard(chat_id=None):
         [("💰 Saldo Saya", "saldo", "primary")],
         [("◈ Settings", "settings", "primary")],
     ]
-    # TopNod BETA (Sendy 4 Des 2026): tombol khas TopNod di antara
-    # Settings dan Refresh Stok, HANYA untuk admin + beta tester.
+    # TopNod (Sendy 4 Des 2026): tombol khas TopNod di antara
+    # Settings dan Refresh Stok, untuk SEMUA pembeli sejak dibuka
+    # untuk umum 16:34 WIB (sebelumnya HANYA admin + beta tester).
     # Warna: ungu TIDAK ADA di Bot API (hanya primary/success/danger);
     # Sendy pilih MERAH (danger) 14:37 WIB sebagai warna khas TopNod.
     if chat_id is not None:
@@ -6752,8 +6757,11 @@ def _tnod_is_admin(chat_id):
 
 
 def _tnod_can_use(chat_id):
-    """Boleh pakai alur PEMBELI TopNod (beta): admin atau beta tester.
-    Panel admin TETAP hanya admin (_is_admin_callback, bukan fungsi ini)."""
+    """Boleh pakai alur PEMBELI TopNod. Sejak dibuka untuk umum (Sendy,
+    4 Des 2026 16:34 WIB): SEMUA pembeli boleh. Panel admin TETAP
+    hanya admin (_is_admin_callback, bukan fungsi ini)."""
+    if TNOD_OPEN_TO_PUBLIC:
+        return True
     try:
         if _tnod_is_admin(chat_id):
             return True
@@ -11839,7 +11847,7 @@ def handle_callback(query):
     if data == "order_hotmail":
         show_hotmail_intro(chat_id, message=msg)
         return
-    # ---------- JASA REFERRAL TOPNOD (BETA: ADMIN + BETA TESTER) ----------
+    # ---------- JASA REFERRAL TOPNOD (DIBUKA UNTUK UMUM 4 Des 2026) ----------
     if data == "topnod":
         if not _tnod_can_use(chat_id):
             send_message(chat_id, "Fitur ini belum tersedia.")
