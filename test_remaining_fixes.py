@@ -735,12 +735,18 @@ sent_r8 = []
 b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent_r8.append((cid, text, reply_markup)) or {"ok": True}
 b.send_document = lambda cid, path, caption=None: {"ok": True}
 check("R8 kirim akun berhasil", b.deliver_accounts(dict(_o8)) is True)
+# 4 Des 2026: pesan tawaran 7 Hari dikirim sesudah panduan (Sendy
+# 07:51 WIB); panduan + tombol Beli Lagi kini pesan kedua terakhir.
+_guide = sent_r8[-2] if len(sent_r8) >= 2 else ("", "", None)
 _last = sent_r8[-1] if sent_r8 else ("", "", None)
-check("R8 pesan akhir berisi panduan cara pakai",
-      "Cara pakai" in _last[1], "got %r" % (_last[1][:120] if _last[1] else ""))
-check("R8 pesan akhir punya tombol Beli Lagi",
-      "reorder:GSB-D1" in json.dumps(_last[2] or {}),
-      "got %r" % (_last[2],))
+check("R8 panduan cara pakai tetap terkirim sebelum tawaran 7 Hari",
+      "Cara pakai" in _guide[1], "got %r" % (_guide[1][:120] if _guide[1] else ""))
+check("R8 panduan punya tombol Beli Lagi",
+      "reorder:GSB-D1" in json.dumps(_guide[2] or {}),
+      "got %r" % (_guide[2],))
+check("R8 pesan akhir adalah tawaran 7 Hari (sekali)",
+      _last[1] == b.UPSELL_7D_AFTER_DELIVERY_TEXT,
+      "got %r" % (_last[1][:120] if _last[1] else ""))
 
 # ---------- R9: heartbeat tahan lompatan jam sistem (monotonic) ----------
 # 2 Des 2026: jam RDP +7 jam lalu dibetulkan mundur; penjaga heartbeat
