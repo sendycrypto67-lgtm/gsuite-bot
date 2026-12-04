@@ -5071,15 +5071,16 @@ def format_stock_ready_broadcast(products, ready_names=None, now=None):
     return "\n".join(lines)
 
 
-def broadcast_message(text):
+def broadcast_message(text, reply_markup=None):
     """Kirim pesan ke semua pengguna di users.json. Jeda antar pesan
     supaya tidak kena rate limit; gagal ke satu user tidak menghentikan
-    yang lain. Kembalikan (sukses, gagal)."""
+    yang lain. Kembalikan (sukses, gagal). reply_markup opsional:
+    dipakai broadcast stok habis untuk tombol GXP."""
     users = load_users()
     ok = fail = 0
     for cid in list(users.keys()):
         try:
-            res = send_message(int(cid), text)
+            res = send_message(int(cid), text, reply_markup=reply_markup)
         except Exception as e:
             log("broadcast ke %s error %s" % (cid, e))
             res = {"ok": False}
@@ -5099,31 +5100,60 @@ def broadcast_stock_ready(products, ready_names=None):
         format_stock_ready_broadcast(products, ready_names))
 
 
+# Upsell GXP saat stok Regular habis (Sendy 4 Des 2026): baris + tombol
+# ditambahkan sesudah teks template habis (template 365 tidak diedit),
+# TANPA harga. Teks di bawah adalah teks yang disetujui Sendy.
+STOCK_EMPTY_GXP_LINE = (
+    "Kalau tidak mau menunggu restock, GSuite X Payment (Pre-Order) "
+    "masih bisa dipesan, akun dikirim begitu siap.")
+STOCK_EMPTY_GXP_BUTTON = "◈ Lihat GSuite X Payment"
+
+
+def _stock_empty_has_regular(empty_names):
+    """True kalau salah satu produk yang habis adalah varian Regular
+    (bukan Hotmail saja) — syarat baris + tombol GXP di broadcast habis."""
+    regular_names = {v for k, v in STOCK_EMPTY_DISPLAY_NAMES.items()
+                     if k.startswith("regular_")}
+    return bool(regular_names & set(empty_names or []))
+
+
 def format_stock_empty_broadcast(empty_names, now=None):
     """Teks broadcast 'STOK HABIS' saat stok habis (Sendy 4 Des 2026):
     template hari ini dari 365 template habis, {produk} diisi nama
     produk yang habis (digabung seperti biasa). Kalau template tidak
     ada, pakai teks persis preview yang disetujui 4 Des 2026. Kalau
     lebih dari satu produk habis bersamaan, namanya digabung dalam
-    satu pesan (bukan pesan terpisah per produk)."""
+    satu pesan (bukan pesan terpisah per produk). Kalau yang habis
+    termasuk Regular, baris tawaran GXP ditambahkan sesudah teks
+    template (tanpa harga)."""
     joined = _join_stock_names(empty_names)
     if not joined:
         return ""
     if STOCK_EMPTY_TEMPLATES:
         tpl = STOCK_EMPTY_TEMPLATES[
             _stock_template_day_index(now) % len(STOCK_EMPTY_TEMPLATES)]
-        return tpl.replace("{produk}", joined)
-    return ("❌ STOK HABIS\n\n"
-            "Stok %s lagi habis, order belum bisa dulu ya.\n\n"
-            "Bot akan kabari begitu stok ready. Terima kasih! 🙏" % joined)
+        text = tpl.replace("{produk}", joined)
+    else:
+        text = ("❌ STOK HABIS\n\n"
+                "Stok %s lagi habis, order belum bisa dulu ya.\n\n"
+                "Bot akan kabari begitu stok ready. Terima kasih! 🙏" % joined)
+    if _stock_empty_has_regular(empty_names):
+        text += "\n\n" + STOCK_EMPTY_GXP_LINE
+    return text
 
 
 def broadcast_stock_empty(empty_names):
-    """Broadcast stok habis ke semua pengguna (dipanggil saat stok habis)."""
+    """Broadcast stok habis ke semua pengguna (dipanggil saat stok habis).
+    Kalau yang habis termasuk Regular, pesan membawa tombol GXP."""
     text = format_stock_empty_broadcast(empty_names)
     if not text:
         return (0, 0)
-    return broadcast_message(text)
+    kb = None
+    if _stock_empty_has_regular(empty_names):
+        kb = inline_keyboard([
+            [(STOCK_EMPTY_GXP_BUTTON, "order_gxp", "success")],
+        ])
+    return broadcast_message(text, reply_markup=kb)
 
 
 def stock_sync_loop():
@@ -7262,6 +7292,52 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
     return "\n".join(lines), product_id
 
 
+# Upsell 7 Hari (Sendy 4 Des 2026): dorong pembeli 1 Hari ke 7 Hari
+# (hemat per hari) lewat baris hemat di layar order 1 Hari dan satu
+# pesan tawaran setelah akun 1 Hari terkirim. Teks di bawah adalah teks
+# yang disetujui Sendy, jangan diubah kata-katanya (angka nudge saja
+# menyesuaikan jumlah).
+UPSELL_7D_BUTTON = "⚡ Lihat 7 Hari"
+UPSELL_7D_AFTER_DELIVERY_TEXT = (
+    "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
+    "Buat order berikutnya, coba 7 Hari: Rp800 buat seminggu, "
+    "jatuhnya Rp114 per hari. Beli 1 Hari 7 kali habis Rp1.400, "
+    "jadi hemat Rp600.")
+
+
+def upsell_7d_nudge_text(qty):
+    """Baris hemat 7 Hari di layar order 1 Hari: 7 Hari = qty x Rp800,
+    beli 1 Hari 7 kali = qty x Rp1.400, hemat = qty x Rp600."""
+    return ("💡 7 Hari × %s akun cuma %s. Beli 1 Hari 7 kali habis %s. "
+            "Hemat %s." % (qty, rp(qty * 800), rp(qty * 1400),
+                           rp(qty * 600)))
+
+
+def _send_upsell_7d_after_delivery(order):
+    """Kirim tawaran 7 Hari sekali saja setelah akun 1 Hari terkirim.
+    Hanya regular_1d; flag upsell_7d_sent di order menjaga supaya
+    kirim ulang akun (delivery resend / kirim manual admin) tidak
+    menduplikasi pesan ini. Order gagal/kredit tidak pernah sampai
+    sini karena deliver_accounts hanya dipanggil saat akun berhasil
+    dibuat dan terkirim."""
+    if order.get("product") != "regular_1d":
+        return
+    if order.get("upsell_7d_sent"):
+        return
+    order["upsell_7d_sent"] = True
+    try:
+        save_one_order(order)
+    except Exception:
+        pass
+    send_message(order["buyer_chat_id"], UPSELL_7D_AFTER_DELIVERY_TEXT,
+                 reply_markup=inline_keyboard([
+                     [(UPSELL_7D_BUTTON,
+                       "oview7:%s" % (order.get("quantity")
+                                      or DEFAULT_GSUITE_QTY),
+                       "success")],
+                 ]))
+
+
 def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     """Ringkasan GSuite dengan tombol jumlah / durasi / tipe (edit pesan).
     Jumlah hanya pilihan tetap, ala supplier (tanpa Jumlah Lain)."""
@@ -7292,6 +7368,11 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         qty = PROMO10_FALLBACK_QTY
     text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe,
                                            is_new_user=is_new_user)
+    if dur == "1":
+        # Upsell 7 Hari (Sendy 4 Des 2026): baris hemat di bawah
+        # ringkasan 1 Hari; tombolnya di bawah (odur:7 membaca jumlah
+        # dari draft yang disimpan di bawah, jadi jumlah ikut).
+        text += "\n" + upsell_7d_nudge_text(qty)
     qrow = []
     for q in gsuite_quantities_for_user(chat_id, dur):
         # Tombol 10 hanya berlabel PROMO kalau promo benar-benar
@@ -7320,6 +7401,10 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     if dur == "35" or (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
         rows.insert(3, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35",
                         "success" if dur == "35" else "primary")])
+    if dur == "1":
+        # Upsell 7 Hari (Sendy 4 Des 2026): tombol pindah ke layar
+        # order 7 Hari, tepat sebelum tombol Bayar.
+        rows.insert(-1, [(UPSELL_7D_BUTTON, "odur:7", "success")])
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": product_id, "quantity": qty,
                               "tipe": tipe, "dur": dur})
@@ -8786,6 +8871,9 @@ def deliver_accounts(order):
                      [("🔄 Beli Lagi", "reorder:%s" % order["order_id"], "success")],
                      [("📄 Syarat & Ketentuan", "sk", "primary")],
                  ]))
+    # Upsell 7 Hari (Sendy 4 Des 2026): satu pesan tawaran setelah
+    # akun 1 Hari terkirim (hanya regular_1d, sekali per order).
+    _send_upsell_7d_after_delivery(order)
     return True
 
 
@@ -10135,6 +10223,18 @@ def handle_callback(query):
             return
         show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
                           dur=dur, tipe=draft.get("tipe") or "urut",
+                          message=msg)
+        return
+    if data.startswith("oview7:"):
+        # Upsell 7 Hari (Sendy 4 Des 2026): tombol di pesan tawaran
+        # setelah akun 1 Hari terkirim — buka layar order 7 Hari
+        # dengan jumlah yang sama seperti order yang baru selesai.
+        try:
+            qty = int(data.split(":", 1)[1])
+        except ValueError:
+            qty = DEFAULT_GSUITE_QTY
+        show_gsuite_order(chat_id, qty=qty, dur="7",
+                          tipe=get_prefs(chat_id).get("tipe") or "urut",
                           message=msg)
         return
     if data.startswith("otipe:"):
