@@ -1,0 +1,575 @@
+"""Tests for Jasa Referral TopNod (Sendy, 4 Des 2026) — VERSI BETA KHUSUS
+ADMIN: tombol TopNod hanya untuk admin, pengerjaan manual, antrean
+berurutan, kunci pembayaran (1 pembeli bayar, 15 menit), 1 kode = 1 order
+per 24 jam (reset 24 jam setelah selesai), harga Rp10.000/order (10
+referral), maks 5 order/hari, bayar HANYA QRIS (provider DANA via Karuhun,
+dompet TIDAK BISA dipakai), TopNod TIDAK PERNAH masuk order MM.
+Mock-based, no network, no Telegram. Run: python3 test_topnod.py
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gsuite_bot as b
+
+PASS = []
+FAIL = []
+
+
+def check(name, cond, extra=""):
+    if cond:
+        PASS.append(name)
+        print("PASS %s" % name)
+    else:
+        FAIL.append(name)
+        print("FAIL %s %s" % (name, extra))
+
+
+ADMIN = 581445854
+BUYER = 123456789
+CODE1 = "TRTN1_ABCDEFGH"
+CODE2 = "TRTN1_IJKLMNOP"
+
+orders_store = []
+sent = []        # (chat_id, text, reply_markup) via send_message
+edits = []       # (chat_id, text, reply_markup) via edit_nav
+state_store = {}
+credits = []     # (chat_id, amount, reason) via _credit_balance
+fulfills = []    # order_id via _queue_fulfill
+fades = []       # (chat_id, order_id) via fade_qris
+karuhun_bodies = []
+show_qris_calls = []
+show_qris_result = [True]
+check_paid_result = ["unpaid", None]
+json_store = {}
+
+
+def fake_load_orders():
+    return orders_store
+
+
+def fake_save_orders(orders):
+    global orders_store
+    orders_store = list(orders)
+
+
+def fake_save_one_order(order):
+    for i, o in enumerate(orders_store):
+        if o.get("order_id") == order.get("order_id"):
+            orders_store[i] = order
+            return True
+    orders_store.append(order)
+    return True
+
+
+def fake_send_message(chat_id, text, reply_markup=None, parse_mode=None, **kw):
+    sent.append((chat_id, text, reply_markup))
+    return {"ok": True, "result": {"message_id": 1}}
+
+
+def fake_edit_nav(chat_id, message, text, reply_markup=None, parse_mode=None,
+                  fallback_send=True):
+    edits.append((chat_id, text, reply_markup))
+    return {"ok": True}
+
+
+def fake_get_state(chat_id):
+    return state_store.get(str(chat_id)) or {}
+
+
+def fake_set_state(chat_id, input_state=None, draft=None):
+    cur = state_store.get(str(chat_id)) or {}
+    if input_state is not None:
+        cur["input"] = input_state
+    if draft is not None:
+        cur["draft"] = draft
+    if input_state is None and draft is None:
+        cur = {}
+    state_store[str(chat_id)] = cur
+
+
+def fake_clear_state(chat_id):
+    state_store.pop(str(chat_id), None)
+
+
+def fake_credit_balance(chat_id, amount, reason=""):
+    credits.append((chat_id, amount, reason))
+    return amount
+
+
+def fake_queue_fulfill(order_id, source):
+    fulfills.append((order_id, source))
+    return True
+
+
+def fake_fade_qris(chat_id, order, button_message_id=None):
+    fades.append((chat_id, order.get("order_id")))
+    return True
+
+
+def fake_show_karuhun_qris(chat_id, order, orders):
+    show_qris_calls.append(order.get("order_id"))
+    if show_qris_result[0]:
+        order["status"] = "awaiting_karuhun"
+        order["karuhun_token"] = "tok-test"
+        order["karuhun_amount"] = 10007
+        fake_save_one_order(order)
+    else:
+        order["status"] = "awaiting_payment_choice"
+        fake_save_one_order(order)
+    return show_qris_result[0]
+
+
+def fake_karuhun_check_any_paid(order, timeout=10):
+    return tuple(check_paid_result)
+
+
+def fake_karuhun_request(method, path, body, extra_headers=None):
+    karuhun_bodies.append(body)
+    return {"ok": True, "json": {"data": {"token": "tok", "amount": 10007}}}
+
+
+def fake_get_karuhun_provider():
+    return "shopee:shopee-1"
+
+
+def fake_load_json(path, default):
+    return json_store.get(path, default)
+
+
+def fake_save_json(path, data):
+    json_store[path] = data
+    return True
+
+
+def install_stubs():
+    b.ADMIN_CHAT_ID = ADMIN
+    b.load_orders = fake_load_orders
+    b.save_orders = fake_save_orders
+    b.save_one_order = fake_save_one_order
+    b.send_message = fake_send_message
+    b.edit_nav = fake_edit_nav
+    b.get_state = fake_get_state
+    b.set_state = fake_set_state
+    b.clear_state = fake_clear_state
+    b._credit_balance = fake_credit_balance
+    b._queue_fulfill = fake_queue_fulfill
+    b.fade_qris = fake_fade_qris
+    b.show_karuhun_qris = fake_show_karuhun_qris
+    b._karuhun_check_any_paid = fake_karuhun_check_any_paid
+    b.karuhun_request = fake_karuhun_request
+    b.get_karuhun_provider = fake_get_karuhun_provider
+    b._load_json = fake_load_json
+    b._save_json = fake_save_json
+    b.is_dynamic_enabled = lambda: True
+    b.is_manual_qris_paused = lambda: False
+    b.get_user_balance = lambda chat_id: 50000
+    if hasattr(b, "MANUAL_QRIS_ENABLED"):
+        b.MANUAL_QRIS_ENABLED = True
+    if hasattr(b, "PAY2328_ENABLED"):
+        b.PAY2328_ENABLED = False
+
+
+def reset():
+    global orders_store
+    orders_store = []
+    sent[:] = []
+    edits[:] = []
+    state_store.clear()
+    credits[:] = []
+    fulfills[:] = []
+    fades[:] = []
+    karuhun_bodies[:] = []
+    show_qris_calls[:] = []
+    show_qris_result[0] = True
+    check_paid_result[:] = ["unpaid", None]
+    json_store.clear()
+    b._tnod_set_paused(False)
+
+
+def now():
+    return int(time.time())
+
+
+def make_tnod(chat_id=BUYER, code=CODE1, status="tnod_queued", **kw):
+    o = {
+        "order_id": b.new_order_id(), "buyer_chat_id": chat_id,
+        "buyer_username": "pembeli", "product": b.TNOD_PRODUCT,
+        "product_name": b.TNOD_PRODUCT_NAME, "quantity": b.TNOD_QTY,
+        "modal_each": 0, "modal_total": 0,
+        "sell_each": b.TNOD_PRICE_EACH, "sell_total": b.TNOD_PRICE_TOTAL,
+        "topup_cost": 0, "manual_total": b.TNOD_PRICE_TOTAL,
+        "pay_total": b.TNOD_PRICE_TOTAL, "pay_fee": 0,
+        "domain": "otomatis", "req_password": "", "tipe": "urut",
+        "nama": "TopNod Referral",
+        "status": status, "created_at": now(),
+        "proof_file_id": None, "trx_id": None, "accounts": [],
+        "tnod_code": code, "tnod_no": 1, "tnod_progress": 0,
+        "karuhun_provider": b.TNOD_PROVIDER,
+    }
+    o.update(kw)
+    orders_store.append(o)
+    return o
+
+
+def make_gsuite(chat_id=BUYER, status="done"):
+    o = {
+        "order_id": b.new_order_id(), "buyer_chat_id": chat_id,
+        "buyer_username": "pembeli", "product": "regular_7d",
+        "product_name": "Regular 7 Hari", "quantity": 50,
+        "modal_each": 550, "modal_total": 27500,
+        "sell_each": 800, "sell_total": 40000,
+        "status": status, "created_at": now(),
+    }
+    orders_store.append(o)
+    return o
+
+
+def test_constants():
+    check("harga 10 reff Rp10.000", b.TNOD_PRICE_TOTAL == 10000
+          and b.TNOD_QTY == 10 and b.TNOD_PRICE_EACH == 1000)
+    check("maks 5 order/hari", b.TNOD_DAILY_MAX == 5)
+    check("batas bayar 15 menit", b.TNOD_PAY_WINDOW == 900)
+    check("provider TopNod DANA", b.TNOD_PROVIDER == "custom:dana-1")
+    check("prefix kode TRTN1_", b.TNOD_CODE_PREFIX == "TRTN1_")
+    check("cooldown 24 jam", b.TNOD_CODE_COOLDOWN == 86400)
+
+
+def test_menu_admin_only():
+    kb_admin = b.main_menu_keyboard(ADMIN)
+    kb_buyer = b.main_menu_keyboard(BUYER)
+    kb_none = b.main_menu_keyboard()
+    _flat = lambda kb: [btn.get("callback_data") for row in
+                        (kb.get("inline_keyboard") or []) for btn in row]
+    check("menu admin ada tombol TopNod", "topnod" in _flat(kb_admin))
+    check("menu pembeli TANPA tombol TopNod", "topnod" not in _flat(kb_buyer))
+    check("menu tanpa chat_id TANPA tombol TopNod", "topnod" not in _flat(kb_none))
+
+
+def test_code_blocked():
+    reset()
+    make_tnod(status="tnod_queued")
+    blocked, _ = b._tnod_code_blocked(CODE1, orders_store)
+    check("kode order aktif diblokir", blocked)
+    blocked2, _ = b._tnod_code_blocked(CODE2, orders_store)
+    check("kode lain tidak diblokir", not blocked2)
+    reset()
+    make_tnod(status="done", tnod_done_at=now() - 3600)
+    blocked, why = b._tnod_code_blocked(CODE1, orders_store)
+    check("kode selesai <24 jam diblokir", blocked)
+    reset()
+    make_tnod(status="done", tnod_done_at=now() - 90000)
+    blocked, _ = b._tnod_code_blocked(CODE1, orders_store)
+    check("kode selesai >24 jam bebas", not blocked)
+    reset()
+    make_tnod(status="cancelled", tnod_done_at=now() - 100)
+    blocked, _ = b._tnod_code_blocked(CODE1, orders_store)
+    check("kode order batal tidak diblokir", not blocked)
+
+
+def test_today_count():
+    reset()
+    for i in range(3):
+        make_tnod(code="TRTN1_CODE%d" % i)
+    make_tnod(code="TRTN1_CANCEL", status="cancelled")
+    make_tnod(code="TRTN1_REFUND", status="refunded")
+    check("slot hari ini hitung 3 (batal/refund tidak dihitung)",
+          b._tnod_today_count(orders_store) == 3)
+
+
+def test_create_order():
+    reset()
+    o = b._tnod_create_order(BUYER, "pembeli", CODE1)
+    check("order baru status queued", o.get("status") == "tnod_queued")
+    check("order baru 10 reff Rp10.000",
+          o.get("quantity") == 10 and o.get("sell_total") == 10000)
+    check("order baru provider DANA", o.get("karuhun_provider") == "custom:dana-1")
+    check("order baru produk topnod", o.get("product") == "topnod")
+    check("order baru modal 0", o.get("modal_total") == 0)
+    o2 = b._tnod_create_order(BUYER, "pembeli", CODE2)
+    check("nomor antre naik", o2.get("tnod_no") == o.get("tnod_no") + 1)
+
+
+def test_advance_and_sweep():
+    reset()
+    a = make_tnod(code=CODE1, tnod_no=1)
+    c = make_tnod(code=CODE2, tnod_no=2)
+    nxt = b._tnod_advance()
+    check("advance buka giliran order pertama",
+          nxt and nxt["order_id"] == a["order_id"]
+          and a.get("status") == "tnod_pay_open"
+          and int(a.get("tnod_pay_until") or 0) > now())
+    check("advance kabari pembeli", any(
+        s[0] == BUYER and "Giliran kamu tiba" in (s[1] or "") for s in sent))
+    check("advance tidak buka order kedua selagi pertama pay_open",
+          c.get("status") == "tnod_queued")
+    check("advance tidak buka lagi kalau sudah ada pay_open",
+          b._tnod_advance() is None)
+    # Sweep: jendela bayar habis -> batal + giliran ke berikutnya.
+    a["tnod_pay_until"] = now() - 10
+    n = b.tnod_sweep_once()
+    check("sweep batalkan 1 order lewat waktu", n == 1
+          and a.get("status") == "cancelled")
+    check("sweep teruskan giliran ke antre berikutnya",
+          c.get("status") == "tnod_pay_open")
+    # Sweep tidak sentuh yang masih dalam jendela.
+    n2 = b.tnod_sweep_once()
+    check("sweep tidak sentuh pay_open dalam jendela", n2 == 0)
+
+
+def test_advance_blocked_by_active_and_pause():
+    reset()
+    make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
+    make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    check("advance tertahan kalau ada order dibayar",
+          b._tnod_advance() is None)
+    reset()
+    make_tnod(code=CODE1, tnod_no=1)
+    b._tnod_set_paused(True)
+    check("advance tertahan saat dijeda", b._tnod_advance() is None)
+    check("status dijeda terbaca", b._tnod_is_paused() is True)
+
+
+def test_mark_paid_no_mm():
+    reset()
+    o = make_tnod(status="awaiting_karuhun", karuhun_amount=10007)
+    b._tnod_mark_paid(o)
+    check("mark_paid status tnod_paid", o.get("status") == "tnod_paid")
+    check("mark_paid TIDAK panggil fulfill MM", fulfills == [])
+    check("mark_paid kabari pembeli", any(
+        s[0] == BUYER and "Pembayaran TopNod diterima" in (s[1] or "") for s in sent))
+    check("mark_paid kabari admin dengan tombol mulai", any(
+        s[0] == ADMIN and "Mulai kerjakan" in (s[1] or "") for s in sent))
+
+
+def test_fulfill_guard():
+    reset()
+    o = make_tnod(status="awaiting_admin", auto_paid=True)
+    ok = b._fulfill_paid_order_inner(o["order_id"], "karuhun")
+    check("fulfill TopNod ditolak", ok is False)
+
+
+def test_pay_with_balance_refused():
+    reset()
+    o = make_tnod(status="awaiting_payment_choice")
+    ok = b.pay_with_balance(BUYER, o["order_id"])
+    check("bayar saldo TopNod ditolak", ok is False)
+    check("bayar saldo TopNod kasih tahu pembeli", any(
+        s[0] == BUYER and "hanya bisa dibayar pakai QRIS" in (s[1] or "") for s in sent))
+
+
+def test_payment_choice_no_balance():
+    reset()
+    o = make_tnod(status="awaiting_payment_choice")
+    b.show_payment_choice(BUYER, o, orders_store)
+    _text = sent[-1][1] if sent else ""
+    _kb = sent[-1][2] if sent else {}
+    _cbs = [btn.get("callback_data") for row in
+            (_kb.get("inline_keyboard") or []) for btn in row]
+    check("pilihan bayar TopNod TANPA saldo", "Bayar pakai Saldo" not in _text
+          and not any((c or "").startswith("pay:balance:") for c in _cbs))
+    reset()
+    g = make_gsuite(status="awaiting_payment_choice")
+    b.show_payment_choice(BUYER, g, orders_store)
+    _text = sent[-1][1] if sent else ""
+    check("pilihan bayar GSuite tetap ada saldo", "Bayar pakai Saldo" in _text)
+
+
+def test_karuhun_provider_override():
+    reset()
+    o = make_tnod()
+    b.karuhun_create_transaction(o)
+    check("create Karuhun TopNod pakai provider DANA",
+          karuhun_bodies and karuhun_bodies[-1].get("provider") == "custom:dana-1")
+    g = make_gsuite(status="awaiting_payment_choice")
+    b.karuhun_create_transaction(g)
+    check("create Karuhun GSuite tetap ShopeePay",
+          karuhun_bodies and karuhun_bodies[-1].get("provider") == "shopee:shopee-1")
+    check("provider global tidak berubah",
+          b.get_karuhun_provider() == "shopee:shopee-1")
+
+
+def test_pay_flow():
+    reset()
+    o = make_tnod(status="tnod_pay_open", tnod_pay_until=now() + 600)
+    b._tnod_pay(BUYER, o["order_id"])
+    check("pay panggil buat QRIS", show_qris_calls == [o["order_id"]])
+    check("pay set provider DANA", o.get("karuhun_provider") == "custom:dana-1")
+    check("pay sukses status awaiting_karuhun", o.get("status") == "awaiting_karuhun")
+    # Gagal buat QRIS -> kembali ke pay_open, bisa coba lagi.
+    reset()
+    o = make_tnod(status="tnod_pay_open", tnod_pay_until=now() + 600)
+    show_qris_result[0] = False
+    b._tnod_pay(BUYER, o["order_id"])
+    check("pay gagal kembali ke pay_open", o.get("status") == "tnod_pay_open")
+    # Jendela habis -> batal + advance.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() - 5, tnod_no=1)
+    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_pay(BUYER, a["order_id"])
+    check("pay lewat waktu batalkan order", a.get("status") == "cancelled")
+    check("pay lewat waktu teruskan giliran", c.get("status") == "tnod_pay_open")
+
+
+def test_cancel_flow():
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_queued", tnod_no=1)
+    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_cancel(BUYER, a["order_id"])
+    check("batal antre status cancelled", a.get("status") == "cancelled")
+    check("batal antre teruskan giliran", c.get("status") == "tnod_pay_open")
+    # Batal saat QRIS sudah dibuat: cek bayar dulu, batalkan order INI.
+    reset()
+    a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1,
+                  karuhun_amount=10007)
+    check_paid_result[:] = ["unpaid", None]
+    b._tnod_cancel(BUYER, a["order_id"])
+    check("batal QRIS belum bayar -> cancelled", a.get("status") == "cancelled")
+    check("batal QRIS pudar QR", fades == [(BUYER, a["order_id"])])
+    reset()
+    a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1,
+                  karuhun_amount=10007)
+    check_paid_result[:] = ["paid", "tx1"]
+    b._tnod_cancel(BUYER, a["order_id"])
+    check("batal QRIS sudah bayar ditolak", a.get("status") == "awaiting_karuhun")
+
+
+def test_handle_expired():
+    reset()
+    a = make_tnod(code=CODE1, status="awaiting_karuhun", tnod_no=1,
+                  karuhun_amount=10007)
+    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_handle_expired(a)
+    check("expired QRIS batalkan order", a.get("status") == "cancelled")
+    check("expired QRIS pudar QR", fades == [(BUYER, a["order_id"])])
+    check("expired QRIS teruskan giliran", c.get("status") == "tnod_pay_open")
+
+
+def test_late_payment_credit():
+    reset()
+    o = make_tnod(status="cancelled", karuhun_amount=10007)
+    ok = b._tnod_credit_late_payment(o, "tx-late")
+    check("bayar terlambat dikredit ke dompet", ok is True
+          and credits == [(BUYER, 10007, "TopNod %s (bayar terlambat/ganda)" % o["order_id"])])
+    check("bayar terlambat kabari pembeli", any(
+        s[0] == BUYER and "masuk ke dompet kamu" in (s[1] or "") for s in sent))
+    ok2 = b._tnod_credit_late_payment(o, "tx-late")
+    check("bayar terlambat idempoten (tidak dobel kredit)",
+          ok2 is False and len(credits) == 1)
+
+
+def test_admin_work_flow():
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
+    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_start(ADMIN, a["order_id"])
+    check("admin mulai -> working 0/10", a.get("status") == "tnod_working"
+          and a.get("tnod_progress") == 0)
+    check("admin mulai kabari pembeli", any(
+        s[0] == BUYER and "mulai mengerjakan" in (s[1] or "") for s in sent))
+    b._tnod_progress(ADMIN, a["order_id"])
+    check("progres +5 jadi 5/10", a.get("tnod_progress") == 5)
+    b._tnod_done(ADMIN, a["order_id"])
+    check("selesai ditolak kalau progres < 10", a.get("status") == "tnod_working")
+    b._tnod_progress(ADMIN, a["order_id"])
+    check("progres +5 jadi 10/10", a.get("tnod_progress") == 10)
+    b._tnod_done(ADMIN, a["order_id"])
+    check("selesai status done + stempel selesai",
+          a.get("status") == "done" and int(a.get("tnod_done_at") or 0) > 0)
+    check("selesai kabari pembeli", any(
+        s[0] == BUYER and "selesai! 10/10" in (s[1] or "") for s in sent))
+    check("selesai teruskan giliran", c.get("status") == "tnod_pay_open")
+
+
+def test_admin_refund():
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1, karuhun_amount=10007)
+    c = make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    b._tnod_refund_request(ADMIN, a["order_id"])
+    check("refund minta konfirmasi", a.get("tnod_refund_pending") is True
+          and any("Refund order TopNod" in (e[1] or "") for e in edits))
+    b._tnod_refund_confirm(ADMIN, a["order_id"])
+    check("refund konfirmasi status refunded",
+          a.get("status") == "refunded"
+          and a.get("refunded_via") == "admin_manual")
+    check("refund kabari pembeli transfer manual", any(
+        s[0] == BUYER and "transfer manual" in (s[1] or "") for s in sent))
+    check("refund teruskan giliran", c.get("status") == "tnod_pay_open")
+    # Refund tanpa konfirmasi dulu ditolak.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_paid", tnod_no=1)
+    b._tnod_refund_confirm(ADMIN, a["order_id"])
+    check("refund tanpa konfirmasi ditolak", a.get("status") == "tnod_paid")
+
+
+def test_has_completed_excludes_topnod():
+    reset()
+    make_tnod(status="done")
+    check("order TopNod selesai TIDAK habiskan promo GSuite",
+          b.has_completed_order(BUYER) is False)
+    make_gsuite(status="done")
+    check("order GSuite selesai tetap hitung promo",
+          b.has_completed_order(BUYER) is True)
+
+
+def test_input_code_flow():
+    reset()
+    state_store[str(ADMIN)] = {"input": "tnod_code"}
+    b.handle_input_state(ADMIN, "admin", "TRTN1_XYZABC")
+    check("input kode buat order antre", len(orders_store) == 1
+          and orders_store[0].get("status") == "tnod_pay_open")
+    check("input kode simpan kode", orders_store[0].get("tnod_code") == "TRTN1_XYZABC")
+    reset()
+    state_store[str(ADMIN)] = {"input": "tnod_code"}
+    b.handle_input_state(ADMIN, "admin", "KODE_SALAH")
+    check("input kode tanpa prefix ditolak", orders_store == []
+          and any("diawali TRTN1_" in (s[1] or "") for s in sent))
+    reset()
+    make_tnod(chat_id=ADMIN, code=CODE1, status="tnod_queued")
+    state_store[str(ADMIN)] = {"input": "tnod_code"}
+    b.handle_input_state(ADMIN, "admin", CODE2)
+    check("input kode kedua ditolak selagi ada order aktif", len(orders_store) == 1)
+
+
+def test_line_status():
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_working", tnod_no=1, tnod_progress=5)
+    make_tnod(code=CODE2, status="tnod_queued", tnod_no=2)
+    make_tnod(code="TRTN1_QQQQQQ", status="tnod_queued", tnod_no=3)
+    line = b._tnod_line_status(orders_store)
+    check("baris antrean format benar",
+          line == "Sedang mengerjakan orderan #1. Antrean: #2, #3.")
+
+
+def main():
+    install_stubs()
+    test_constants()
+    test_menu_admin_only()
+    test_code_blocked()
+    test_today_count()
+    test_create_order()
+    test_advance_and_sweep()
+    test_advance_blocked_by_active_and_pause()
+    test_mark_paid_no_mm()
+    test_fulfill_guard()
+    test_pay_with_balance_refused()
+    test_payment_choice_no_balance()
+    test_karuhun_provider_override()
+    test_pay_flow()
+    test_cancel_flow()
+    test_handle_expired()
+    test_late_payment_credit()
+    test_admin_work_flow()
+    test_admin_refund()
+    test_has_completed_excludes_topnod()
+    test_input_code_flow()
+    test_line_status()
+    print("%d passed, %d failed" % (len(PASS), len(FAIL)))
+    if FAIL:
+        print("FAILED: %s" % ", ".join(FAIL))
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
