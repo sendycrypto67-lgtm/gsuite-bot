@@ -7368,7 +7368,15 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         qty = PROMO10_FALLBACK_QTY
     text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe,
                                            is_new_user=is_new_user)
-    if dur == "1":
+    # Promo 10 pcs is live on this screen exactly when the promo price
+    # applies (regular_1d + 10 pcs + new user, same gate as
+    # sell_price_for_user). While it is live the 7 Hari upsell stays
+    # hidden: its numbers assume the normal Rp200 price, and 7 Hari has
+    # no 10 pcs quantity (minimum 20), so the button would promise 10
+    # accounts it cannot deliver.
+    promo10_active = (product_id in PROMO10_PRODUCTS
+                      and qty == PROMO10_QTY and is_new_user)
+    if dur == "1" and not promo10_active:
         # Upsell 7 Hari (Sendy 4 Des 2026): baris hemat di bawah
         # ringkasan 1 Hari; tombolnya di bawah (odur:7 membaca jumlah
         # dari draft yang disimpan di bawah, jadi jumlah ikut).
@@ -7401,7 +7409,7 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     if dur == "35" or (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
         rows.insert(3, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35",
                         "success" if dur == "35" else "primary")])
-    if dur == "1":
+    if dur == "1" and not promo10_active:
         # Upsell 7 Hari (Sendy 4 Des 2026): tombol pindah ke layar
         # order 7 Hari, tepat sebelum tombol Bayar.
         rows.insert(-1, [(UPSELL_7D_BUTTON, "odur:7", "success")])
