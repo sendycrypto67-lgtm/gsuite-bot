@@ -429,7 +429,7 @@ def test_lock_blocked_and_pause():
     check("kunci aktif saat ada order dibayar",
           holder and holder.get("kind") == "order")
     check("teks kunci kerja = admin mengerjakan",
-          "Admin sedang mengerjakan orderan lain, harap tunggu."
+          "⏳ Admin sedang mengerjakan orderan lain, harap tunggu ya."
           in b._tnod_lock_text(holder))
     o, reason = b._tnod_try_create_order(BUYER2, "p2", CODE2)
     check("create ditolak selagi kunci aktif", o is None and reason == "locked")
@@ -437,7 +437,7 @@ def test_lock_blocked_and_pause():
     make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600)
     holder = b._tnod_lock_holder()
     check("teks kunci bayar = sedang diorder orang lain",
-          "Sedang diorder orang lain, harap tunggu."
+          "⏳ Sedang diorder orang lain, harap tunggu ya."
           in b._tnod_lock_text(holder))
     reset()
     b._tnod_set_paused(True)
@@ -894,7 +894,7 @@ def test_no_queue_text():
     check("layar pembeli tanpa nomor antrean #N",
           not any(re.search(r"#\d", t) for t in _texts))
     check("intro terkunci tampilkan teks tunggu kerja",
-          any("Admin sedang mengerjakan orderan lain, harap tunggu." in t
+          any("⏳ Admin sedang mengerjakan orderan lain, harap tunggu ya." in t
               for t in _texts))
     check("intro terkunci tawarkan daftar tunggu",
           any("daftar tunggu" in t for t in _texts))
@@ -904,8 +904,96 @@ def test_no_queue_text():
               tnod_pay_until=now() + 600)
     b.show_tnod_intro(BUYER)
     check("intro terkunci tahap bayar tampilkan teks tunggu",
-          any("Sedang diorder orang lain, harap tunggu." in (e[1] or "")
+          any("⏳ Sedang diorder orang lain, harap tunggu ya." in (e[1] or "")
               for e in edits))
+    check("halaman terkunci tanpa S&K",
+          not any("Syarat & Ketentuan" in (e[1] or "") for e in edits))
+
+
+def test_locked_page_separate():
+    """Halaman terkunci TopNod (4 Des 2026, kata Sendy): halaman SENDIRI,
+    bukan tempelan di bawah S&K; selama terkunci S&K tidak bisa dibuka."""
+    # Tahap bayar: intro pengetuk lain -> halaman terkunci saja.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.show_tnod_intro(BUYER)
+    _t = edits[-1][1] if edits else ""
+    _kb = edits[-1][2] if edits else {}
+    check("halaman terkunci ada judul + emoji",
+          "🔒 TopNod x USDC (Spin) 🎡" in _t)
+    check("halaman terkunci tahap bayar teks baru",
+          "⏳ Sedang diorder orang lain, harap tunggu ya." in _t)
+    check("halaman terkunci ada baris daftar tunggu",
+          "👆 Ketuk tombol di bawah untuk ikut daftar tunggu, kamu akan "
+          "dikabari begitu giliran kamu tiba. 🔔" in _t)
+    check("halaman terkunci tanpa S&K",
+          "Syarat & Ketentuan" not in _t)
+    _join = [x for x in _flat_kb(_kb)
+             if x.get("callback_data") == "tnod_waitlist_join"]
+    check("halaman terkunci tombol Ikut Daftar Tunggu",
+          bool(_join) and _join[0].get("text") == "🎡 Ikut Daftar Tunggu")
+    check("halaman terkunci tanpa tombol Jasa Referral",
+          not [x for x in _flat_kb(_kb)
+               if x.get("callback_data") == "topnod_order"])
+    # Tahap admin kerjakan order berbayar: teks kunci beda.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_working",
+              tnod_progress=5)
+    b.show_tnod_intro(BUYER)
+    _t = edits[-1][1] if edits else ""
+    check("halaman terkunci tahap kerja teks baru",
+          "⏳ Admin sedang mengerjakan orderan lain, harap tunggu ya." in _t)
+    check("halaman terkunci tahap kerja tanpa S&K",
+          "Syarat & Ketentuan" not in _t)
+    # Tidak terkunci -> S&K tampil normal.
+    reset()
+    b.show_tnod_intro(BUYER)
+    check("tidak terkunci: S&K tampil normal",
+          any("Syarat & Ketentuan" in (e[1] or "") for e in edits))
+    # Pemegang kunci sendiri tetap lihat S&K (bukan halaman terkunci).
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.show_tnod_intro(BUYER2)
+    check("pemegang kunci sendiri tetap lihat S&K",
+          any("Syarat & Ketentuan" in (e[1] or "") for e in edits))
+    # Layar order saat terkunci -> halaman terkunci juga (bukan tempelan).
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.show_tnod_order(BUYER)
+    _t = edits[-1][1] if edits else ""
+    check("layar order terkunci jadi halaman terkunci",
+          "🔒 TopNod x USDC (Spin) 🎡" in _t
+          and "Syarat & Ketentuan" not in _t)
+    check("layar order terkunci tanpa teks order",
+          "10 referral = Rp10.000" not in _t)
+    # Sudah masuk daftar tunggu -> tanpa tombol gabung lagi.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b._tnod_join_waitlist(BUYER)
+    b.show_tnod_intro(BUYER)
+    _t = edits[-1][1] if edits else ""
+    _kb = edits[-1][2] if edits else {}
+    check("penunggu: halaman terkunci tanpa tombol gabung",
+          "Kamu sudah masuk daftar tunggu" in _t
+          and not [x for x in _flat_kb(_kb)
+                   if x.get("callback_data") == "tnod_waitlist_join"])
+    # Jalur callback (tombol menu / Jasa Referral) juga ke halaman terkunci.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.handle_callback(_cb(BETA, "topnod"))
+    check("callback topnod saat terkunci -> halaman terkunci",
+          bool(edits) and "🔒 TopNod x USDC (Spin) 🎡" in (edits[-1][1] or "")
+          and "Syarat & Ketentuan" not in (edits[-1][1] or ""))
+    edits[:] = []
+    b.handle_callback(_cb(BETA, "topnod_order"))
+    check("callback topnod_order saat terkunci -> halaman terkunci",
+          bool(edits) and "🔒 TopNod x USDC (Spin) 🎡" in (edits[-1][1] or "")
+          and "Syarat & Ketentuan" not in (edits[-1][1] or ""))
 
 
 def _photo_cache():
@@ -1086,6 +1174,7 @@ def main():
     test_has_completed_excludes_topnod()
     test_input_code_flow()
     test_no_queue_text()
+    test_locked_page_separate()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
