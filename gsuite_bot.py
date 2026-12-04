@@ -245,7 +245,7 @@ PROMO10_QTY = 10
 PROMO10_DURS = ("1",)
 PROMO10_PRODUCTS = ("regular_1d",)
 PROMO10_LABEL = "🔥 10 PROMO"
-PROMO10_LINE = "🔥 10 pcs PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!"
+PROMO10_LINE = "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!"
 PROMO10_REJECT_MSG = ("Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. "
                       "Silakan pilih 20 ke atas.")
 PROMO10_FALLBACK_QTY = 20
@@ -6303,16 +6303,14 @@ def has_completed_order(chat_id):
 
 def gsuite_quantities_for_user(chat_id, dur):
     """Daftar jumlah GSuite yang ditampilkan ke pengguna ini.
-    10 pcs HANYA untuk 1 Hari (Sendy 4 Des 2026): di durasi 3/7 Hari
-    tidak ada 10 pcs sama sekali untuk siapa pun (jumlah terkecil
-    20). Di durasi 1 Hari, 10 adalah promo pengguna baru — pembeli
-    lama tidak melihatnya."""
-    if dur in QTY10_FORBIDDEN_DURS:
-        return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
-    if dur in PROMO10_DURS and has_completed_order(chat_id):
-        return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
-    return list(GSUITE_QUANTITIES)
-    if dur in PROMO10_DURS and has_completed_order(chat_id):
+    10 pcs adalah promo pengguna baru (Regular 1 Hari). Sejak 4 Des
+    2026 08:18 WIB tombol 10 tetap tampil di SEMUA durasi Regular
+    untuk pengguna baru — mengetuknya di 3/7 Hari memindahkan durasi
+    ke 1 Hari (promo), bukan memesan 10 pcs di 3/7 Hari. Tombol 10
+    disembunyikan HANYA untuk pembeli lama (sudah pernah order
+    selesai), di semua durasi Regular. YouTube B (dur 35) tidak kena
+    aturan promo: jumlahnya tetap seperti dulu."""
+    if dur != "35" and has_completed_order(chat_id):
         return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
     return list(GSUITE_QUANTITIES)
 
@@ -7276,10 +7274,13 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
              "<i>* Fee payment akan ditampilkan di langkah berikutnya.</i>"]
     if is_new_user is None:
         is_new_user = not has_completed_order(chat_id)
-    # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026):
-    # baris promo hanya untuk pengguna baru di durasi 1 Hari; pembeli
-    # lama tidak melihatnya.
-    if dur in PROMO10_DURS and is_new_user:
+    # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026;
+    # teks diubah 4 Des 2026 08:18 WIB): baris promo HANYA tampil kalau
+    # promo benar-benar berlaku untuk order ini — gerbang yang sama
+    # seperti sell_price_for_user (Regular 1 Hari + 10 pcs + pengguna
+    # baru). Pengguna baru di 1 Hari x 20 tidak lagi melihatnya.
+    if (product_id in PROMO10_PRODUCTS and qty == PROMO10_QTY
+            and is_new_user):
         lines.append(PROMO10_LINE)
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
@@ -7338,6 +7339,14 @@ def _send_upsell_7d_after_delivery(order):
                  ]))
 
 
+def _default_order_dur(prefs):
+    """Durasi default layar order (Sendy 4 Des 2026): 7 Hari untuk
+    Regular (mendorong 7 Hari), 35 Hari untuk workspace YouTube B."""
+    if (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
+        return "35"
+    return "7"
+
+
 def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     """Ringkasan GSuite dengan tombol jumlah / durasi / tipe (edit pesan).
     Jumlah hanya pilihan tetap, ala supplier (tanpa Jumlah Lain)."""
@@ -7346,25 +7355,27 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     if qty is None:
         if draft.get("product") in DUR_TO_PRODUCT.values():
             qty = draft.get("quantity") or DEFAULT_GSUITE_QTY
-            dur = dur or draft.get("dur") or "1"
+            dur = dur or draft.get("dur") or _default_order_dur(prefs)
             tipe = tipe or draft.get("tipe") or prefs.get("tipe") or "urut"
         else:
             qty = DEFAULT_GSUITE_QTY
-            dur = dur or ("1" if (prefs.get("workspace") or "regular_1d") == "regular_1d" else "35")
+            dur = dur or _default_order_dur(prefs)
             tipe = tipe or prefs.get("tipe") or "urut"
     if dur is None:
-        dur = "1"
+        dur = _default_order_dur(prefs)
     if tipe is None:
         tipe = prefs.get("tipe") or "urut"
     # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026):
-    # pembeli lama (sudah pernah order selesai) tidak lagi melihat
-    # tombol 10 di durasi 1 Hari. Di durasi 3/7 Hari TIDAK ADA 10 pcs
-    # sama sekali untuk siapa pun (jumlah terkecil 20), jadi draft
-    # berisi 10 dinormalkan ke 20 untuk semua pengguna di sana, dan
-    # untuk pembeli lama di 1 Hari.
+    # 10 pcs TIDAK ADA di 3/7 Hari: draft berisi 10 di durasi 3/7
+    # PINDAH ke 1 Hari dengan jumlah tetap 10 (promo untuk pengguna
+    # baru), bukan diam-diam diubah ke 20 (diubah 4 Des 2026 08:18).
+    # Pembeli lama (sudah pernah order selesai) tidak lagi melihat
+    # tombol 10 di durasi apa pun, jadi draft lama berisi 10
+    # dinormalkan ke 20 untuk mereka.
     is_new_user = not has_completed_order(chat_id)
-    if qty == PROMO10_QTY and (dur in QTY10_FORBIDDEN_DURS
-                               or (dur in PROMO10_DURS and not is_new_user)):
+    if qty == PROMO10_QTY and dur in QTY10_FORBIDDEN_DURS:
+        dur = "1"
+    if qty == PROMO10_QTY and dur in PROMO10_DURS and not is_new_user:
         qty = PROMO10_FALLBACK_QTY
     text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe,
                                            is_new_user=is_new_user)
@@ -7378,27 +7389,34 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
                       and qty == PROMO10_QTY and is_new_user)
     if dur == "1" and not promo10_active:
         # Upsell 7 Hari (Sendy 4 Des 2026): baris hemat di bawah
-        # ringkasan 1 Hari; tombolnya di bawah (odur:7 membaca jumlah
-        # dari draft yang disimpan di bawah, jadi jumlah ikut).
+        # ringkasan 1 Hari. (Tombol "Lihat 7 Hari" yang dulu ada di
+        # bawah dihapus 4 Des 2026 08:18 — dobel dengan tombol 7 Hari
+        # di baris durasi.)
         text += "\n" + upsell_7d_nudge_text(qty)
     qrow = []
     for q in gsuite_quantities_for_user(chat_id, dur):
-        # Tombol 10 hanya berlabel PROMO kalau promo benar-benar
-        # berlaku (durasi 1 Hari + pengguna baru); di durasi 3/7 Hari
-        # itu tombol 10pcs biasa dengan harga normal.
-        if q == PROMO10_QTY and dur in PROMO10_DURS and is_new_user:
+        # Tombol 10 berlabel PROMO untuk pengguna baru di semua durasi
+        # Regular: mengetuknya di 3/7 Hari pindah ke 1 Hari (promo).
+        # YouTube B (dur 35) bukan promo: labelnya jumlah biasa.
+        if q == PROMO10_QTY and dur != "35" and is_new_user:
             label = ("✓ " + PROMO10_LABEL) if q == qty else PROMO10_LABEL
         else:
             label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
         qrow.append((label, "oq:%s" % q,
                      "success" if q == qty else "primary"))
-    rows = [qrow[:3], qrow[3:],
-            [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1",
-              "success" if dur == "1" else "primary"),
-             ("✓ 3 Hari" if dur == "3" else "3 Hari", "odur:3",
-              "success" if dur == "3" else "primary"),
-             ("✓ 7 Hari" if dur == "7" else "7 Hari", "odur:7",
-              "success" if dur == "7" else "primary")],
+    # Baris durasi (Sendy 4 Des 2026 08:18 WIB): kalau jumlah yang
+    # terpilih 10 pcs, hanya 1 Hari yang tampil — 10 pcs tidak ada
+    # di 3/7 Hari. Jumlah 20 ke atas: ketiga tombol muncul lagi.
+    if qty == PROMO10_QTY and dur == "1":
+        dur_row = [("✓ 1 Hari", "odur:1", "success")]
+    else:
+        dur_row = [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1",
+                    "success" if dur == "1" else "primary"),
+                   ("✓ 3 Hari" if dur == "3" else "3 Hari", "odur:3",
+                    "success" if dur == "3" else "primary"),
+                   ("✓ 7 Hari" if dur == "7" else "7 Hari", "odur:7",
+                    "success" if dur == "7" else "primary")]
+    rows = [qrow[:3], qrow[3:], dur_row,
             [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut",
               "success" if tipe == "urut" else "primary"),
              ("✓ Random" if tipe == "acak" else "Random", "otipe:acak",
@@ -7409,10 +7427,9 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     if dur == "35" or (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
         rows.insert(3, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35",
                         "success" if dur == "35" else "primary")])
-    if dur == "1" and not promo10_active:
-        # Upsell 7 Hari (Sendy 4 Des 2026): tombol pindah ke layar
-        # order 7 Hari, tepat sebelum tombol Bayar.
-        rows.insert(-1, [(UPSELL_7D_BUTTON, "odur:7", "success")])
+    # (Tombol "Lihat 7 Hari" di layar 1 Hari DIHAPUS 4 Des 2026 08:18:
+    # dobel dengan tombol 7 Hari di baris durasi, apalagi 7 Hari kini
+    # jadi durasi default. Baris hemat di atas tetap tampil.)
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": product_id, "quantity": qty,
                               "tipe": tipe, "dur": dur})
@@ -8460,7 +8477,7 @@ def create_order_and_show_qris(chat_id, username):
             and quantity == PROMO10_QTY):
         send_message(chat_id, QTY10_ONLY_1D_MSG)
         show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                          dur=draft.get("dur") or "1",
+                          dur=draft.get("dur") or "7",
                           tipe=draft.get("tipe") or "urut")
         return
     # Promo 10 pcs (Sendy, 2 Des 2026): pertahanan terakhir. 10 pcs
@@ -8471,7 +8488,7 @@ def create_order_and_show_qris(chat_id, username):
             and has_completed_order(chat_id)):
         send_message(chat_id, PROMO10_REJECT_MSG)
         show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                          dur=draft.get("dur") or "1",
+                          dur=draft.get("dur") or "7",
                           tipe=draft.get("tipe") or "urut")
         return
     if is_paused(product_id):
@@ -9731,29 +9748,29 @@ def handle_input_state(chat_id, username, text):
         # diketik manual di durasi 3/7 ditolak juga, bukan diam-diam
         # diubah.
         if (not is_hotmail and qty == PROMO10_QTY
-                and (draft.get("dur") or "1") in QTY10_FORBIDDEN_DURS):
+                and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS):
             send_message(chat_id, QTY10_ONLY_1D_MSG)
             clear_state(chat_id)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                              dur=draft.get("dur") or "1",
+                              dur=draft.get("dur") or "7",
                               tipe=draft.get("tipe") or "urut")
             return True
         # Promo 10 pcs (Sendy, 2 Des 2026): 10 yang diketik manual
         # oleh pembeli lama ditolak juga, bukan diam-diam diubah.
         if (not is_hotmail and qty == PROMO10_QTY
-                and (draft.get("dur") or "1") in PROMO10_DURS
+                and (draft.get("dur") or "7") in PROMO10_DURS
                 and has_completed_order(chat_id)):
             send_message(chat_id, PROMO10_REJECT_MSG)
             clear_state(chat_id)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                              dur=draft.get("dur") or "1",
+                              dur=draft.get("dur") or "7",
                               tipe=draft.get("tipe") or "urut")
             return True
         clear_state(chat_id)
         if is_hotmail:
             show_hotmail_order(chat_id, qty=qty)
         else:
-            show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "1",
+            show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
                               tipe=draft.get("tipe") or "urut")
         return True
     return False
@@ -10200,28 +10217,28 @@ def handle_callback(query):
         except ValueError:
             return
         draft = get_state(chat_id).get("draft") or {}
-        # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): tombol
-        # 10 dari keyboard lama yang masih tampil di HP pembeli
-        # ditolak di sini, sebelum layar jumlah dimuat ulang tanpa 10.
-        if qty == PROMO10_QTY and (draft.get("dur") or "1") in QTY10_FORBIDDEN_DURS:
-            send_message(chat_id, QTY10_ONLY_1D_MSG)
-            show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                              dur=draft.get("dur") or "1",
-                              tipe=draft.get("tipe") or "urut", message=msg)
-            return
         # Promo 10 pcs (Sendy, 2 Des 2026): tombol 10 dari keyboard
         # lama yang masih tampil di HP pembeli lama ditolak di sini,
-        # sebelum layar jumlah dimuat ulang tanpa 10.
-        if (qty == PROMO10_QTY and (draft.get("dur") or "1") in PROMO10_DURS
-                and has_completed_order(chat_id)):
+        # sebelum layar jumlah dimuat ulang tanpa 10. Penjaga ini
+        # dicek DULU supaya pembeli lama selalu mendapat pesan promo,
+        # di durasi apa pun.
+        if qty == PROMO10_QTY and has_completed_order(chat_id):
             send_message(chat_id, PROMO10_REJECT_MSG)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                              dur=draft.get("dur") or "1",
+                              dur=draft.get("dur") or "7",
+                              tipe=draft.get("tipe") or "urut", message=msg)
+            return
+        # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026 08:18 WIB):
+        # tombol 10 yang diketuk saat durasi 3/7 memindahkan durasi
+        # ke 1 Hari dengan jumlah tetap 10 (promo untuk pengguna
+        # baru), bukan ditolak.
+        if qty == PROMO10_QTY and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS:
+            show_gsuite_order(chat_id, qty=PROMO10_QTY, dur="1",
                               tipe=draft.get("tipe") or "urut", message=msg)
             return
         if qty == draft.get("quantity"):
             return
-        show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "1",
+        show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
                           tipe=draft.get("tipe") or "urut", message=msg)
         return
     if data.startswith("odur:"):
@@ -10251,7 +10268,7 @@ def handle_callback(query):
         if tipe == draft.get("tipe"):
             return
         show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
-                          dur=draft.get("dur") or "1", tipe=tipe,
+                          dur=draft.get("dur") or "7", tipe=tipe,
                           message=msg)
         return
     if data.startswith("ohq:"):
