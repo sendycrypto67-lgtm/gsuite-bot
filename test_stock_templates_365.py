@@ -84,7 +84,7 @@ EXPECTED_EMPTY = st.STOCK_EMPTY_TEMPLATES[337].replace(
     "{produk}", "GSuite Regular")
 check("empty: renders today's template with product filled",
       b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW)
-      == EXPECTED_EMPTY,
+      == EXPECTED_EMPTY + "\n\n" + b.STOCK_EMPTY_GXP_LINE,
       repr(b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW)))
 check("empty: no {produk} left, headline kept",
       "{produk}" not in b.format_stock_empty_broadcast(
@@ -149,7 +149,8 @@ check("empty fallback: old approved text when templates missing",
       b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW) == (
           "❌ STOK HABIS\n\n"
           "Stok GSuite Regular lagi habis, order belum bisa dulu ya.\n\n"
-          "Bot akan kabari begitu stok ready. Terima kasih! 🙏"))
+          "Bot akan kabari begitu stok ready. Terima kasih! 🙏"
+          + "\n\n" + b.STOCK_EMPTY_GXP_LINE))
 b.STOCK_EMPTY_TEMPLATES = _orig_empty
 b.STOCK_READY_TEMPLATES = []
 b.get_domains = lambda force=False: {"by_product": {}, "domains": []}
