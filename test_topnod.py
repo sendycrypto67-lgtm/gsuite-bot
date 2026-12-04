@@ -562,15 +562,35 @@ def _flat_kb(kb):
     return [btn for row in (kb.get("inline_keyboard") or []) for btn in row]
 
 
+def _jpeg_size(path):
+    """Dimensi JPEG tanpa PIL (VPS tidak punya PIL): baca marker SOF."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2):
+            h = int.from_bytes(data[i + 5:i + 7], "big")
+            w = int.from_bytes(data[i + 7:i + 9], "big")
+            return (w, h)
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        size = int.from_bytes(data[i + 2:i + 4], "big")
+        i += 2 + size
+    return None
+
+
 def test_tnod_banner_asset():
     check("konstanta TNOD_BANNER_FILE", bool(b.TNOD_BANNER_FILE))
     check("file banner TopNod ada", os.path.isfile(b.TNOD_BANNER_FILE))
-    try:
-        from PIL import Image
-    except ImportError:
-        return
-    im = Image.open(b.TNOD_BANNER_FILE)
-    check("banner TopNod 2736x912 (rasio 3:1)", im.size == (2736, 912))
+    check("banner TopNod 2736x912 (rasio 3:1)",
+          _jpeg_size(b.TNOD_BANNER_FILE) == (2736, 912))
 
 
 def test_menu_topnod_button_danger():
