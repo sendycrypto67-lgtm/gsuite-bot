@@ -1767,6 +1767,55 @@ def test_locked_page_race_text():
           and "semua penunggu dikabari bareng, siapa cepat dia dapat" in _t)
 
 
+def test_paused_ishoma_text():
+    """Teks jeda ISHOMA (Sendy, 4 Des 2026 17:41 WIB): semua jalur jeda
+    menampilkan "Admin sedang ISHOMA" + emoticon; teks lama "sedang
+    dijeda admin" tidak muncul lagi di mana pun."""
+    check("konstanta TNOD_PAUSED_TEXT berisi ISHOMA + emoticon",
+          "ISHOMA" in b.TNOD_PAUSED_TEXT
+          and "🕌" in b.TNOD_PAUSED_TEXT
+          and "🍽️" in b.TNOD_PAUSED_TEXT
+          and "sedang dijeda admin" not in b.TNOD_PAUSED_TEXT)
+    # Layar intro saat dijeda.
+    reset()
+    b._tnod_toggle_pause(ADMIN)
+    b.show_tnod_intro(BUYER)
+    _t = edits[-1][1] if edits else ""
+    check("intro dijeda tampilkan ISHOMA", "ISHOMA" in _t)
+    check("intro dijeda tanpa teks lama",
+          "sedang dijeda admin" not in _t)
+    # Layar order saat dijeda.
+    reset()
+    b._tnod_toggle_pause(ADMIN)
+    b.show_tnod_order(BUYER)
+    _t = edits[-1][1] if edits else ""
+    check("layar order dijeda tampilkan ISHOMA", "ISHOMA" in _t)
+    check("layar order dijeda tanpa teks lama",
+          "sedang dijeda admin" not in _t)
+    # Ketuk Order saat dijeda (topnod_buy).
+    reset()
+    b._tnod_toggle_pause(ADMIN)
+    b.handle_callback(_cb(BUYER, "topnod_buy"))
+    check("ketuk Order dijeda kirim ISHOMA",
+          any("ISHOMA" in (s[1] or "") for s in sent))
+    check("ketuk Order dijeda tanpa teks lama",
+          not any("sedang dijeda admin" in (s[1] or "") for s in sent))
+    # Ketik kode saat dijeda (jalur handle_input_state).
+    reset()
+    b._tnod_toggle_pause(ADMIN)
+    state_store[str(BUYER)] = {"input": "tnod_code"}
+    b.handle_input_state(BUYER, "pembeli", CODE1)
+    check("ketik kode dijeda kirim ISHOMA",
+          any("ISHOMA" in (s[1] or "") for s in sent))
+    check("ketik kode dijeda tanpa teks lama",
+          not any("sedang dijeda admin" in (s[1] or "") for s in sent))
+    # Sapuan akhir: di semua pesan yang terkirim/di-edit selama tes ini,
+    # teks lama tidak muncul sama sekali.
+    check("tidak ada teks lama di semua pesan tes jeda",
+          not any("sedang dijeda admin" in (s[1] or "") for s in sent)
+          and not any("sedang dijeda admin" in (e[1] or "") for e in edits))
+
+
 def _photo_cache():
     json_store[b._PHOTO_FILE_ID_CACHE] = {
         "banner.jpg": "fid-banner", "topnod_banner.jpg": "fid-tnod"}
@@ -1955,6 +2004,7 @@ def main():
     test_notify_all_waiters_race()
     test_silent_pause_resume()
     test_locked_page_race_text()
+    test_paused_ishoma_text()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
