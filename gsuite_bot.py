@@ -1039,6 +1039,107 @@ def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode
     return res
 
 
+def _photo_msg_file_id(message):
+    """file_id foto terbesar di sebuah pesan, atau None kalau pesannya
+    bukan foto. Dipakai untuk tahu foto apa yang sedang tampil di layar
+    (banner GSuite atau banner TopNod)."""
+    try:
+        photos = (message or {}).get("photo") or []
+        if photos:
+            return photos[-1].get("file_id")
+    except Exception:
+        pass
+    return None
+
+
+def _edit_message_media_upload(chat_id, message_id, path, caption=None,
+                               reply_markup=None, parse_mode=None):
+    """editMessageMedia dengan upload file baru (multipart attach://).
+    Dipakai kalau file_id foto belum tersimpan di cache."""
+    import mimetypes
+    import uuid
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        log("editMessageMedia: file tidak ada %s" % path)
+        return {"ok": False, "description": "file tidak ada: %s" % path}
+    except Exception as e:
+        log("editMessageMedia baca %s gagal: %s" % (path, e))
+        return {"ok": False, "description": str(e)}
+    filename = os.path.basename(path)
+    media = {"type": "photo", "media": "attach://" + filename}
+    if caption:
+        media["caption"] = caption
+    if parse_mode:
+        media["parse_mode"] = parse_mode
+    boundary = uuid.uuid4().hex
+    parts = []
+
+    def _field(name, value):
+        parts.append(("--" + boundary).encode())
+        parts.append(("Content-Disposition: form-data; name=\"%s\"" % name).encode())
+        parts.append(b"")
+        parts.append(value.encode() if isinstance(value, str) else value)
+
+    _field("chat_id", str(chat_id))
+    _field("message_id", str(message_id))
+    _field("media", json.dumps(media))
+    parts.append(("--" + boundary).encode())
+    parts.append(("Content-Disposition: form-data; name=\"%s\"; filename=\"%s\"" % (filename, filename)).encode())
+    parts.append(("Content-Type: %s" % (mimetypes.guess_type(filename)[0] or "image/jpeg")).encode())
+    parts.append(b"")
+    parts.append(data)
+    if reply_markup:
+        _field("reply_markup", json.dumps(reply_markup))
+    parts.append(("--" + boundary + "--").encode())
+    parts.append(b"")
+    body = b"\r\n".join(parts)
+    with _TG_CONN_LOCK:
+        return _tg_post("send", "editMessageMedia", body,
+                        "multipart/form-data; boundary=" + boundary, timeout=60)
+
+
+def edit_photo_media(chat_id, message_id, path, caption=None,
+                     reply_markup=None, parse_mode=None):
+    """Ganti foto sebuah pesan (editMessageMedia) ke file `path`.
+    Pakai file_id tersimpan kalau ada (tanpa upload ulang); kalau belum
+    ada, upload lalu simpan file_id-nya. 'message is not modified'
+    dianggap sukses. Gagal -> {"ok": False} supaya pemanggil fallback
+    ke edit caption saja."""
+    if not os.path.isfile(path):
+        return {"ok": False, "description": "file tidak ada: %s" % path}
+    cache = _load_photo_file_ids()
+    key = os.path.basename(path)
+    fid = cache.get(key)
+    if fid:
+        media = {"type": "photo", "media": fid}
+        if caption:
+            media["caption"] = caption
+        if parse_mode:
+            media["parse_mode"] = parse_mode
+        params = {"chat_id": chat_id, "message_id": message_id, "media": media}
+        if reply_markup:
+            params["reply_markup"] = reply_markup
+        res = tg_call("editMessageMedia", params)
+        if res.get("ok"):
+            return res
+        if "message is not modified" in (res.get("description") or ""):
+            return {"ok": True, "description": "not modified"}
+        log("editMessageMedia file_id gagal, coba upload: %s" % res.get("description"))
+    res = _edit_message_media_upload(chat_id, message_id, path, caption,
+                                     reply_markup, parse_mode)
+    if res.get("ok"):
+        fid2 = _photo_file_id_from_result(res)
+        if fid2:
+            cache[key] = fid2
+            _save_photo_file_ids(cache)
+        return res
+    if "message is not modified" in (res.get("description") or ""):
+        return {"ok": True, "description": "not modified"}
+    return res
+
+
 def send_document(chat_id, path, caption=None):
     # (audit 2 Des 2026, S21): sama seperti send_photo — file hilang
     # balik {"ok": False}, bukan exception.
@@ -1114,12 +1215,12 @@ def main_menu_keyboard(chat_id=None):
     ]
     # TopNod BETA KHUSUS ADMIN (Sendy 4 Des 2026): tombol khas TopNod
     # di antara Settings dan Refresh Stok, HANYA untuk admin.
-    # (Bot API tidak punya gaya tombol ungu; tombol tampil tanpa warna
-    # khusus + emoji 🎡 supaya beda dari tombol hijau/biru lain.)
+    # Warna: ungu TIDAK ADA di Bot API (hanya primary/success/danger);
+    # Sendy pilih MERAH (danger) 14:37 WIB sebagai warna khas TopNod.
     if chat_id is not None:
         try:
             if ADMIN_CHAT_ID and int(chat_id) == ADMIN_CHAT_ID:
-                rows.append([("🎡 TopNod x USDC (Spin)", "topnod")])
+                rows.append([("🎡 TopNod x USDC (Spin)", "topnod", "danger")])
         except Exception:
             pass
     rows.append([("↻ Refresh Stok", "stock", "primary")])
@@ -6553,6 +6654,10 @@ def welcome_text(chat_id, username, products):
 
 
 BANNER_FILE = os.path.join(BASE_DIR, "banner.jpg")
+# Banner layar TopNod (4 Des 2026, kata Sendy): gambar TopNod
+# "Prize Pool Boosted to 80,000 USDC", 2736x912 sama seperti banner
+# GSuite, teks bawah TIDAK di-crop (sisi diisi perpanjangan kolom tepi).
+TNOD_BANNER_FILE = os.path.join(BASE_DIR, "topnod_banner.jpg")
 
 
 # ---------------- JASA REFERRAL TOPNOD — BETA KHUSUS ADMIN ----------------
@@ -6771,11 +6876,29 @@ def show_tnod_intro(chat_id, message=None):
         text += "\n⏸ Fitur TopNod sedang dijeda admin, belum bisa order."
     rows = []
     if not _paused:
-        rows.append([("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order")])
+        rows.append([("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order", "danger")])
     if _tnod_active_for_buyer(orders, chat_id):
         rows.append([("📋 Lihat Antrean Saya", "topnod_status")])
     rows.append([("« Kembali ke Menu", "menu")])
-    edit_nav(chat_id, message, text, inline_keyboard(rows))
+    kb = inline_keyboard(rows)
+    # Banner TopNod (4 Des 2026, kata Sendy): masuk layar TopNod ->
+    # fotonya diganti ke banner TopNod. Kalau fotonya sudah banner
+    # TopNod, cukup edit caption. Tanpa pesan foto (mis. habis ketik
+    # kode), jalurnya tetap teks seperti sebelumnya.
+    if message and message.get("photo"):
+        cur = _photo_msg_file_id(message)
+        cache = _load_photo_file_ids()
+        if cur and cur == cache.get(os.path.basename(TNOD_BANNER_FILE)):
+            edit_nav(chat_id, message, text, kb)
+            return
+        res = edit_photo_media(chat_id, message["message_id"],
+                               TNOD_BANNER_FILE, caption=text,
+                               reply_markup=kb)
+        if res.get("ok") and "not modified" not in (res.get("description") or ""):
+            return
+        log("tnod intro ganti foto gagal (%s), fallback caption"
+            % res.get("description"))
+    edit_nav(chat_id, message, text, kb)
 
 
 def show_tnod_order(chat_id, message=None):
@@ -7329,6 +7452,20 @@ def show_menu(chat_id, username, message=None, force=False):
     products = get_products(force=force)
     text = welcome_text(chat_id, username, products)
     if message and len(text) <= 1024:
+        # Kalau pesan ini masih foto banner TopNod (habis dari layar
+        # TopNod), kembalikan fotonya ke banner GSuite.
+        if message.get("photo"):
+            cur = _photo_msg_file_id(message)
+            cache = _load_photo_file_ids()
+            if cur and cur == cache.get(os.path.basename(TNOD_BANNER_FILE)):
+                res = edit_photo_media(chat_id, message["message_id"],
+                                       BANNER_FILE, caption=text,
+                                       reply_markup=main_menu_keyboard(chat_id),
+                                       parse_mode="HTML")
+                if res.get("ok") and "not modified" not in (res.get("description") or ""):
+                    return res
+                log("menu kembalikan foto gagal (%s), fallback caption"
+                    % res.get("description"))
         res = edit_nav(chat_id, message, text,
                        reply_markup=main_menu_keyboard(chat_id), parse_mode="HTML",
                        fallback_send=False)
