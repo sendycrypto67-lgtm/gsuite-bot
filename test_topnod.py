@@ -1,5 +1,6 @@
-"""Tests for Jasa Referral TopNod (Sendy, 4 Des 2026) — VERSI BETA KHUSUS
-ADMIN, SISTEM 1-1 + KUNCI + NOTIFIKASI (gantikan antrean 4 Des 2026
+"""Tests for Jasa Referral TopNod (Sendy, 4 Des 2026) — DIBUKA UNTUK UMUM
+4 Des 2026 16:34 WIB (sebelumnya beta khusus admin + @modularbase).
+SISTEM 1-1 + KUNCI + NOTIFIKASI (gantikan antrean 4 Des 2026
 15:08 WIB): hanya 1 order aktif, kunci dipegang dari masuk menu bayar
 sampai selesai/batal/waktu habis, penunggu dikabari satu per satu (FCFS,
 jendela 15 menit), 1 kode = 1 order per 24 jam (reset 24 jam setelah
@@ -274,43 +275,90 @@ def _cb(chat_id, data):
             "message": {"message_id": 1, "chat": {"id": chat_id}}}
 
 
-def test_beta_access():
-    """Beta tester @modularbase boleh pakai alur pembeli, panel admin
-    TETAP hanya admin (Sendy, 4 Des 2026 15:35 WIB)."""
+def test_public_access():
+    """DIBUKA UNTUK UMUM (Sendy, 4 Des 2026 16:34 WIB): pembeli biasa
+    boleh pakai SEMUA gate alur pembeli TopNod; admin + @modularbase
+    tetap bisa; panel admin TETAP hanya admin."""
     reset()
-    check("beta tester boleh pakai TopNod", b._tnod_can_use(BETA))
+    check("pembeli biasa boleh pakai TopNod", b._tnod_can_use(BUYER))
+    check("beta tester tetap boleh pakai TopNod", b._tnod_can_use(BETA))
     check("admin tetap boleh pakai TopNod", b._tnod_can_use(ADMIN))
-    check("pembeli biasa TIDAK boleh pakai TopNod", not b._tnod_can_use(BUYER))
-    check("beta tester ada di allowlist",
-          BETA in b.TNOD_BETA_CHAT_IDS and 5310306538 in b.TNOD_BETA_CHAT_IDS)
+    check("flag buka-untuk-umum aktif", b.TNOD_OPEN_TO_PUBLIC is True)
     _flat = lambda kb: [btn.get("callback_data") for row in
                         (kb.get("inline_keyboard") or []) for btn in row]
-    check("menu beta ada tombol TopNod",
+    check("menu pembeli biasa ADA tombol TopNod",
+          "topnod" in _flat(b.main_menu_keyboard(BUYER)))
+    check("menu beta tetap ada tombol TopNod",
           "topnod" in _flat(b.main_menu_keyboard(BETA)))
-    check("menu pembeli biasa TANPA tombol TopNod",
-          "topnod" not in _flat(b.main_menu_keyboard(BUYER)))
-    # Callback intro: beta boleh masuk, pembeli biasa ditolak.
+    # Gate 1 — intro/S&K: pembeli biasa bisa buka.
     reset()
-    b.handle_callback(_cb(BETA, "topnod"))
-    check("beta bisa buka intro TopNod",
+    b.handle_callback(_cb(BUYER, "topnod"))
+    check("pembeli biasa bisa buka intro TopNod",
           any("TopNod" in (e[1] or "") for e in edits)
           and not any("Fitur ini belum tersedia." in (s[1] or "")
                       for s in sent))
+    # Gate 2 — layar order: topnod_order bisa dibuka.
     reset()
-    b.handle_callback(_cb(BUYER, "topnod"))
-    check("pembeli biasa ditolak buka intro TopNod",
-          any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
-    # Alur order beta: topnod_buy -> ketik kode -> order pay_open (kunci).
+    b.handle_callback(_cb(BUYER, "topnod_order"))
+    check("pembeli biasa bisa buka layar order",
+          bool(edits)
+          and not any("Fitur ini belum tersedia." in (s[1] or "")
+                      for s in sent))
+    # Gate 3 — buy/input kode: topnod_buy -> ketik kode -> order pay_open.
     reset()
-    b.handle_callback(_cb(BETA, "topnod_buy"))
-    check("beta bisa masuk input kode",
-          (state_store.get(str(BETA)) or {}).get("input") == "tnod_code")
-    b.handle_input_state(BETA, "tester", CODE1)
-    check("beta bisa buat order pay_open (kunci)",
+    b.handle_callback(_cb(BUYER, "topnod_buy"))
+    check("pembeli biasa bisa masuk input kode",
+          (state_store.get(str(BUYER)) or {}).get("input") == "tnod_code")
+    b.handle_input_state(BUYER, "pembeli", CODE1)
+    check("pembeli biasa bisa buat order pay_open (kunci)",
           len(orders_store) == 1
           and orders_store[0].get("status") == "tnod_pay_open"
-          and orders_store[0].get("buyer_chat_id") == BETA)
+          and orders_store[0].get("buyer_chat_id") == BUYER)
+    # Gate 4 — status: topnod_status bisa dibuka.
+    b.handle_callback(_cb(BUYER, "topnod_status"))
+    check("pembeli biasa bisa buka status TopNod",
+          any("Order TopNod Saya" in (e[1] or "") for e in edits)
+          and not any("Fitur ini belum tersedia." in (s[1] or "")
+                      for s in sent))
+    # Gate 5 — bayar QRIS: topnod_pay lolos gate (QRIS dibuat, stubbed).
+    _oid = orders_store[0]["order_id"]
+    b.handle_callback(_cb(BUYER, "topnod_pay:%s" % _oid))
+    check("pembeli biasa bisa ketuk Bayar via QRIS (lolos gate)",
+          orders_store[0].get("status") == "awaiting_karuhun"
+          and not any("Fitur ini belum tersedia." in (s[1] or "")
+                      for s in sent))
+    # Gate 6 — batal: topnod_cancel lolos gate, order batal.
+    b.handle_callback(_cb(BUYER, "topnod_cancel:%s" % _oid))
+    check("pembeli biasa bisa batalkan order TopNod",
+          orders_store[0].get("status") == "cancelled"
+          and not any("Fitur ini belum tersedia." in (s[1] or "")
+                      for s in sent))
+    # Gate 7 — daftar tunggu: saat terkunci orang lain, pembeli gabung.
+    reset()
+    make_tnod(chat_id=BUYER2, code=CODE2, status="tnod_pay_open",
+              tnod_pay_until=now() + 600)
+    b.handle_callback(_cb(BUYER, "tnod_waitlist_join"))
+    check("pembeli biasa bisa gabung daftar tunggu",
+          len(b._tnod_waitlist()) == 1
+          and b._tnod_waitlist()[0].get("chat_id") == BUYER
+          and not any("Fitur ini belum tersedia." in (s[1] or "")
+                      for s in sent))
+    # tnod_intro: pembeli biasa bisa buka (dulu ditolak saat beta).
+    reset()
+    b.handle_callback(_cb(BUYER, "tnod_intro"))
+    check("tnod_intro pembeli biasa bisa buka intro",
+          not any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
     # Panel admin TETAP hanya admin.
+    reset()
+    b.handle_callback(_cb(BUYER, "topnod_admin"))
+    check("pembeli biasa ditolak buka panel admin",
+          any("Hanya admin yang bisa membuka panel TopNod." in (s[1] or "")
+              for s in sent))
+    reset()
+    b.handle_callback(_cb(BUYER, "topnod_pause"))
+    check("pembeli biasa ditolak jeda TopNod",
+          any("Hanya admin yang bisa jeda TopNod." in (s[1] or "")
+              for s in sent))
     reset()
     b.handle_callback(_cb(BETA, "topnod_admin"))
     check("beta tester ditolak buka panel admin",
@@ -335,14 +383,16 @@ def test_beta_access():
           or any("Panel Admin" in (s[1] or "") for s in sent))
 
 
-def test_menu_admin_only():
+def test_menu_topnod_button():
+    """Tombol TopNod di menu utama (dibuka untuk umum 4 Des 2026):
+    admin + pembeli biasa ada tombolnya; tanpa chat_id tetap tidak ada."""
     kb_admin = b.main_menu_keyboard(ADMIN)
     kb_buyer = b.main_menu_keyboard(BUYER)
     kb_none = b.main_menu_keyboard()
     _flat = lambda kb: [btn.get("callback_data") for row in
                         (kb.get("inline_keyboard") or []) for btn in row]
     check("menu admin ada tombol TopNod", "topnod" in _flat(kb_admin))
-    check("menu pembeli TANPA tombol TopNod", "topnod" not in _flat(kb_buyer))
+    check("menu pembeli ADA tombol TopNod", "topnod" in _flat(kb_buyer))
     check("menu tanpa chat_id TANPA tombol TopNod", "topnod" not in _flat(kb_none))
 
 
@@ -1118,11 +1168,11 @@ def test_tnod_intro_button():
     check("tnod_intro penunggu hold aktif buka intro S&K",
           any("Syarat & Ketentuan" in (e[1] or "") for e in edits)
           and not any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
-    # Pembeli biasa (bukan beta) -> tetap ditolak.
+    # Pembeli biasa (dibuka untuk umum) -> bisa buka intro.
     reset()
     b.handle_callback(_cb(BUYER, "tnod_intro"))
-    check("tnod_intro pembeli biasa tetap ditolak",
-          any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
+    check("tnod_intro pembeli biasa bisa buka intro",
+          not any("Fitur ini belum tersedia." in (s[1] or "") for s in sent))
     # Hold habis + kunci dipegang orang lain -> halaman terkunci.
     reset()
     b._tnod_join_waitlist(BETA)
@@ -1610,8 +1660,8 @@ def test_menu_keeps_gsuite_photo():
 def main():
     install_stubs()
     test_constants()
-    test_menu_admin_only()
-    test_beta_access()
+    test_menu_topnod_button()
+    test_public_access()
     test_code_blocked()
     test_today_count()
     test_create_order()
