@@ -1822,29 +1822,44 @@ WAITER2 = 967428493
 
 
 def test_tnod_closed():
-    """Penutupan HALUS TopNod (Sendy, 4 Des 2026 18:30 WIB): tombol
-    menu TETAP ADA, pembeli umum lihat "tidak tersedia" (JANGAN kata
-    "ditutup"), penunggu lihat "slot 5/5 penuh" (kesan hari ini saja
-    habis), daftar tunggu TIDAK dikosongkan, TIDAK ADA pesan proaktif
-    ke penunggu saat tutup dipasang maupun saat jeda dibuka, tidak ada
-    order baru lewat jalur apa pun (menu, Order, kode, Bayar),
-    GSuite tidak terganggu, tutup bisa dibuka lagi tanpa deploy."""
-    check("teks tutup umum berisi tidak tersedia",
-          "tidak tersedia" in b.TNOD_CLOSED_TEXT)
-    check("teks tutup umum TANPA kata ditutup",
+    """Penutupan TopNod (Sendy, 4 Des 2026 18:30 WIB, revisi 19:01 WIB):
+    tombol menu TETAP ADA, SEMUA orang (pembeli umum maupun penunggu)
+    lihat teks "dilarang" yang SAMA — alasan teguran spam & melanggar
+    kebijakan Bot Farm — daftar tunggu TIDAK dikosongkan, TIDAK ADA
+    pesan proaktif ke penunggu saat tutup dipasang maupun saat jeda
+    dibuka, tidak ada order baru lewat jalur apa pun (menu, Order,
+    kode, Bayar), banner tertutup (silang merah) terpasang, GSuite
+    tidak terganggu, tutup bisa dibuka lagi tanpa deploy."""
+    check("teks tutup berisi dilarang",
+          "dilarang" in b.TNOD_CLOSED_TEXT
+          and "❌" in b.TNOD_CLOSED_TEXT)
+    check("teks tutup berisi alasan spam & Bot Farm",
+          "spam" in b.TNOD_CLOSED_TEXT
+          and "Bot Farm" in b.TNOD_CLOSED_TEXT)
+    check("teks tutup TANPA kata ditutup",
           "ditutup" not in b.TNOD_CLOSED_TEXT.lower())
-    check("teks tutup penunggu berisi slot 5/5 penuh",
-          "5/5" in b.TNOD_CLOSED_FULL_TEXT
-          and "sudah penuh" in b.TNOD_CLOSED_FULL_TEXT)
-    check("teks tutup penunggu TANPA kata ditutup",
-          "ditutup" not in b.TNOD_CLOSED_FULL_TEXT.lower())
+    # Penunggu dan pembeli umum lihat teks yang SAMA saat tertutup.
+    reset()
+    b._tnod_join_waitlist(WAITER1)
+    check("teks tutup penunggu SAMA dengan pembeli umum",
+          b._tnod_closed_text(WAITER1) == b._tnod_closed_text(BUYER)
+          == b.TNOD_CLOSED_TEXT)
+    # Banner tertutup (silang merah) sudah disiapkan.
+    _closed_banner = os.path.join(os.path.dirname(b.TNOD_BANNER_FILE),
+                                  "topnod_banner_closed.jpg")
+    check("file banner tertutup ada", os.path.isfile(_closed_banner))
+    check("banner tertutup 2736x912 (rasio 3:1)",
+          _jpeg_size(_closed_banner) == (2736, 912))
+    check("banner tertutup beda dari banner asli",
+          open(_closed_banner, "rb").read()
+          != open(b.TNOD_BANNER_FILE, "rb").read())
     # Pembeli umum ketuk tombol menu saat tertutup.
     reset()
     b._tnod_set_closed(True)
     b.handle_callback(_cb(BUYER, "topnod"))
     _t = edits[-1][1] if edits else ""
-    check("pembeli umum ketuk TopNod tertutup lihat tidak tersedia",
-          "tidak tersedia" in _t)
+    check("pembeli umum ketuk TopNod tertutup lihat dilarang",
+          "dilarang" in _t)
     check("pembeli umum ketuk TopNod tertutup tanpa kata ditutup",
           "ditutup" not in _t.lower())
     check("pembeli umum ketuk TopNod tertutup tidak ada order",
@@ -1858,8 +1873,8 @@ def test_tnod_closed():
     b._tnod_set_closed(True)
     b.handle_callback(_cb(WAITER1, "topnod"))
     _t = edits[-1][1] if edits else ""
-    check("penunggu ketuk TopNod tertutup lihat slot 5/5 penuh",
-          "5/5" in _t and "sudah penuh" in _t)
+    check("penunggu ketuk TopNod tertutup lihat dilarang (sama)",
+          "dilarang" in _t)
     check("penunggu ketuk TopNod tertutup tanpa kata ditutup",
           "ditutup" not in _t.lower())
     check("penunggu ketuk TopNod tertutup daftar tunggu tetap ada",
@@ -1871,8 +1886,8 @@ def test_tnod_closed():
     b._tnod_join_waitlist(WAITER1)
     b._tnod_set_closed(True)
     b.handle_callback(_cb(WAITER1, "topnod_buy"))
-    check("penunggu ketuk Order tertutup kirim slot 5/5 penuh",
-          any("5/5" in (s[1] or "") and "sudah penuh" in (s[1] or "")
+    check("penunggu ketuk Order tertutup kirim dilarang (sama)",
+          any("dilarang" in (s[1] or "")
               for s in sent if s[0] == WAITER1))
     check("penunggu ketuk Order tertutup tidak ada entry/order",
           b._tnod_entry() is None and orders_store == [])
@@ -1882,8 +1897,8 @@ def test_tnod_closed():
     reset()
     b._tnod_set_closed(True)
     b.handle_callback(_cb(BUYER, "topnod_buy"))
-    check("pembeli umum ketuk Order tertutup kirim tidak tersedia",
-          any("tidak tersedia" in (s[1] or "")
+    check("pembeli umum ketuk Order tertutup kirim dilarang",
+          any("dilarang" in (s[1] or "")
               for s in sent if s[0] == BUYER))
     check("pembeli umum ketuk Order tertutup tidak ada entry/order",
           b._tnod_entry() is None and orders_store == [])
@@ -1892,15 +1907,15 @@ def test_tnod_closed():
     b._tnod_set_closed(True)
     b.handle_callback(_cb(BUYER, "topnod_order"))
     _t = edits[-1][1] if edits else ""
-    check("layar order tertutup tampilkan tidak tersedia",
-          "tidak tersedia" in _t)
+    check("layar order tertutup tampilkan dilarang",
+          "dilarang" in _t)
     # Ketik kode saat tertutup (jalur handle_input_state).
     reset()
     b._tnod_set_closed(True)
     state_store[str(BUYER)] = {"input": "tnod_code"}
     b.handle_input_state(BUYER, "pembeli", CODE1)
-    check("ketik kode tertutup kirim tidak tersedia",
-          any("tidak tersedia" in (s[1] or "") for s in sent))
+    check("ketik kode tertutup kirim dilarang",
+          any("dilarang" in (s[1] or "") for s in sent))
     check("ketik kode tertutup tidak ada order",
           orders_store == [])
     # _tnod_try_create_order atomik menolak saat tertutup.
@@ -1916,8 +1931,8 @@ def test_tnod_closed():
     _o = make_tnod(chat_id=BUYER, code=CODE1, status="tnod_pay_open")
     b._tnod_set_closed(True)
     b.handle_callback(_cb(BUYER, "topnod_pay:" + _o["order_id"]))
-    check("ketuk Bayar tertutup kirim tidak tersedia",
-          any("tidak tersedia" in (s[1] or "")
+    check("ketuk Bayar tertutup kirim dilarang",
+          any("dilarang" in (s[1] or "")
               for s in sent if s[0] == BUYER))
     check("ketuk Bayar tertutup tidak buat QRIS",
           show_qris_calls == [])
