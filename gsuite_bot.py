@@ -6917,7 +6917,7 @@ def show_tnod_order(chat_id, message=None):
     elif _today >= TNOD_DAILY_MAX:
         text += "\n\nSlot hari ini sudah penuh, coba lagi besok."
     else:
-        rows.append([("🎡 Order 10 Reff — Rp10.000", "topnod_buy")])
+        rows.append([("🎡 Order 10 Reff — Rp10.000", "topnod_buy", "danger")])
     rows.append([("« Kembali", "topnod")])
     edit_nav(chat_id, message, text, inline_keyboard(rows))
 
