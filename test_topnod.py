@@ -134,6 +134,17 @@ def fake_get_karuhun_provider():
     return "shopee:shopee-1"
 
 
+tg_calls = []    # (method, params) via tg_call
+
+
+def fake_tg_call(method, params=None, timeout=30):
+    tg_calls.append((method, params or {}))
+    if method == "editMessageMedia":
+        return {"ok": True, "result": {"message_id": 5,
+                                        "photo": [{"file_id": "fid-new"}]}}
+    return {"ok": True, "result": {}}
+
+
 def fake_load_json(path, default):
     return json_store.get(path, default)
 
@@ -542,6 +553,126 @@ def test_line_status():
           line == "Sedang mengerjakan orderan #1. Antrean: #2, #3.")
 
 
+def _photo_cache():
+    json_store[b._PHOTO_FILE_ID_CACHE] = {
+        "banner.jpg": "fid-banner", "topnod_banner.jpg": "fid-tnod"}
+
+
+def _flat_kb(kb):
+    return [btn for row in (kb.get("inline_keyboard") or []) for btn in row]
+
+
+def test_tnod_banner_asset():
+    check("konstanta TNOD_BANNER_FILE", bool(b.TNOD_BANNER_FILE))
+    check("file banner TopNod ada", os.path.isfile(b.TNOD_BANNER_FILE))
+    try:
+        from PIL import Image
+    except ImportError:
+        return
+    im = Image.open(b.TNOD_BANNER_FILE)
+    check("banner TopNod 2736x912 (rasio 3:1)", im.size == (2736, 912))
+
+
+def test_menu_topnod_button_danger():
+    kb = b.main_menu_keyboard(ADMIN)
+    btn = [x for x in _flat_kb(kb) if x.get("callback_data") == "topnod"]
+    check("tombol TopNod menu merah (danger)",
+          bool(btn) and btn[0].get("style") == "danger")
+
+
+def test_intro_swaps_photo_to_topnod():
+    reset()
+    _photo_cache()
+    old_tg = b.tg_call
+    b.tg_call = fake_tg_call
+    try:
+        tg_calls[:] = []
+        edits[:] = []
+        msg = {"message_id": 5,
+               "photo": [{"file_id": "fid-small"}, {"file_id": "fid-banner"}]}
+        b.show_tnod_intro(ADMIN, message=msg)
+    finally:
+        b.tg_call = old_tg
+    media = [c for c in tg_calls if c[0] == "editMessageMedia"]
+    check("intro ganti foto ke banner TopNod",
+          len(media) == 1 and media[0][1]["media"]["media"] == "fid-tnod")
+    check("intro caption S&K ikut terkirim",
+          bool(media) and "Syarat & Ketentuan" in
+          (media[0][1].get("media") or {}).get("caption", ""))
+    btn = [x for x in _flat_kb(
+        (media[0][1].get("reply_markup") or {}) if media else {})
+        if x.get("callback_data") == "topnod_order"]
+    check("tombol Jasa Referral merah (danger)",
+          bool(btn) and btn[0].get("style") == "danger")
+    check("intro tidak edit caption saja", len(edits) == 0)
+
+
+def test_intro_keeps_photo_when_already_topnod():
+    reset()
+    _photo_cache()
+    old_tg = b.tg_call
+    b.tg_call = fake_tg_call
+    try:
+        tg_calls[:] = []
+        edits[:] = []
+        msg = {"message_id": 5, "photo": [{"file_id": "fid-tnod"}]}
+        b.show_tnod_intro(ADMIN, message=msg)
+    finally:
+        b.tg_call = old_tg
+    check("intro foto sudah TopNod: tanpa editMessageMedia",
+          not [c for c in tg_calls if c[0] == "editMessageMedia"])
+    check("intro foto sudah TopNod: edit caption saja", len(edits) == 1)
+
+
+def test_menu_swaps_photo_back_to_gsuite():
+    reset()
+    _photo_cache()
+    old_tg = b.tg_call
+    old_products = b.get_products
+    old_welcome = b.welcome_text
+    b.tg_call = fake_tg_call
+    b.get_products = lambda force=False: []
+    b.welcome_text = lambda chat_id, username, products: "MENU UTAMA"
+    try:
+        tg_calls[:] = []
+        edits[:] = []
+        msg = {"message_id": 5, "photo": [{"file_id": "fid-tnod"}]}
+        b.show_menu(ADMIN, "admin", message=msg)
+    finally:
+        b.tg_call = old_tg
+        b.get_products = old_products
+        b.welcome_text = old_welcome
+    media = [c for c in tg_calls if c[0] == "editMessageMedia"]
+    check("menu kembalikan foto ke banner GSuite",
+          len(media) == 1 and media[0][1]["media"]["media"] == "fid-banner")
+    check("menu caption ikut terkirim",
+          bool(media) and media[0][1]["media"].get("caption") == "MENU UTAMA")
+    check("menu tidak edit caption saja", len(edits) == 0)
+
+
+def test_menu_keeps_gsuite_photo():
+    reset()
+    _photo_cache()
+    old_tg = b.tg_call
+    old_products = b.get_products
+    old_welcome = b.welcome_text
+    b.tg_call = fake_tg_call
+    b.get_products = lambda force=False: []
+    b.welcome_text = lambda chat_id, username, products: "MENU UTAMA"
+    try:
+        tg_calls[:] = []
+        edits[:] = []
+        msg = {"message_id": 5, "photo": [{"file_id": "fid-banner"}]}
+        b.show_menu(ADMIN, "admin", message=msg)
+    finally:
+        b.tg_call = old_tg
+        b.get_products = old_products
+        b.welcome_text = old_welcome
+    check("menu foto sudah GSuite: tanpa editMessageMedia",
+          not [c for c in tg_calls if c[0] == "editMessageMedia"])
+    check("menu foto sudah GSuite: edit caption saja", len(edits) == 1)
+
+
 def main():
     install_stubs()
     test_constants()
@@ -565,6 +696,12 @@ def main():
     test_has_completed_excludes_topnod()
     test_input_code_flow()
     test_line_status()
+    test_tnod_banner_asset()
+    test_menu_topnod_button_danger()
+    test_intro_swaps_photo_to_topnod()
+    test_intro_keeps_photo_when_already_topnod()
+    test_menu_swaps_photo_back_to_gsuite()
+    test_menu_keeps_gsuite_photo()
     print("%d passed, %d failed" % (len(PASS), len(FAIL)))
     if FAIL:
         print("FAILED: %s" % ", ".join(FAIL))
