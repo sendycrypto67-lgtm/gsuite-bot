@@ -6978,13 +6978,17 @@ def _tnod_notify_next_waiter(orders=None, st=None):
         order = _tnod_create_order_locked(chat_id, "", code, orders=orders)
         if order:
             try:
-                send_message(chat_id,
+                _res = send_message(chat_id,
                              "🎡 Giliran kamu tiba! Order TopNod kamu "
                              "sudah dibuat, silakan bayar dalam 15 menit.",
                              reply_markup=inline_keyboard([
                                  [("💳 Bayar via QRIS — Rp10.000", "topnod_pay:%s" % order["order_id"], "success")],
                                  [("❌ Batalkan", "topnod_cancel:%s" % order["order_id"], "danger")],
                              ]))
+                # Catat pesan ini: tombolnya harus dinetralkan saat order
+                # batal / timeout / terbayar (cacat 4 Des 2026 16:24).
+                _tnod_record_button_message(
+                    order, _tg_result_message_id(_res))
             except Exception:
                 pass
             return order
@@ -7014,6 +7018,61 @@ def _tnod_neutralize_button(chat_id, message_id):
                  "reply_markup": {"inline_keyboard": []}})
     except Exception:
         pass
+
+
+def _tg_result_message_id(res, fallback=None):
+    """Ambil message_id dari hasil tg_call/send_message (best-effort).
+    Kalau hasil tidak membawa message_id (mis. 'not modified'), pakai
+    fallback (biasanya message_id pesan yang diedit)."""
+    try:
+        mid = (res or {}).get("result", {}).get("message_id")
+        if mid:
+            return int(mid)
+    except Exception:
+        pass
+    return fallback
+
+
+def _tnod_record_button_message(order, message_id):
+    """Catat message_id pesan yang membawa tombol bayar/batal order ini,
+    supaya tombolnya bisa dinetralkan saat order keluar dari
+    tnod_pay_open/awaiting_karuhun (cacat 4 Des 2026 16:24: tombol basi
+    di pesan status lama). Best-effort, tidak gagalkan alur."""
+    if not order or not message_id:
+        return
+    try:
+        mid = int(message_id)
+    except Exception:
+        return
+    mids = order.get("tnod_msg_ids") or []
+    if mid not in mids:
+        mids.append(mid)
+        order["tnod_msg_ids"] = mids
+        try:
+            save_one_order(order)
+        except Exception:
+            pass
+
+
+def _tnod_neutralize_order_buttons(order):
+    """Netralkan keyboard di SEMUA pesan tercatat yang membawa tombol
+    bayar/batal order ini (best-effort). Dipanggil saat order keluar
+    dari tnod_pay_open/awaiting_karuhun: batal, timeout, QRIS
+    kedaluwarsa, terbayar, atau pemegang kunci kembali ke menu — supaya
+    tidak ada tombol basi yang masih bisa diketuk. Setelah dinetralkan,
+    daftar dikosongkan supaya tidak diedit berulang."""
+    if not order:
+        return
+    buyer = order.get("buyer_chat_id")
+    mids = list(order.get("tnod_msg_ids") or [])
+    for mid in mids:
+        _tnod_neutralize_button(buyer, mid)
+    if mids:
+        order["tnod_msg_ids"] = []
+        try:
+            save_one_order(order)
+        except Exception:
+            pass
 
 
 def _tnod_orders(orders=None):
@@ -7298,14 +7357,22 @@ def show_tnod_status(chat_id, message=None):
         lines.append("• " + _tnod_order_line(o))
     text = "\n".join(lines)
     rows = []
+    _pay_orders = []
     for o in mine:
         if o.get("status") == "tnod_pay_open":
             rows.append([("💳 Bayar via QRIS — Rp10.000", "topnod_pay:%s" % o["order_id"], "success")])
             rows.append([("❌ Batalkan", "topnod_cancel:%s" % o["order_id"], "danger")])
+            _pay_orders.append(o)
     # Kembali dari halaman status (4 Des 2026, cacat kunci tidak lepas):
     # topnod_back — lepas kunci seketika + kabari penunggu pertama.
     rows.append([("« Kembali", "topnod_back")])
-    edit_nav(chat_id, message, text, inline_keyboard(rows))
+    _res = edit_nav(chat_id, message, text, inline_keyboard(rows))
+    # Catat pesan ini di tiap order pay_open: tombolnya harus
+    # dinetralkan saat order batal / timeout / terbayar, supaya tidak
+    # ada tombol basi di pesan status lama (cacat 4 Des 2026 16:24).
+    _mid = _tg_result_message_id(_res, (message or {}).get("message_id"))
+    for _o in _pay_orders:
+        _tnod_record_button_message(_o, _mid)
 
 
 def tnod_sweep_once(now=None):
@@ -7338,6 +7405,9 @@ def tnod_sweep_once(now=None):
         fresh["cancelled_at"] = now
         fresh["tnod_cancel_reason"] = "pay_timeout"
         save_one_order(fresh)
+        # Tombol basi di pesan status / "Giliran kamu tiba!" harus ikut
+        # dinetralkan (cacat 4 Des 2026 16:24).
+        _tnod_neutralize_order_buttons(fresh)
         expired += 1
         log("tnod order %s batal: waktu bayar 15 menit habis" % fresh["order_id"])
         try:
@@ -7396,6 +7466,11 @@ def _tnod_pay(chat_id, order_id, message=None):
         return
     if order.get("status") != "tnod_pay_open":
         send_message(chat_id, "Pesanan TopNod ini sudah tidak bisa dibayar.")
+        # Tombol basi yang diketuk ikut dinetralkan supaya tidak bisa
+        # diketuk berulang (cacat 4 Des 2026 16:24).
+        if message:
+            _tnod_neutralize_button(chat_id, message.get("message_id"))
+        _tnod_neutralize_order_buttons(order)
         return
     now = int(time.time())
     try:
@@ -7408,6 +7483,7 @@ def _tnod_pay(chat_id, order_id, message=None):
         order["cancelled_at"] = now
         order["tnod_cancel_reason"] = "pay_timeout"
         save_one_order(order)
+        _tnod_neutralize_order_buttons(order)
         send_message(chat_id, "⏰ Waktu bayar sudah habis (15 menit). Silakan order lagi kalau masih mau.")
         _tnod_notify_next_waiter()
         return
@@ -7430,6 +7506,10 @@ def _tnod_mark_paid(order):
     order["status"] = "tnod_paid"
     order["tnod_paid_at"] = int(time.time())
     save_one_order(order)
+    # Order keluar dari pay_open/awaiting_karuhun: tombol bayar/batal
+    # di pesan status lama harus ikut dinetralkan (cacat 4 Des 2026
+    # 16:24) — kalau tidak, pembeli masih bisa ketuk Bayar basi.
+    _tnod_neutralize_order_buttons(order)
     log("tnod order %s terbayar %s, menunggu admin mulai kerjakan" % (
         order["order_id"], rp(order.get("karuhun_amount") or order.get("pay_total") or 0)))
     buyer = order.get("buyer_chat_id")
@@ -7473,6 +7553,9 @@ def _tnod_handle_expired(order):
     order["cancelled_at"] = int(time.time())
     order["tnod_cancel_reason"] = "qris_expired"
     save_one_order(order)
+    # Tombol basi di pesan status / "Giliran kamu tiba!" harus ikut
+    # dinetralkan (cacat 4 Des 2026 16:24).
+    _tnod_neutralize_order_buttons(order)
     log("tnod order %s batal: QRIS kedaluwarsa tanpa bayar" % order["order_id"])
     try:
         fade_qris(order.get("buyer_chat_id"), order)
@@ -7556,6 +7639,7 @@ def _tnod_release_on_exit(chat_id):
             o["cancelled_at"] = now
             o["tnod_cancel_reason"] = "buyer_back"
             save_one_order(o)
+            _tnod_neutralize_order_buttons(o)
             released = True
             order_cancelled = True
         elif s == "awaiting_karuhun":
@@ -7568,6 +7652,7 @@ def _tnod_release_on_exit(chat_id):
             o["cancelled_at"] = now
             o["tnod_cancel_reason"] = "buyer_back"
             save_one_order(o)
+            _tnod_neutralize_order_buttons(o)
             try:
                 fade_qris(chat_id, o)
             except Exception:
@@ -7605,6 +7690,7 @@ def _tnod_cancel(chat_id, order_id, message=None):
         # diketuk (best-effort) dan jawab sekali dengan teks yang benar.
         if message:
             _tnod_neutralize_button(chat_id, message.get("message_id"))
+        _tnod_neutralize_order_buttons(order)
         if not order.get("tnod_cancel_told"):
             order["tnod_cancel_told"] = True
             save_one_order(order)
@@ -7615,6 +7701,11 @@ def _tnod_cancel(chat_id, order_id, message=None):
         order["cancelled_at"] = int(time.time())
         order["tnod_cancel_reason"] = "buyer_cancel"
         save_one_order(order)
+        # Netralkan SEMUA tombol basi (pesan status lama dll) SEBELUM
+        # show_tnod_status mengedit ulang pesan yang diketuk (cacat
+        # 4 Des 2026 16:24) — kalau sesudah, keyboard layar baru ikut
+        # terhapus.
+        _tnod_neutralize_order_buttons(order)
         if message:
             _tnod_neutralize_button(chat_id, message.get("message_id"))
         send_message(chat_id, "Order TopNod dibatalkan.")
@@ -7636,12 +7727,19 @@ def _tnod_cancel(chat_id, order_id, message=None):
         order["tnod_cancel_reason"] = "buyer_cancel"
         save_one_order(order)
         fade_qris(chat_id, order)
+        # Netralkan SEMUA tombol basi SEBELUM show_tnod_status
+        # mengedit ulang pesan yang diketuk (cacat 4 Des 2026 16:24).
+        _tnod_neutralize_order_buttons(order)
         if message:
             _tnod_neutralize_button(chat_id, message.get("message_id"))
         send_message(chat_id, "Pesanan TopNod %s dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi." % order_id)
         show_tnod_status(chat_id, message=message)
         _tnod_notify_next_waiter()
         return
+    # Sudah dibayar / selesai: tombol basi yang diketuk ikut
+    # dinetralkan supaya tidak bisa diketuk berulang (teks tidak diubah).
+    if message:
+        _tnod_neutralize_button(chat_id, message.get("message_id"))
     send_message(chat_id, "Order TopNod ini sudah tidak bisa dibatalkan (sudah dibayar / selesai). Hubungi admin kalau ada masalah.")
 
 
