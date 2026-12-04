@@ -51,6 +51,7 @@ show_qris_calls = []
 show_qris_result = [True]
 check_paid_result = ["unpaid", None]
 json_store = {}
+_msg_seq = [100]   # message_id palsu berikutnya (naik tiap kirim/edit baru)
 
 
 def fake_load_orders():
@@ -73,13 +74,19 @@ def fake_save_one_order(order):
 
 def fake_send_message(chat_id, text, reply_markup=None, parse_mode=None, **kw):
     sent.append((chat_id, text, reply_markup))
-    return {"ok": True, "result": {"message_id": 1}}
+    _msg_seq[0] += 1
+    return {"ok": True, "result": {"message_id": _msg_seq[0]}}
 
 
 def fake_edit_nav(chat_id, message, text, reply_markup=None, parse_mode=None,
                   fallback_send=True):
     edits.append((chat_id, text, reply_markup))
-    return {"ok": True}
+    # Telegram asli mengembalikan pesan yang diedit (dengan message_id);
+    # tanpa pesan (kirim baru), id-nya baru.
+    if message and message.get("message_id"):
+        return {"ok": True, "result": {"message_id": message["message_id"]}}
+    _msg_seq[0] += 1
+    return {"ok": True, "result": {"message_id": _msg_seq[0]}}
 
 
 def fake_get_state(chat_id):
@@ -208,6 +215,7 @@ def reset():
     photos[:] = []
     tg_calls[:] = []
     json_store.clear()
+    _msg_seq[0] = 100
     b._tnod_set_paused(False)
 
 
@@ -1353,6 +1361,103 @@ def test_waitlist_confirm_once():
           sum(1 for s in sent if (s[1] or "") == b.TNOD_WAITLIST_JOINED_TEXT) == 1)
 
 
+def _neutralized(mid):
+    """True kalau tg_calls berisi editMessageReplyMarkup yang mengosongkan
+    keyboard pesan mid (tombol dinetralkan)."""
+    return any(m == "editMessageReplyMarkup"
+               and (p.get("message_id") == mid)
+               and (p.get("reply_markup") or {}).get("inline_keyboard") == []
+               for m, p in tg_calls)
+
+
+def test_stale_buttons_neutralized():
+    """Tombol basi di pesan status lama dinetralkan (cacat 4 Des 2026
+    16:24): pembeli batalkan order lewat layar QRIS, tapi pesan status
+    lama (16:23) masih menampilkan Bayar + Batalkan. Sekarang setiap
+    pesan yang membawa tombol bayar/batal dicatat message_id-nya, dan
+    semuanya dinetralkan saat order keluar dari pay_open /
+    awaiting_karuhun."""
+    # (a) Batal dari layar QRIS -> tombol di pesan status lama hilang.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600)
+    b.show_tnod_status(BUYER)
+    _status_mid = (a.get("tnod_msg_ids") or [None])[0]
+    check("status dicatat message_id-nya", bool(_status_mid))
+    b._tnod_pay(BUYER, a["order_id"], {"message_id": _status_mid})
+    check("pay -> awaiting_karuhun", a.get("status") == "awaiting_karuhun")
+    check("pesan status tetap tercatat setelah pay",
+          _status_mid in (a.get("tnod_msg_ids") or []))
+    tg_calls[:] = []
+    check_paid_result[:] = ["unpaid", None]
+    b._tnod_cancel(BUYER, a["order_id"], {"message_id": 202})
+    check("batal QRIS -> cancelled", a.get("status") == "cancelled")
+    check("batal QRIS: tombol status lama hilang",
+          _neutralized(_status_mid))
+    check("batal QRIS: teks batal tetap benar",
+          any("Pesanan TopNod" in (s[1] or "") and "dibatalkan" in (s[1] or "")
+              for s in sent))
+    # (b) Batal dari layar status -> tombol di pesan status LAIN hilang.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600)
+    b.show_tnod_status(BUYER)
+    _mid1 = (a.get("tnod_msg_ids") or [None])[0]
+    b.show_tnod_status(BUYER, {"message_id": 303})
+    _mids = list(a.get("tnod_msg_ids") or [])
+    check("dua pesan status tercatat", len(_mids) == 2 and 303 in _mids)
+    tg_calls[:] = []
+    b._tnod_cancel(BUYER, a["order_id"], {"message_id": _mid1})
+    check("batal status -> cancelled", a.get("status") == "cancelled")
+    check("batal status: tombol pesan pertama hilang", _neutralized(_mid1))
+    check("batal status: tombol pesan kedua hilang", _neutralized(303))
+    # (c) Timeout 15 menit lewat sweep -> tombol hilang.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() - 5)
+    b.show_tnod_status(BUYER)
+    _mid = (a.get("tnod_msg_ids") or [None])[0]
+    tg_calls[:] = []
+    b.tnod_sweep_once(now=now())
+    check("sweep timeout -> cancelled", a.get("status") == "cancelled")
+    check("sweep timeout: tombol status hilang", _neutralized(_mid))
+    # (d) Ketuk Bayar basi setelah batal -> ditolak + tombol hilang.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600)
+    b.show_tnod_status(BUYER)
+    _mid = (a.get("tnod_msg_ids") or [None])[0]
+    b._tnod_cancel(BUYER, a["order_id"], {"message_id": _mid})
+    sent[:] = []
+    tg_calls[:] = []
+    b._tnod_pay(BUYER, a["order_id"], {"message_id": _mid})
+    check("bayar basi: ditolak dengan teks benar",
+          any("sudah tidak bisa dibayar" in (s[1] or "") for s in sent))
+    check("bayar basi: tombol di pesan itu hilang", _neutralized(_mid))
+    # (e) Order terbayar -> tombol status lama hilang.
+    reset()
+    a = make_tnod(code=CODE1, status="tnod_pay_open", tnod_pay_until=now() + 600,
+                  karuhun_amount=10005)
+    b.show_tnod_status(BUYER)
+    _mid = (a.get("tnod_msg_ids") or [None])[0]
+    tg_calls[:] = []
+    b._tnod_mark_paid(a)
+    check("mark paid -> tnod_paid", a.get("status") == "tnod_paid")
+    check("terbayar: tombol status lama hilang", _neutralized(_mid))
+    check("terbayar: pembeli tetap dikabari",
+          any("Pembayaran TopNod diterima" in (s[1] or "") for s in sent))
+    # (f) Pesan "Giliran kamu tiba!" tercatat + dinetralkan saat batal.
+    reset()
+    b._tnod_join_waitlist(BUYER, CODE1)
+    b._tnod_notify_next_waiter()
+    _created = [o for o in orders_store
+                if o.get("buyer_chat_id") == BUYER
+                and o.get("status") == "tnod_pay_open"]
+    check("penunggu berkode dibuatkan order", len(_created) == 1)
+    _mid = ((_created[0].get("tnod_msg_ids") or [None])[0] if _created else None)
+    check("pesan giliran tercatat message_id-nya", bool(_mid))
+    tg_calls[:] = []
+    b._tnod_cancel(BUYER, _created[0]["order_id"], {"message_id": _mid})
+    check("batal giliran -> cancelled", _created[0].get("status") == "cancelled")
+    check("batal giliran: tombol pesan giliran hilang", _neutralized(_mid))
+
+
 def _photo_cache():
     json_store[b._PHOTO_FILE_ID_CACHE] = {
         "banner.jpg": "fid-banner", "topnod_banner.jpg": "fid-tnod"}
@@ -1536,6 +1641,7 @@ def main():
     test_tnod_intro_button()
     test_back_releases_lock()
     test_waitlist_confirm_once()
+    test_stale_buttons_neutralized()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
