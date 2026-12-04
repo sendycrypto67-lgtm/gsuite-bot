@@ -6766,15 +6766,12 @@ TNOD_PAUSED_TEXT = (
     "cek lagi sebentar lagi ya 🙏"
 )
 
-# Penutupan HALUS TopNod (Sendy, 4 Des 2026 18:30 WIB): fitur ditutup
-# perlahan — pembeli umum hanya lihat "tidak tersedia", penunggu hanya
-# lihat "slot hari ini sudah penuh (5/5)". JANGAN pakai kata "ditutup".
+# Penutupan TopNod (Sendy, 4 Des 2026 18:30 WIB, revisi 19:01 WIB):
+# SEMUA orang — pembeli umum maupun penunggu — lihat teks "dilarang"
+# yang sama, alasan teguran spam & melanggar kebijakan Bot Farm.
 TNOD_CLOSED_TEXT = (
-    "🎡 Jasa Referral TopNod sedang tidak tersedia saat ini. "
-    "Terima kasih 🙏"
-)
-TNOD_CLOSED_FULL_TEXT = (
-    "🎡 Slot TopNod hari ini sudah penuh (5/5). Coba lagi besok."
+    "🎡 Jasa Referral TopNod dilarang ❌\n"
+    "Alasan: teguran spam & melanggar kebijakan Bot Farm."
 )
 
 
@@ -6846,11 +6843,8 @@ def _tnod_is_waiter(chat_id, st=None):
 
 
 def _tnod_closed_text(chat_id, st=None):
-    """Teks penutupan sesuai siapa yang lihat (Sendy, 4 Des 2026
-    18:30 WIB): penunggu -> slot 5/5 penuh (kesan hari ini saja
-    habis), yang lain -> tidak tersedia."""
-    if _tnod_is_waiter(chat_id, st):
-        return TNOD_CLOSED_FULL_TEXT
+    """Teks penutupan — SAMA untuk semua (Sendy, 4 Des 2026
+    19:01 WIB): pembeli umum maupun penunggu lihat "dilarang"."""
     return TNOD_CLOSED_TEXT
 
 
@@ -6999,9 +6993,9 @@ def _tnod_notify_all_waiters(orders=None, st=None):
     if _tnod_is_paused():
         return None
     if _tnod_is_closed(st):
-        # Penutupan halus (Sendy, 4 Des 2026 18:30 WIB): diam total,
+        # Penutupan (Sendy, 4 Des 2026 18:30 WIB): diam total,
         # daftar tunggu JANGAN dikosongkan — penunggu tetap lihat
-        # "slot 5/5 penuh" kalau ketuk Order lagi.
+        # teks "dilarang" yang sama kalau ketuk Order lagi.
         return None
     holder = _tnod_lock_holder(orders, st)
     if holder:
@@ -7400,9 +7394,9 @@ def show_tnod_intro(chat_id, message=None):
     _today = _tnod_today_count(orders)
     _paused = _tnod_is_paused()
     st = _tnod_load_state()
-    # Penutupan halus (Sendy, 4 Des 2026 18:30 WIB): penunggu lihat
-    # "slot 5/5 penuh", yang lain lihat "tidak tersedia". Dicek SEBELUM
-    # kunci, supaya tidak ada yang masuk alur order lagi.
+    # Penutupan (Sendy, 4 Des 2026 18:30 WIB, revisi 19:01 WIB):
+    # semua lihat teks "dilarang" yang sama. Dicek SEBELUM kunci,
+    # supaya tidak ada yang masuk alur order lagi.
     if _tnod_is_closed(st):
         _tnod_render_with_banner(
             chat_id, message, _tnod_closed_text(chat_id, st),
