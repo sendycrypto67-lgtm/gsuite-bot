@@ -221,6 +221,7 @@ def reset():
     json_store.clear()
     _msg_seq[0] = 100
     b._tnod_set_paused(False)
+    b._tnod_set_closed(False)
 
 
 def now():
@@ -1816,6 +1817,154 @@ def test_paused_ishoma_text():
           and not any("sedang dijeda admin" in (e[1] or "") for e in edits))
 
 
+WAITER1 = 759652551
+WAITER2 = 967428493
+
+
+def test_tnod_closed():
+    """Penutupan HALUS TopNod (Sendy, 4 Des 2026 18:30 WIB): tombol
+    menu TETAP ADA, pembeli umum lihat "tidak tersedia" (JANGAN kata
+    "ditutup"), penunggu lihat "slot 5/5 penuh" (kesan hari ini saja
+    habis), daftar tunggu TIDAK dikosongkan, TIDAK ADA pesan proaktif
+    ke penunggu saat tutup dipasang maupun saat jeda dibuka, tidak ada
+    order baru lewat jalur apa pun (menu, Order, kode, Bayar),
+    GSuite tidak terganggu, tutup bisa dibuka lagi tanpa deploy."""
+    check("teks tutup umum berisi tidak tersedia",
+          "tidak tersedia" in b.TNOD_CLOSED_TEXT)
+    check("teks tutup umum TANPA kata ditutup",
+          "ditutup" not in b.TNOD_CLOSED_TEXT.lower())
+    check("teks tutup penunggu berisi slot 5/5 penuh",
+          "5/5" in b.TNOD_CLOSED_FULL_TEXT
+          and "sudah penuh" in b.TNOD_CLOSED_FULL_TEXT)
+    check("teks tutup penunggu TANPA kata ditutup",
+          "ditutup" not in b.TNOD_CLOSED_FULL_TEXT.lower())
+    # Pembeli umum ketuk tombol menu saat tertutup.
+    reset()
+    b._tnod_set_closed(True)
+    b.handle_callback(_cb(BUYER, "topnod"))
+    _t = edits[-1][1] if edits else ""
+    check("pembeli umum ketuk TopNod tertutup lihat tidak tersedia",
+          "tidak tersedia" in _t)
+    check("pembeli umum ketuk TopNod tertutup tanpa kata ditutup",
+          "ditutup" not in _t.lower())
+    check("pembeli umum ketuk TopNod tertutup tidak ada order",
+          orders_store == [])
+    check("pembeli umum ketuk TopNod tertutup tanpa pesan proaktif",
+          not any(s[0] == BUYER for s in sent))
+    # Penunggu ketuk tombol menu saat tertutup.
+    reset()
+    b._tnod_join_waitlist(WAITER1)
+    b._tnod_join_waitlist(WAITER2)
+    b._tnod_set_closed(True)
+    b.handle_callback(_cb(WAITER1, "topnod"))
+    _t = edits[-1][1] if edits else ""
+    check("penunggu ketuk TopNod tertutup lihat slot 5/5 penuh",
+          "5/5" in _t and "sudah penuh" in _t)
+    check("penunggu ketuk TopNod tertutup tanpa kata ditutup",
+          "ditutup" not in _t.lower())
+    check("penunggu ketuk TopNod tertutup daftar tunggu tetap ada",
+          len(b._tnod_waitlist()) == 2)
+    check("penunggu ketuk TopNod tertutup tanpa pesan proaktif",
+          not any(s[0] == WAITER1 for s in sent))
+    # Penunggu ketuk Order saat tertutup.
+    reset()
+    b._tnod_join_waitlist(WAITER1)
+    b._tnod_set_closed(True)
+    b.handle_callback(_cb(WAITER1, "topnod_buy"))
+    check("penunggu ketuk Order tertutup kirim slot 5/5 penuh",
+          any("5/5" in (s[1] or "") and "sudah penuh" in (s[1] or "")
+              for s in sent if s[0] == WAITER1))
+    check("penunggu ketuk Order tertutup tidak ada entry/order",
+          b._tnod_entry() is None and orders_store == [])
+    check("penunggu ketuk Order tertutup daftar tunggu tetap ada",
+          len(b._tnod_waitlist()) == 1)
+    # Pembeli umum ketuk Order saat tertutup.
+    reset()
+    b._tnod_set_closed(True)
+    b.handle_callback(_cb(BUYER, "topnod_buy"))
+    check("pembeli umum ketuk Order tertutup kirim tidak tersedia",
+          any("tidak tersedia" in (s[1] or "")
+              for s in sent if s[0] == BUYER))
+    check("pembeli umum ketuk Order tertutup tidak ada entry/order",
+          b._tnod_entry() is None and orders_store == [])
+    # Layar order saat tertutup.
+    reset()
+    b._tnod_set_closed(True)
+    b.handle_callback(_cb(BUYER, "topnod_order"))
+    _t = edits[-1][1] if edits else ""
+    check("layar order tertutup tampilkan tidak tersedia",
+          "tidak tersedia" in _t)
+    # Ketik kode saat tertutup (jalur handle_input_state).
+    reset()
+    b._tnod_set_closed(True)
+    state_store[str(BUYER)] = {"input": "tnod_code"}
+    b.handle_input_state(BUYER, "pembeli", CODE1)
+    check("ketik kode tertutup kirim tidak tersedia",
+          any("tidak tersedia" in (s[1] or "") for s in sent))
+    check("ketik kode tertutup tidak ada order",
+          orders_store == [])
+    # _tnod_try_create_order atomik menolak saat tertutup.
+    reset()
+    b._tnod_set_closed(True)
+    _o, _r = b._tnod_try_create_order(BUYER, "pembeli", CODE1)
+    check("try_create_order tertutup tolak closed",
+          _o is None and _r == "closed")
+    check("try_create_order tertutup tidak ada order",
+          orders_store == [])
+    # Tombol Bayar basi saat tertutup tidak buat QRIS.
+    reset()
+    _o = make_tnod(chat_id=BUYER, code=CODE1, status="tnod_pay_open")
+    b._tnod_set_closed(True)
+    b.handle_callback(_cb(BUYER, "topnod_pay:" + _o["order_id"]))
+    check("ketuk Bayar tertutup kirim tidak tersedia",
+          any("tidak tersedia" in (s[1] or "")
+              for s in sent if s[0] == BUYER))
+    check("ketuk Bayar tertutup tidak buat QRIS",
+          show_qris_calls == [])
+    # Memasang tutup TIDAK mengirim apa pun ke penunggu.
+    reset()
+    b._tnod_join_waitlist(WAITER1)
+    b._tnod_join_waitlist(WAITER2)
+    b._tnod_set_closed(True)
+    check("pasang tutup diam total ke penunggu",
+          sent == [])
+    check("notify_all_waiters diam saat tertutup",
+          b._tnod_notify_all_waiters() is None
+          and sent == []
+          and len(b._tnod_waitlist()) == 2)
+    # Buka jeda saat tertutup: diam total ke penunggu.
+    reset()
+    b._tnod_join_waitlist(WAITER1)
+    b._tnod_set_closed(True)
+    b._tnod_set_paused(True)
+    b._tnod_toggle_pause(ADMIN)
+    check("buka jeda saat tertutup diam ke penunggu",
+          not any(s[0] == WAITER1 for s in sent))
+    check("buka jeda saat tertutup daftar tunggu tetap ada",
+          len(b._tnod_waitlist()) == 1)
+    # GSuite tidak terganggu + tombol menu TopNod tetap tampil.
+    reset()
+    make_gsuite(chat_id=BUYER, status="done")
+    b._tnod_set_closed(True)
+    _flat = lambda kb: [btn.get("callback_data") for row in
+                        (kb.get("inline_keyboard") or []) for btn in row]
+    check("GSuite tidak terganggu: order GSuite tetap ada",
+          len(orders_store) == 1
+          and orders_store[0].get("product") == "regular_7d")
+    check("GSuite tidak terganggu: tombol TopNod tetap di menu",
+          "topnod" in _flat(b.main_menu_keyboard(BUYER)))
+    # Tutup bisa dibuka lagi tanpa deploy.
+    reset()
+    b._tnod_set_closed(True)
+    b._tnod_set_closed(False)
+    check("tutup bisa dibuka lagi tanpa deploy",
+          b._tnod_is_closed() is False)
+    b.handle_callback(_cb(BUYER, "topnod"))
+    _t = edits[-1][1] if edits else ""
+    check("setelah dibuka lagi intro tampilkan S&K",
+          "Syarat" in _t)
+
+
 def _photo_cache():
     json_store[b._PHOTO_FILE_ID_CACHE] = {
         "banner.jpg": "fid-banner", "topnod_banner.jpg": "fid-tnod"}
@@ -2005,6 +2154,7 @@ def main():
     test_silent_pause_resume()
     test_locked_page_race_text()
     test_paused_ishoma_text()
+    test_tnod_closed()
     test_tnod_banner_asset()
     test_menu_topnod_button_danger()
     test_order_button_danger()
