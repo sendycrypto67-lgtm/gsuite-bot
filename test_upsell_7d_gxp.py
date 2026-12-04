@@ -4,10 +4,10 @@ Mock-based, no RDP, no network, no Telegram. Run: python3 test_upsell_7d_gxp.py
 Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
 1. Order screen 1 Hari: under the summary, the line
    "💡 7 Hari × <qty> akun cuma Rp<qty*800>. Beli 1 Hari 7 kali habis
-   Rp<qty*1400>. Hemat Rp<qty*600>." (numbers follow the buyer qty)
-   plus a "⚡ Lihat 7 Hari" button that opens the 7 Hari order screen
-   with the SAME qty carried over (odur:7 reads qty from the draft).
-   Only on dur 1, never on 3/7 Hari.
+   Rp<qty*1400>. Hemat Rp<qty*600>." (numbers follow the buyer qty).
+   Only on dur 1, never on 3/7 Hari. (The "⚡ Lihat 7 Hari" button
+   that used to sit under the line was removed 4 Des 2026 08:18 —
+   it duplicated the 7 Hari button in the duration row.)
 2. After 1 Hari accounts are delivered: ONE message per order
    "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\nBuat order
    berikutnya, coba 7 Hari: Rp800 buat seminggu, jatuhnya Rp114 per
@@ -24,11 +24,14 @@ Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
    Hotmail-only empty: no GXP line, no button.
 4. Promo 10 pcs vs upsell (Sendy 4 Des 2026 08:03): while the promo
    is live (new user, 10 pcs, 1 Hari, promo price Rp190) the nudge
-   line and the "Lihat 7 Hari" button stay hidden on the order screen,
-   so the nudge numbers never collide with the promo price and the
-   button never promises 10 accounts of 7 Hari (minimum 20).
-   Qty 20 and up: nudge + button stay as approved. Returning user
-   with qty 10 is normalized to 20 first, then the nudge shows for 20.
+   line stays hidden on the order screen, so the nudge numbers never
+   collide with the promo price. Qty 20 and up: the nudge stays as
+   approved. Returning user with qty 10 is normalized to 20 first,
+   then the nudge shows for 20.
+   (Sendy 4 Des 2026 08:18: the "Lihat 7 Hari" button on the 1 Hari
+   order screen was REMOVED — it duplicated the 7 Hari button in the
+   duration row, and 7 Hari is now the default duration. The nudge
+   LINE stays; the after-delivery message keeps its own button.)
 """
 import calendar as _cal
 import os
@@ -176,8 +179,10 @@ b.show_gsuite_order(NEW, qty=20, dur="1")
 check("U7 dur 1 screen shows nudge with buyer qty",
       b.upsell_7d_nudge_text(20) in edits[-1][1],
       repr(edits[-1][1]))
-check("U8 dur 1 screen has Lihat 7 Hari button (odur:7)",
-      ("⚡ Lihat 7 Hari", "odur:7") in buttons_of_last_edit(),
+check("U8 dur 1 screen has NO Lihat 7 Hari button (removed 4 Des 2026:"
+      " it duplicated the 7 Hari duration button)",
+      ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit()
+      and ("7 Hari", "odur:7") in buttons_of_last_edit(),
       repr(buttons_of_last_edit()))
 install_stubs()
 b.show_gsuite_order(NEW, qty=50, dur="1")
@@ -325,16 +330,17 @@ check("U30b new user qty 10 dur 1: promo price Rp190 shown",
 install_stubs()
 b.load_orders = lambda: orders_with_done(OLD)
 b.show_gsuite_order(OLD, qty=10, dur="1")
-check("U31 returning user qty 10 dur 1: normalized to 20, nudge for 20",
+check("U31 returning user qty 10 dur 1: normalized to 20, nudge for 20,"
+      " no Lihat 7 Hari button",
       "Jumlah: 20 pcs" in edits[-1][1]
       and b.upsell_7d_nudge_text(20) in edits[-1][1]
-      and ("⚡ Lihat 7 Hari", "odur:7") in buttons_of_last_edit(),
+      and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
       repr(edits[-1][1]))
 install_stubs()
 b.show_gsuite_order(NEW, qty=20, dur="1")
-check("U32 new user qty 20 dur 1: nudge + button present",
+check("U32 new user qty 20 dur 1: nudge present, no Lihat 7 Hari button",
       b.upsell_7d_nudge_text(20) in edits[-1][1]
-      and ("⚡ Lihat 7 Hari", "odur:7") in buttons_of_last_edit(),
+      and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
       repr(edits[-1][1]))
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
