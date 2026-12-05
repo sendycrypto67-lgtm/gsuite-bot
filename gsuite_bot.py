@@ -7529,25 +7529,16 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
     return "\n".join(lines), product_id
 
 
-# Upsell 7 Hari (Sendy 4 Des 2026): dorong pembeli 1 Hari ke 7 Hari
-# (hemat per hari) lewat baris hemat di layar order 1 Hari dan satu
-# pesan tawaran setelah akun 1 Hari terkirim. Teks di bawah adalah teks
-# yang disetujui Sendy, jangan diubah kata-katanya (angka nudge saja
-# menyesuaikan jumlah).
+# Upsell 7 Hari (Sendy 4 Des 2026): satu pesan tawaran setelah akun
+# 1 Hari terkirim. Baris hemat 💡 di layar order 1 Hari DIHAPUS 5 Des
+# 2026 atas kata Sendy (fungsi upsell_7d_nudge_text ikut dihapus);
+# pesan setelah terkirim ini TIDAK disentuh.
 UPSELL_7D_BUTTON = "⚡ Lihat 7 Hari"
 UPSELL_7D_AFTER_DELIVERY_TEXT = (
     "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
     "Buat order berikutnya, coba 7 Hari: Rp800 buat seminggu, "
     "jatuhnya Rp114 per hari. Beli 1 Hari 7 kali habis Rp1.400, "
     "jadi hemat Rp600.")
-
-
-def upsell_7d_nudge_text(qty):
-    """Baris hemat 7 Hari di layar order 1 Hari: 7 Hari = qty x Rp800,
-    beli 1 Hari 7 kali = qty x Rp1.400, hemat = qty x Rp600."""
-    return ("💡 7 Hari × %s akun cuma %s. Beli 1 Hari 7 kali habis %s. "
-            "Hemat %s." % (qty, rp(qty * 800), rp(qty * 1400),
-                           rp(qty * 600)))
 
 
 def _send_upsell_7d_after_delivery(order):
@@ -7651,18 +7642,10 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         text += "\n" + _tipe_warn
     # Promo 10 pcs is live on this screen exactly when the promo price
     # applies (regular_1d + 10 pcs + new user, same gate as
-    # sell_price_for_user). While it is live the 7 Hari upsell stays
-    # hidden: its numbers assume the normal Rp200 price, and 7 Hari has
-    # no 10 pcs quantity (minimum 20), so the button would promise 10
-    # accounts it cannot deliver.
-    promo10_active = (product_id in PROMO10_PRODUCTS
-                      and qty == PROMO10_QTY and is_new_user)
-    if dur == "1" and not promo10_active:
-        # Upsell 7 Hari (Sendy 4 Des 2026): baris hemat di bawah
-        # ringkasan 1 Hari. (Tombol "Lihat 7 Hari" yang dulu ada di
-        # bawah dihapus 4 Des 2026 08:18 — dobel dengan tombol 7 Hari
-        # di baris durasi.)
-        text += "\n" + upsell_7d_nudge_text(qty)
+    # sell_price_for_user). Baris upsell 7 Hari (💡) DIHAPUS dari layar
+    # ini 5 Des 2026 atas kata Sendy — fungsi upsell_7d_nudge_text ikut
+    # dihapus. Pesan tawaran 7 Hari SETELAH akun terkirim TIDAK
+    # disentuh (UPSELL_7D_AFTER_DELIVERY_TEXT masih live).
     qrow = []
     for q in gsuite_quantities_for_user(chat_id, dur):
         # Tombol 10 berlabel PROMO untuk pengguna baru di semua durasi
