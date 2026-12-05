@@ -394,15 +394,18 @@ b._STOCK_CEILING_CACHE["at"] = 0
 b.record_stock_ceiling("regular_1d", 15, "acak", catalog_stock=100)
 b.record_stock_ceiling("regular_1d", 6, "urut", catalog_stock=100)
 # P23: returning user, 20 urut — gerbang lebar lolos (stok 100),
-# gerbang tipe menolak (urut 6 < 20), tidak ada order baru.
+# kedua tipe habis (urut 6 < 20, acak 15 < 20): TIDAK ada order baru,
+# layar order tampil lagi dengan tombol Pre-Order, TANPA pesan panjang
+# "sedang HABIS" (Pengaman Maintenance, Sendy 6 Des 2026 01:57 WIB).
 setup_create(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(OLD, "olduser")
-check("P23 create gate per tipe menolak 20 urut saat batas urut 6",
+check("P23 create gate kedua tipe habis: tanpa order baru, layar PO tampil",
       len(orders_now) == 1
-      and any("sedang HABIS" in t and "Berurut" in t for _, t in sent),
-      repr((len(orders_now), sent)))
+      and any(cb == "po_bayar" for _, cb in buttons_of_last_edit())
+      and not any("sedang HABIS" in t for _, t in sent),
+      repr((len(orders_now), sent, buttons_of_last_edit())))
 # P24: new user, 10 acak — batas acak 15 >= 10, lolos, order dibuat.
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
@@ -412,15 +415,18 @@ check("P24 create gate per tipe meloloskan 10 acak saat batas acak 15",
       created_order(NEW) is not None
       and not any("sedang HABIS" in t for _, t in sent),
       repr((orders_now, sent)))
-# P25: new user, 20 acak — batas acak 15 < 20, ditolak.
+# P25: new user, 20 acak — kedua tipe habis (acak 15 < 20, urut 6 < 20):
+# ditolak tanpa order baru, layar order tampil lagi dengan tombol
+# Pre-Order, TANPA pesan panjang "sedang HABIS".
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "acak"}}
 b.create_order_and_show_qris(NEW, "newuser")
-check("P25 create gate per tipe menolak 20 acak saat batas acak 15",
+check("P25 create gate kedua tipe habis: tanpa order baru, layar PO tampil",
       len(orders_now) == 0
-      and any("sedang HABIS" in t and "Acak" in t for _, t in sent),
-      repr((len(orders_now), sent)))
+      and any(cb == "po_bayar" for _, cb in buttons_of_last_edit())
+      and not any("sedang HABIS" in t for _, t in sent),
+      repr((len(orders_now), sent, buttons_of_last_edit())))
 if os.path.exists(_TMP_CEIL):
     os.remove(_TMP_CEIL)
 b.STOCK_CEILING_FILE = _ORIG_CEIL
