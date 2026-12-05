@@ -6353,7 +6353,9 @@ def po_regular_resume_once():
     """Satu putaran sapuan PO Regular (Sendy, 6 Des 2026): ambil order
     preorder_waiting + po_regular=True (tanpa trx — yang ber-trx
     dipoll _resolve_preorder_waiting), urut FIFO per (produk, tipe),
-    SATU order per produk+tipe per putaran. Kalau stok efektif live
+    SATU order per produk+tipe per putaran. PO Otomatis (6 Des 2026
+    03:08 WIB) dikirim tipe mana dulu yang ready (Urut dulu, kalau
+    belum cukup Random) — tidak stuck menunggu Urut saja. Kalau stok
     + saldo reseller cukup untuk order paling awal, antrekan ke
     fulfill biasa (_queue_fulfill, sumber po_sweep). Kalau stok
     kurang, tetap menunggu. Kalau saldo kurang, tetap menunggu +
@@ -6402,7 +6404,19 @@ def po_regular_resume_once():
                 exclude_order_id=o.get("order_id"),
                 before_created_at=o.get("created_at"))
             _free = max(0, _free)
-            _eff = effective_stock(product, _free, o.get("tipe"))
+            # PO Otomatis (Sendy, 6 Des 2026 03:08 WIB): tipe mana
+            # dulu yang ready (Urut dulu, kalau belum cukup Random).
+            # PO Urut/Acak tetap menunggu tipenya sendiri. Pilihan
+            # pembeli dibaca dari tipe_selected (order lama tanpa
+            # field itu jatuh ke tipe tercatat).
+            _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
+            if _sel == "otomatis":
+                _po_tipe, _sw = _resolve_tipe(product, qty, "otomatis", _free)
+                if _po_tipe is None:
+                    continue
+            else:
+                _po_tipe = o.get("tipe") or "urut"
+            _eff = effective_stock(product, _free, _po_tipe)
             if _eff < qty:
                 continue
             _need = int(o.get("modal_total") or 0)
@@ -6415,6 +6429,9 @@ def po_regular_resume_once():
                 continue
             fresh["status"] = "awaiting_admin"
             fresh["auto_paid"] = True
+            # Kunci tipe konkret yang dikirim ke supplier (PO Otomatis
+            # yang tadi fleksibel sekarang jadi Urut/Acak).
+            fresh["tipe"] = _po_tipe
             fresh["po_balance_warned"] = False
             if not fresh.get("paid_source"):
                 fresh["paid_source"] = "po_sweep"
@@ -8008,7 +8025,7 @@ def _po_product_label(order):
     return "%s - %s akun (%s)" % (
         order.get("product_name") or "GSuite",
         order.get("quantity") or 0,
-        "Random" if (order.get("tipe") or "urut") == "acak" else "Urut")
+        _tipe_label_name(order.get("tipe")))
 
 
 def _po_paid_amount(order):
@@ -8146,6 +8163,11 @@ def _convert_paid_to_po(order):
     fresh["status"] = "preorder_waiting"
     fresh["po_regular"] = True
     fresh["is_po"] = True
+    # PO dari Otomatis tetap fleksibel (Sendy, 6 Des 2026 03:08 WIB):
+    # sapuan kirim tipe mana dulu yang ready, bukan stuck di tipe
+    # yang barusan gagal di supplier.
+    if fresh.get("tipe_selected") == "otomatis":
+        fresh["tipe"] = "otomatis"
     fresh["trx_id"] = None
     fresh["preorder_since"] = int(time.time())
     fresh["api_error"] = ""
@@ -8425,6 +8447,12 @@ def _resolve_tipe(product, qty, selected, balance=None):
     if _enough(second):
         return second, first
     return None, None
+
+
+def _tipe_label_name(tipe):
+    """Nama tipe untuk pesan/struk: 'Urut' / 'Random' / 'Otomatis'."""
+    return {"urut": "Urut", "acak": "Random",
+            "otomatis": "Otomatis"}.get(tipe or "urut", "Random")
 
 
 def _tipe_switch_line(switched_from):
@@ -9884,11 +9912,13 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
     # benar-benar tidak cukup untuk order ini.
     _final_is_po = bool(_is_po_regular) and _resolved_tipe is None
     # Tipe yang disimpan di order: tipe konkret yang dipakai (hasil
-    # resolusi); kalau PO (kedua tipe habis), tipe pilihan pembeli
-    # — antrean PO dipisah per tipe, jadi PO menunggu tipe itu.
+    # resolusi); kalau PO (kedua tipe habis), tipe PILIHAN pembeli —
+    # PO Otomatis dicatat tetap "otomatis" (Sendy, 6 Des 2026 03:08
+    # WIB), BUKAN jatuh ke "urut", supaya sapuan bisa kirim tipe
+    # mana dulu yang ready. Tanpa ini PO Otomatis stuck menunggu
+    # Urut saja.
     _order_tipe = (_resolved_tipe if _resolved_tipe is not None
-                   else (_selected_tipe if _selected_tipe in ("urut", "acak")
-                         else "urut"))
+                   else _selected_tipe)
     # Cek saldo reseller DULU sebelum QRIS tampil: kalau saldo kurang,
     # pembeli tidak boleh sampai bayar. Dulu cek ini hanya ada saat admin
     # konfirmasi, sesudah pembeli transfer, jadi uang pembeli bisa nyangkut.
@@ -9975,6 +10005,7 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
         "tipe": _order_tipe,
+        "tipe_selected": _selected_tipe,
         "is_po": _final_is_po,
         "tipe_switch_noted": bool(_switched_from),
         "nama": "Gsuite (Default)",
@@ -10819,6 +10850,22 @@ def _fulfill_paid_order_inner(order_id, source):
         save_one_order(order)
     domain = order.get("domain") if order.get("domain") not in (None, "", "otomatis") else None
     req_password = order.get("req_password") or None
+    # PO Otomatis (Sendy, 6 Des 2026 03:08 WIB): jangan pernah kirim
+    # "otomatis" ke supplier — kunci tipe konkret dulu (Urut dulu,
+    # kalau belum cukup Random). Sapuan sudah mengunci sebelum
+    # antrekan; ini jaring pengaman kalau ada jalur lain yang sampai
+    # ke sini. Kalau keduanya belum cukup, order kembali antre.
+    if order.get("tipe") == "otomatis":
+        _res, _sw = _resolve_tipe(
+            find_product(get_products(), order.get("product")),
+            int(order.get("quantity") or 0), "otomatis",
+            _available_reseller_balance())
+        if _res is None:
+            if order.get("po_regular"):
+                _po_back_to_waiting(order, "tipe otomatis belum ready")
+            return False
+        order["tipe"] = _res
+        save_one_order(order)
     email_style = "berurut" if order.get("tipe") == "urut" else "acak"
     res = mm_create_order(order["product"], order["quantity"], order["order_id"],
                           domain=domain, password=req_password, email_style=email_style,
