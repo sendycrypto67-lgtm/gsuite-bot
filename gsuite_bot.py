@@ -303,6 +303,12 @@ QTY10_ONLY_1D_MSG = ("10 pcs hanya tersedia untuk 1 Hari. "
 PROMO10_PRICE = {
     "regular_1d": 190,
 }
+# Pengecualian promo 10 pcs TANPA BATAS (Sendy, 6 Des 2026 01:24 WIB):
+# @modularbase (5310306538, akun kedua Sendy) boleh beli 10 pcs 1 Hari
+# harga promo Rp190/akun BERULANG KALI, tanpa batas 1 kali. Akun lain
+# tetap 1 kali seperti biasa. Yang dikecualikan hanya batas 1 kali —
+# aturan lain tetap jalan: hanya 1 Hari, hanya qty 10, harga promo sama.
+PROMO10_UNLIMITED_USERS = {5310306538}
 
 
 
@@ -6486,6 +6492,21 @@ def has_completed_order(chat_id):
     return False
 
 
+def promo10_unlimited(chat_id):
+    """True kalau pengguna ini bebas batas 1 kali promo 10 pcs
+    (Sendy, 6 Des 2026: @modularbase, akun keduanya)."""
+    try:
+        return int(chat_id) in PROMO10_UNLIMITED_USERS
+    except Exception:
+        return False
+
+
+def promo10_is_new(chat_id):
+    """True kalau pengguna berhak promo 10 pcs: pengguna baru (belum
+    pernah order selesai) ATAU pengguna pengecualian tanpa batas."""
+    return not has_completed_order(chat_id) or promo10_unlimited(chat_id)
+
+
 def gsuite_quantities_for_user(chat_id, dur):
     """Daftar jumlah GSuite yang ditampilkan ke pengguna ini.
     10 pcs adalah promo pengguna baru (Regular 1 Hari). Sejak 4 Des
@@ -6495,7 +6516,7 @@ def gsuite_quantities_for_user(chat_id, dur):
     disembunyikan HANYA untuk pembeli lama (sudah pernah order
     selesai), di semua durasi Regular. YouTube B (dur 35) tidak kena
     aturan promo: jumlahnya tetap seperti dulu."""
-    if dur != "35" and has_completed_order(chat_id):
+    if dur != "35" and not promo10_is_new(chat_id):
         return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
     return list(GSUITE_QUANTITIES)
 
@@ -6510,13 +6531,13 @@ def sell_price_for_user(product_id, quantity, chat_id):
     penolakan di create_order_and_show_qris — pembeli lama tidak
     bisa sampai ke harga promo karena order 10-nya ditolak duluan;
     kalaupun ada yang lolos, helper ini tetap memberi harga normal
-    karena has_completed_order True."""
+    karena promo10_is_new False (kecuali pengguna pengecualian)."""
     if product_id == "gxp_gpy":
         # Harga GXP dinamis per hari WIB (Sendy 5 Des 2026, push GXP):
         # promo Rp1.350 Jumat-Minggu, list Rp1.500 Senin-Kamis.
         return gxp_sell_price()
     if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
-            and not has_completed_order(chat_id)):
+            and promo10_is_new(chat_id)):
         return PROMO10_PRICE.get(product_id,
                                  SELL_PRICE_PER_ACCOUNT.get(product_id))
     return SELL_PRICE_PER_ACCOUNT.get(product_id)
@@ -7511,7 +7532,7 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
              "<i>◈ Akun %s aktif %s hari. Tekan Bayar untuk membuat QRIS.</i>" % (paket, dur),
              "<i>* Fee payment akan ditampilkan di langkah berikutnya.</i>"]
     if is_new_user is None:
-        is_new_user = not has_completed_order(chat_id)
+        is_new_user = promo10_is_new(chat_id)
     # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026;
     # teks diubah 4 Des 2026 08:18 WIB): baris promo HANYA tampil kalau
     # promo benar-benar berlaku untuk order ini — gerbang yang sama
@@ -7629,7 +7650,7 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # Pembeli lama (sudah pernah order selesai) tidak lagi melihat
     # tombol 10 di durasi apa pun, jadi draft lama berisi 10
     # dinormalkan ke 20 untuk mereka.
-    is_new_user = not has_completed_order(chat_id)
+    is_new_user = promo10_is_new(chat_id)
     if qty == PROMO10_QTY and dur in QTY10_FORBIDDEN_DURS:
         dur = "1"
     if qty == PROMO10_QTY and dur in PROMO10_DURS and not is_new_user:
@@ -8781,7 +8802,7 @@ def create_order_and_show_qris(chat_id, username):
     # selesai lolos sampai sini (mis. keyboard lama), tolak dan
     # tampilkan lagi layar jumlah tanpa 10, JANGAN buat order.
     if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
-            and has_completed_order(chat_id)):
+            and not promo10_is_new(chat_id)):
         send_message(chat_id, PROMO10_REJECT_MSG)
         show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
                           dur=draft.get("dur") or "7",
@@ -10055,7 +10076,7 @@ def handle_input_state(chat_id, username, text):
         # oleh pembeli lama ditolak juga, bukan diam-diam diubah.
         if (not is_hotmail and qty == PROMO10_QTY
                 and (draft.get("dur") or "7") in PROMO10_DURS
-                and has_completed_order(chat_id)):
+                and not promo10_is_new(chat_id)):
             send_message(chat_id, PROMO10_REJECT_MSG)
             clear_state(chat_id)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
@@ -10524,7 +10545,7 @@ def handle_callback(query):
         # sebelum layar jumlah dimuat ulang tanpa 10. Penjaga ini
         # dicek DULU supaya pembeli lama selalu mendapat pesan promo,
         # di durasi apa pun.
-        if qty == PROMO10_QTY and has_completed_order(chat_id):
+        if qty == PROMO10_QTY and not promo10_is_new(chat_id):
             send_message(chat_id, PROMO10_REJECT_MSG)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
                               dur=draft.get("dur") or "7",
