@@ -1155,6 +1155,10 @@ def main_menu_keyboard(chat_id=None):
         # utama GSuite X Payment menonjol di atas Order/History.
         [("🏷️ GSuite X Payment", "order_gxp", "primary")],
         [("◈ Order", "order", "success"), ("◈ History", "riwayat", "primary")],
+        # Pre-Order di bawah Order (Sendy, 6 Des 2026 02:42 WIB,
+        # pindah dari layar Order): pembeli langsung lihat dari menu
+        # utama. Biru (primary); Order tetap satu-satunya hijau di sini.
+        [("⏳ Pre-Order", "preorder_list", "primary")],
         [("◈ Info", "info", "primary"), ("◈ S&K", "sk", "primary")],
         [("💰 Saldo Saya", "saldo", "primary")],
         [("◈ Settings", "settings", "primary")],
@@ -7714,12 +7718,6 @@ def _order_menu_keyboard(products):
         [("◈ GSuite", "order_gsuite", "primary")],
         [(hot_label, "order_hotmail", "primary")],
         [("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp", "success")],
-        # Daftar Pre-Order (Sendy, 6 Des 2026): satu tempat untuk semua
-        # produk pre-order — Regular 1/3/7 Hari (PO antrean bot; stok
-        # ada = beli langsung, stok habis = Pre-Order) + GSuite X
-        # Payment GPY (selalu pre-order only, alur GXP tidak diubah).
-        # Biru (primary), bukan hijau: GXP tetap satu-satunya hijau.
-        [("⏳ Pre-Order (Regular + GXP)", "preorder_list", "primary")],
         [("« Kembali", "menu", "primary")],
     ])
 
@@ -7918,7 +7916,7 @@ def show_po_queue_detail(chat_id, category, message=None):
             text = ("%s\n\nKamu tidak punya antrian di sini." % title)
         rows = []
         if not is_admin:
-            rows.append([("⏳ Pre-Order (Regular + GXP)", "preorder_list", "primary")])
+            rows.append([("⏳ Pre-Order", "preorder_list", "primary")])
         rows.append([("<< Kembali", "po_queue", "primary")])
         edit_nav(chat_id, message, text,
                  reply_markup=inline_keyboard(rows), parse_mode="HTML")
