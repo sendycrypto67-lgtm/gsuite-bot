@@ -299,8 +299,9 @@ reset_cache()
 b.record_stock_ceiling("regular_1d", 0, "urut")
 b.record_stock_ceiling("regular_1d", 27, "acak")
 _warn = b._tipe_shortage_text("regular_1d", 10, "urut")
-check("warn: urut 0, acak 27, qty 10 -> peringatan menyebut Acak",
-      _warn is not None and "Acak" in _warn and "Berurut" in _warn,
+check("warn: urut 0, acak 27, qty 10 -> teks disetujui Sendy 5 Des 12:38",
+      _warn == "⚠️ Stok <i>\"URUT\"</i>  kurang untuk 10 akun, coba tipe "
+      "<i>\"RANDOM\"</i> (stok 27 akun). Sama bagusnya",
       "got %r" % (_warn,))
 check("warn: tipe cukup -> tidak ada peringatan",
       b._tipe_shortage_text("regular_1d", 10, "acak") is None)
