@@ -7604,10 +7604,12 @@ def _tipe_shortage_text(product_id, qty, tipe):
         theirs = effective_stock(product, balance, other)
         if theirs < qty:
             return None
-        return ("⚠️ Stok %s kurang untuk %s akun, coba tipe %s "
-                "(stok %s akun)." % (
-                    "Berurut" if tipe == "urut" else "Acak", fmt_n(qty),
-                    "Acak" if other == "acak" else "Berurut", fmt_n(theirs)))
+        # Teks disetujui Sendy 5 Des 2026 12:38 WIB: nama tipe KAPITAL,
+        # miring + tanda petik, dua spasi setelah nama tipe pertama.
+        return ("⚠️ Stok <i>\"%s\"</i>  kurang untuk %s akun, coba tipe "
+                "<i>\"%s\"</i> (stok %s akun). Sama bagusnya" % (
+                    "URUT" if tipe == "urut" else "RANDOM", fmt_n(qty),
+                    "RANDOM" if other == "acak" else "URUT", fmt_n(theirs)))
     except Exception as e:
         log("tipe shortage check gagal: %s" % e)
         return None
