@@ -22,10 +22,11 @@ Spec:
   across tipes ONLY if EVERY tipe has a fresh entry; if one tipe has
   no entry, that tipe is unbounded and the menu is NOT locked by the
   other tipe (Sendy 5 Des 2026).
-- _stock_out_message names the stock and the minimum order so buyers
-  understand why a product with stock 9 is "habis" (min order 10);
-  _other_available_text only suggests products at or above their
-  minimum order quantity.
+- Pesan HABIS panjang DIHAPUS (Sendy 6 Des 2026): _stock_out_message
+  dan _other_available_text sudah tidak ada. Kalau satu tipe habis,
+  bot PINDAH OTOMATIS ke tipe satunya (_resolve_tipe) + satu baris
+  pendek tebal-miring; kalau kedua tipe habis, tampil Habis +
+  Pre-Order (PO Regular) + popup maintenance di gerbang bayar.
 """
 import os
 import sys
@@ -287,8 +288,10 @@ check("eff rise: katalog turun ke 20 -> batas 9 tetap dipakai",
       b.effective_stock({"id": "regular_1d", "raw_stock": 20,
                          "price_per_account": 150}, 83000, "acak") == 9)
 
-# ---------- peringatan tipe (_tipe_shortage_text) ----------
-# Tipe dipilih stoknya kurang, tipe lain cukup -> ada peringatan.
+# ---------- pindah otomatis (_resolve_tipe) — pengganti peringatan
+# panjang _tipe_shortage_text (DIHAPUS Sendy 6 Des 2026) ----------
+# Tipe dipilih stoknya kurang, tipe lain cukup -> pindah otomatis
+# + SATU baris pendek tebal-miring (kalimat persis Sendy).
 b.get_products = lambda force=False: [
     {"id": "regular_1d", "raw_stock": 27, "price_per_account": 150,
      "available": True}]
@@ -298,60 +301,53 @@ if os.path.exists(TMP):
 reset_cache()
 b.record_stock_ceiling("regular_1d", 0, "urut")
 b.record_stock_ceiling("regular_1d", 27, "acak")
-_warn = b._tipe_shortage_text("regular_1d", 10, "urut")
-check("warn: urut 0, acak 27, qty 10 -> teks disetujui Sendy 5 Des 12:38",
-      _warn == "⚠️ Stok <i>\"URUT\"</i>  kurang untuk 10 akun, coba tipe "
-      "<i>\"RANDOM\"</i> (stok 27 akun). Sama bagusnya",
-      "got %r" % (_warn,))
-check("warn: tipe cukup -> tidak ada peringatan",
-      b._tipe_shortage_text("regular_1d", 10, "acak") is None)
-check("warn: kedua tipe kurang -> tidak ada peringatan",
-      b._tipe_shortage_text("regular_1d", 30, "urut") is None)
+_prod = {"id": "regular_1d", "raw_stock": 27, "price_per_account": 150,
+         "available": True}
+check("switch: urut 0, acak 27, qty 10, pilih urut -> pindah ke acak",
+      b._resolve_tipe(_prod, 10, "urut") == ("acak", "urut"),
+      "got %r" % (b._resolve_tipe(_prod, 10, "urut"),))
+check("switch: baris pindah urut->acak persis kalimat Sendy, tebal-miring",
+      b._tipe_switch_line("urut") ==
+      "<b><i>Akun Berurutan sedang habis, pindah ke Akun Random.</i></b>")
+check("switch: baris pindah acak->urut persis kalimat Sendy, tebal-miring",
+      b._tipe_switch_line("acak") ==
+      "<b><i>Akun Random sedang habis, pindah ke Akun Berurutan.</i></b>")
+check("switch: tipe cukup -> tidak pindah",
+      b._resolve_tipe(_prod, 10, "acak") == ("acak", None))
+check("switch: kedua tipe kurang -> None (Habis + Pre-Order, bukan pindah)",
+      b._resolve_tipe(_prod, 30, "urut") == (None, None))
+check("switch: fungsi peringatan panjang sudah dihapus",
+      not hasattr(b, "_tipe_shortage_text"))
 
-# ---------- pesan stok habis + alternatif (Sendy 4 Des 2026) ----------
-check("msg: stok 9 minimum 10 -> jelas kenapa habis",
-      b._stock_out_message("Regular 1 Hari", 9, 10, "") ==
-      "Regular 1 Hari sedang HABIS (stok 9, minimum order 10).\n"
-      "Coba paket lain atau cek /stok lagi nanti.")
-check("msg: stok 0 -> tetap jelas",
-      b._stock_out_message("Hotmail/Outlook", 0, 200, "") ==
-      "Hotmail/Outlook sedang HABIS (stok 0, minimum order 200).\n"
-      "Coba paket lain atau cek /stok lagi nanti.")
-check("msg: tipe Berurut disebut",
-      "(tipe Berurut)" in b._stock_out_message(
-          "Regular 1 Hari", 0, 10, "", "urut"))
-check("msg: tipe Acak disebut",
-      "(tipe Acak)" in b._stock_out_message(
-          "Regular 1 Hari", 0, 10, "", "acak"))
-check("msg: teks alternatif ikut di belakang titik",
-      b._stock_out_message("Regular 1 Hari", 9, 10,
-                           " Tapi 3 Hari masih ada 18 akun.") ==
-      "Regular 1 Hari sedang HABIS (stok 9, minimum order 10)."
-      " Tapi 3 Hari masih ada 18 akun.\n"
-      "Coba paket lain atau cek /stok lagi nanti.")
-# Alternatif: produk di bawah minimum order tidak disarankan.
-b.load_balance_snapshot = lambda: 1000000
-if os.path.exists(TMP):
-    os.remove(TMP)
-reset_cache()
-_r = [{"id": "regular_1d", "stock": 9, "raw_stock": 9, "available": True,
-       "price_per_account": 150, "name": "Regular 1 Hari"},
-      {"id": "regular_3d", "stock": 18, "raw_stock": 18, "available": True,
-       "price_per_account": 350, "name": "Regular 3 Hari"},
-      {"id": "regular_7d", "stock": 18, "raw_stock": 18, "available": True,
-       "price_per_account": 550, "name": "Regular 7 Hari"},
-      {"id": "hotmail", "stock": 103, "raw_stock": 103, "available": True,
-       "price_per_account": 800, "name": "Hotmail"}]
-_txt = b._other_available_text(_r, "regular_1d")
-check("alt: Hotmail 103 (< min 200) tidak disarankan",
-      "Hotmail" not in _txt, "got %r" % _txt)
-check("alt: 3 Hari 18 dan 7 Hari 18 tetap disarankan",
-      "3 Hari masih ada 18 akun" in _txt
-      and "7 Hari masih ada 18 akun" in _txt, "got %r" % _txt)
-_r2 = [dict(p, stock=5, raw_stock=5) if p["id"] == "regular_3d" else p
-       for p in _r]
-check("alt: 3 Hari 5 (< min 10) tidak disarankan",
-      "3 Hari" not in b._other_available_text(_r2, "regular_1d"))
+# ---------- pesan HABIS panjang DIHAPUS (Sendy 6 Des 2026) ----------
+# _stock_out_message + _other_available_text sudah tidak ada;
+# penggantinya: popup maintenance + layar order Habis + tombol
+# Pre-Order, tanpa angka stok, tanpa sebut durasi lain, tanpa
+# suruhan cek /stok.
+_SRC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "gsuite_bot.py"), encoding="utf-8").read()
+check("gone: _stock_out_message sudah dihapus",
+      not hasattr(b, "_stock_out_message"))
+check("gone: _other_available_text sudah dihapus",
+      not hasattr(b, "_other_available_text"))
+check("gone: teks 'Coba paket lain' tidak ada lagi di kode bot",
+      "Coba paket lain" not in _SRC)
+check("gone: teks 'cek /stok' tidak ada lagi di kode bot",
+      "cek /stok" not in _SRC)
+check("popup: teks maintenance singkat, tanpa angka stok/durasi lain",
+      b.MAINTENANCE_POPUP_TEXT == (
+          "Stok %s sedang habis. Silakan Pre-Order, "
+          "akun dikirim begitu stok ready.")
+      and "Coba paket lain" not in b.MAINTENANCE_POPUP_TEXT
+      and "/stok" not in b.MAINTENANCE_POPUP_TEXT)
+# Pengganti saran produk lain: produk habis -> Pre-Order, bukan
+# tawaran durasi lain.
+check("alt-baru: baris Habis di menu menawarkan Pre-Order, bukan produk lain",
+      b.PO_MENU_SUFFIX == " (bisa Pre-Order)")
+check("alt-baru: catatan PO tidak menyebut durasi/produk lain",
+      "3 Hari" not in b.PO_SUMMARY_NOTE
+      and "7 Hari" not in b.PO_SUMMARY_NOTE
+      and "Hotmail" not in b.PO_SUMMARY_NOTE)
 
 if os.path.exists(TMP):
     os.remove(TMP)
