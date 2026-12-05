@@ -1157,8 +1157,8 @@ def main_menu_keyboard(chat_id=None):
         [("◈ Order", "order", "success"), ("◈ History", "riwayat", "primary")],
         # Pre-Order di bawah Order (Sendy, 6 Des 2026 02:42 WIB,
         # pindah dari layar Order): pembeli langsung lihat dari menu
-        # utama. Biru (primary); Order tetap satu-satunya hijau di sini.
-        [("⏳ Pre-Order", "preorder_list", "primary")],
+        # utama. HIJAU seperti Order (Sendy, 6 Des 2026 02:57 WIB).
+        [("⏳ Pre-Order", "preorder_list", "success")],
         [("◈ Info", "info", "primary"), ("◈ S&K", "sk", "primary")],
         [("💰 Saldo Saya", "saldo", "primary")],
         [("◈ Settings", "settings", "primary")],
