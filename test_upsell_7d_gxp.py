@@ -2,12 +2,12 @@
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_upsell_7d_gxp.py
 
 Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
-1. Order screen 1 Hari: under the summary, the line
-   "💡 7 Hari × <qty> akun cuma Rp<qty*800>. Beli 1 Hari 7 kali habis
-   Rp<qty*1400>. Hemat Rp<qty*600>." (numbers follow the buyer qty).
-   Only on dur 1, never on 3/7 Hari. (The "⚡ Lihat 7 Hari" button
-   that used to sit under the line was removed 4 Des 2026 08:18 —
-   it duplicated the 7 Hari button in the duration row.)
+1. Order screen 1 Hari: baris "💡 7 Hari × ..." DIHAPUS 5 Des 2026
+   atas kata Sendy (fungsi upsell_7d_nudge_text ikut dihapus) — layar
+   order 1 Hari tidak lagi menampilkan baris hemat apa pun. Ringkasan,
+   tombol jumlah, dan tombol durasi tetap seperti biasa. (Tombol
+   "⚡ Lihat 7 Hari" di bawah baris itu sudah dihapus 4 Des 2026
+   08:18 — dobel dengan tombol 7 Hari di baris durasi.)
 2. After 1 Hari accounts are delivered: ONE message per order
    "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\nBuat order
    berikutnya, coba 7 Hari: Rp800 buat seminggu, jatuhnya Rp114 per
@@ -22,16 +22,9 @@ Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
    the rotating 365 template text (templates are NOT edited), with NO
    price, plus a "◈ Lihat GSuite X Payment" button (order_gxp).
    Hotmail-only empty: no GXP line, no button.
-4. Promo 10 pcs vs upsell (Sendy 4 Des 2026 08:03): while the promo
-   is live (new user, 10 pcs, 1 Hari, promo price Rp190) the nudge
-   line stays hidden on the order screen, so the nudge numbers never
-   collide with the promo price. Qty 20 and up: the nudge stays as
-   approved. Returning user with qty 10 is normalized to 20 first,
-   then the nudge shows for 20.
-   (Sendy 4 Des 2026 08:18: the "Lihat 7 Hari" button on the 1 Hari
-   order screen was REMOVED — it duplicated the 7 Hari button in the
-   duration row, and 7 Hari is now the default duration. The nudge
-   LINE stays; the after-delivery message keeps its own button.)
+4. Promo 10 pcs vs upsell (Sendy 4 Des 2026 08:03): baris 💡 sudah
+   dihapus total 5 Des 2026 (lihat poin 1), jadi tidak ada lagi
+   tabrakan angka dengan harga promo Rp190.
 """
 import calendar as _cal
 import os
@@ -140,23 +133,14 @@ def upsell_sends():
     return [s for s in sent if s[1] == b.UPSELL_7D_AFTER_DELIVERY_TEXT]
 
 
-# ---------- 1. nudge formula ----------
-check("U1 nudge qty 20 is the exact approved text",
-      b.upsell_7d_nudge_text(20) ==
-      "💡 7 Hari × 20 akun cuma Rp16.000. Beli 1 Hari 7 kali habis "
-      "Rp28.000. Hemat Rp12.000.",
-      repr(b.upsell_7d_nudge_text(20)))
-check("U2 nudge qty 10 scales (8000 / 14000 / 6000)",
-      b.upsell_7d_nudge_text(10) ==
-      "💡 7 Hari × 10 akun cuma Rp8.000. Beli 1 Hari 7 kali habis "
-      "Rp14.000. Hemat Rp6.000.",
-      repr(b.upsell_7d_nudge_text(10)))
-check("U3 nudge qty 50 scales (40000 / 70000 / 30000)",
-      b.upsell_7d_nudge_text(50) ==
-      "💡 7 Hari × 50 akun cuma Rp40.000. Beli 1 Hari 7 kali habis "
-      "Rp70.000. Hemat Rp30.000.",
-      repr(b.upsell_7d_nudge_text(50)))
-check("U4 after-delivery text is the exact approved text",
+# ---------- 1. baris upsell 💡 DIHAPUS (Sendy 5 Des 2026) ----------
+check("U1 fungsi upsell_7d_nudge_text sudah dihapus",
+      not hasattr(b, "upsell_7d_nudge_text"))
+check("U2 tidak ada lagi teks '7 Hari ×' di kode bot",
+      "7 Hari ×" not in open(os.path.join(
+          os.path.dirname(os.path.abspath(__file__)),
+          "gsuite_bot.py"), encoding="utf-8").read())
+check("U3 teks tawaran setelah terkirim TIDAK disentuh (masih live)",
       b.UPSELL_7D_AFTER_DELIVERY_TEXT ==
       "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
       "Buat order berikutnya, coba 7 Hari: Rp800 buat seminggu, "
@@ -168,16 +152,16 @@ check("U5 GXP empty line is the exact approved text, no price",
       "masih bisa dipesan, akun dikirim begitu siap."
       and "Rp" not in b.STOCK_EMPTY_GXP_LINE)
 check("U6 no banned words in any upsell text",
-      all(w not in b.upsell_7d_nudge_text(20)
-          + b.UPSELL_7D_AFTER_DELIVERY_TEXT + b.STOCK_EMPTY_GXP_LINE
+      all(w not in b.UPSELL_7D_AFTER_DELIVERY_TEXT + b.STOCK_EMPTY_GXP_LINE
           for w in ("lebih", "dibanding", "ditahan", "MM Project",
                     "supplier", "garansi")))
 
-# ---------- 2. order screen 1 Hari: nudge + button ----------
+# ---------- 2. order screen 1 Hari: tanpa baris 💡, tombol tetap ----------
 install_stubs()
 b.show_gsuite_order(NEW, qty=20, dur="1")
-check("U7 dur 1 screen shows nudge with buyer qty",
-      b.upsell_7d_nudge_text(20) in edits[-1][1],
+check("U7 dur 1 screen: baris 💡 7 Hari SUDAH HILANG, ringkasan tetap",
+      "💡 7 Hari" not in edits[-1][1]
+      and "Jumlah: 20 pcs" in edits[-1][1],
       repr(edits[-1][1]))
 check("U8 dur 1 screen has NO Lihat 7 Hari button (removed 4 Des 2026:"
       " it duplicated the 7 Hari duration button)",
@@ -186,9 +170,9 @@ check("U8 dur 1 screen has NO Lihat 7 Hari button (removed 4 Des 2026:"
       repr(buttons_of_last_edit()))
 install_stubs()
 b.show_gsuite_order(NEW, qty=50, dur="1")
-check("U9 dur 1 qty 50: nudge numbers follow qty",
-      "Rp40.000" in edits[-1][1] and "Rp70.000" in edits[-1][1]
-      and "Rp30.000" in edits[-1][1])
+check("U9 dur 1 qty 50: tanpa baris 💡, ringkasan 50 pcs tetap",
+      "💡 7 Hari" not in edits[-1][1]
+      and "Jumlah: 50 pcs" in edits[-1][1], repr(edits[-1][1]))
 for dur in ("3", "7"):
     install_stubs()
     b.show_gsuite_order(NEW, qty=20, dur=dur)
@@ -330,16 +314,16 @@ check("U30b new user qty 10 dur 1: promo price Rp190 shown",
 install_stubs()
 b.load_orders = lambda: orders_with_done(OLD)
 b.show_gsuite_order(OLD, qty=10, dur="1")
-check("U31 returning user qty 10 dur 1: normalized to 20, nudge for 20,"
+check("U31 returning user qty 10 dur 1: normalized to 20, tanpa baris 💡,"
       " no Lihat 7 Hari button",
       "Jumlah: 20 pcs" in edits[-1][1]
-      and b.upsell_7d_nudge_text(20) in edits[-1][1]
+      and "💡 7 Hari" not in edits[-1][1]
       and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
       repr(edits[-1][1]))
 install_stubs()
 b.show_gsuite_order(NEW, qty=20, dur="1")
-check("U32 new user qty 20 dur 1: nudge present, no Lihat 7 Hari button",
-      b.upsell_7d_nudge_text(20) in edits[-1][1]
+check("U32 new user qty 20 dur 1: tanpa baris 💡, no Lihat 7 Hari button",
+      "💡 7 Hari" not in edits[-1][1]
       and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
       repr(edits[-1][1]))
 
