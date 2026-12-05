@@ -50,9 +50,11 @@ HARGA JUAL DIPUTUSKAN SENDY 29 NOV 2026 (markup ~33% dari modal):
   - Hotmail Rp1.050/akun (modal 800, untung 250, 31,2%, min 200).
   - YouTube B 35 Hari: jual Rp2.100/akun (modal 2.000) tapi sedang
     maintenance di supplier, jadi TIDAK dijual sampai tersedia lagi.
-  - GSuite X Payment GPY (Pre-Order, Sendy 3 Des 2026): jual Rp1.455/akun
-    (modal 1.000, untung 455, 45,5%, min 20). Pre-order: saldo dipotong
-    di depan, akun dikirim admin supplier begitu siap.
+  - GSuite X Payment GPY (Pre-Order, Sendy 3 Des 2026; harga baru
+    Sendy 5 Des 2026): list Rp1.500/akun, promo Rp1.350/akun
+    (hemat 10%) Jumat-Minggu (modal 1.000, untung 500 list /
+    350 promo, min 20). Pre-order: saldo dipotong di depan, akun
+    dikirim admin supplier begitu siap.
   Harga MODAL supplier TIDAK PERNAH tampil ke pembeli, hanya admin yang
   melihatnya di pesan konfirmasi. Teks internal tidak ada di pesan pembeli.
 
@@ -207,8 +209,41 @@ SELL_PRICE_PER_ACCOUNT = {
     "regular_7d": 800,      # jual 800/akun (modal 550, untung 250, 45,5%)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
     "hotmail": 1050,        # jual 1050/akun (modal 800, untung 250, 31,2%)
-    "gxp_gpy": 1455,        # jual 1455/akun (modal 1000, untung 455, 45,5%) - Sendy 3 Des 2026
+    "gxp_gpy": 1500,        # jual 1500/akun LIST (modal 1000, untung 500) - Sendy 5 Des 2026
 }
+# GSuite X Payment GPY — harga dinamis per hari WIB (Sendy 5 Des 2026,
+# push GXP): list Rp1.500; promo Rp1.350 (hemat 10%) HANYA
+# Jumat-Sabtu-Minggu. Senin-Kamis Rp1.500. SELL_PRICE_PER_ACCOUNT di
+# atas menyimpan harga LIST; harga yang ditagihkan selalu lewat
+# gxp_sell_price() (sell_price_for_user) supaya promo ikut hari WIB.
+GXP_LIST_PRICE = 1500
+GXP_PROMO_PRICE = 1350
+GXP_PROMO_WEEKDAYS = (4, 5, 6)  # Fri, Sat, Sun (Python weekday, Mon=0)
+
+
+def gxp_promo_day(epoch=None):
+    """True kalau hari WIB ini hari promo GXP (Jumat/Sabtu/Minggu)."""
+    t = time.gmtime((time.time() if epoch is None else epoch) + WIB_OFFSET)
+    return t.tm_wday in GXP_PROMO_WEEKDAYS
+
+
+def gxp_sell_price(epoch=None):
+    """Harga jual GXP per akun hari ini (WIB): promo di Jumat-Minggu."""
+    return GXP_PROMO_PRICE if gxp_promo_day(epoch) else GXP_LIST_PRICE
+
+
+def gxp_price_line(epoch=None):
+    """Baris Harga GXP untuk menu sambutan (Sendy 5 Des 2026, push
+    GXP): hari promo tampil list dicoret + harga promo (hemat 10%),
+    hari biasa harga list polos. Format persis seperti disetujui:
+    "◈ 🏷️ GSuite X Payment GPY: Rp1.500 Rp1.350 (hemat 10%) ⭐⭐⭐
+    (Pre-Order)" — di HTML: list dicoret <s>, promo tebal."""
+    if gxp_promo_day(epoch):
+        return ("◈ 🏷️ GSuite X Payment GPY: <s>%s</s> "
+                "<b>%s <i>(hemat 10%%)</i></b> ⭐⭐⭐ (Pre-Order)"
+                % (rp(GXP_LIST_PRICE), rp(GXP_PROMO_PRICE)))
+    return ("◈ 🏷️ GSuite X Payment GPY: <b>%s</b> ⭐⭐⭐ "
+            "(Pre-Order)" % rp(GXP_LIST_PRICE))
 # Jumlah akun yang ditawarkan saat Order (ikut bot MM GSuite):
 # GSuite: 10/20/50/100/200/300/500 (default 50, min 10). Hotmail: 200/500 (min 200).
 # Jumlah ketik manual ditolak kalau di bawah minimum (lihat handle_input_state).
@@ -897,8 +932,10 @@ def send_message(chat_id, text, reply_markup=None, parse_mode=None):
     return tg_call("sendMessage", params)
 
 
-def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption=None, reply_markup=None, parse_mode=None):
-    """Kirim file lewat multipart/form-data (stdlib saja, tanpa requests)."""
+def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption=None, reply_markup=None, parse_mode=None, message_effect_id=None):
+    """Kirim file lewat multipart/form-data (stdlib saja, tanpa requests).
+    message_effect_id (Bot API 7.4+): efek layar penuh (misal confetti)
+    — hanya berlaku untuk pesan BARU, bukan edit."""
     import mimetypes
     import uuid
     boundary = uuid.uuid4().hex
@@ -927,6 +964,11 @@ def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption
         parts.append(("Content-Disposition: form-data; name=\"reply_markup\"").encode())
         parts.append(b"")
         parts.append(json.dumps(reply_markup).encode())
+    if message_effect_id:
+        parts.append(("--" + boundary).encode())
+        parts.append(("Content-Disposition: form-data; name=\"message_effect_id\"").encode())
+        parts.append(b"")
+        parts.append(str(message_effect_id).encode())
     parts.append(("--" + boundary + "--").encode())
     parts.append(b"")
     body = b"\r\n".join(parts)
@@ -935,7 +977,7 @@ def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption
                         "multipart/form-data; boundary=" + boundary, timeout=60)
 
 
-def send_photo(chat_id, path, caption=None, reply_markup=None, parse_mode=None):
+def send_photo(chat_id, path, caption=None, reply_markup=None, parse_mode=None, message_effect_id=None):
     # (audit 2 Des 2026, S21): baca file dibungkus try/except
     # FileNotFoundError — file QR yang hilang (misal terhapus /tmp)
     # tidak boleh melempar ke pemanggil, balik {"ok": False} supaya
@@ -951,7 +993,8 @@ def send_photo(chat_id, path, caption=None, reply_markup=None, parse_mode=None):
         return {"ok": False, "description": str(e)}
     return _send_multipart("sendPhoto", chat_id, "photo",
                            os.path.basename(path), data, "image/jpeg", caption,
-                           reply_markup=reply_markup, parse_mode=parse_mode)
+                           reply_markup=reply_markup, parse_mode=parse_mode,
+                           message_effect_id=message_effect_id)
 
 
 # Cache file_id foto yang sama dan dikirim berulang (banner /start dan
@@ -985,10 +1028,13 @@ def _photo_file_id_from_result(res):
     return None
 
 
-def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode=None):
+def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode=None, message_effect_id=None):
     """Kirim foto yang sama berulang kali: pakai file_id tersimpan kalau
     ada (tanpa upload ulang); kalau belum ada, upload lalu simpan
-    file_id-nya. Kalau kirim pakai file_id gagal, upload ulang."""
+    file_id-nya. Kalau kirim pakai file_id gagal, upload ulang.
+    message_effect_id (Bot API 7.4+): efek layar penuh (misal confetti)
+    — hanya berlaku untuk pesan BARU; kalau efek tidak valid, coba lagi
+    tanpa efek supaya foto tetap terkirim."""
     cache = _load_photo_file_ids()
     key = os.path.basename(path)
     fid = cache.get(key)
@@ -1000,12 +1046,25 @@ def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode
             params["reply_markup"] = reply_markup
         if parse_mode:
             params["parse_mode"] = parse_mode
+        if message_effect_id:
+            params["message_effect_id"] = message_effect_id
         res = tg_call("sendPhoto", params)
         if res.get("ok"):
             return res
+        if message_effect_id and "message effect" in str(res.get("description") or "").lower():
+            # Efek tidak valid -> coba lagi tanpa efek.
+            params.pop("message_effect_id", None)
+            res = tg_call("sendPhoto", params)
+            if res.get("ok"):
+                return res
         log("sendPhoto file_id gagal, upload ulang: %s" % res.get("description"))
     res = send_photo(chat_id, path, caption=caption, reply_markup=reply_markup,
-                     parse_mode=parse_mode)
+                     parse_mode=parse_mode, message_effect_id=message_effect_id)
+    if not res.get("ok") and message_effect_id:
+        # Efek tidak valid saat upload -> coba lagi tanpa efek.
+        log("sendPhoto efek %s gagal, coba tanpa efek" % message_effect_id)
+        res = send_photo(chat_id, path, caption=caption, reply_markup=reply_markup,
+                         parse_mode=parse_mode)
     if res.get("ok"):
         fid2 = _photo_file_id_from_result(res)
         if fid2:
@@ -1084,6 +1143,9 @@ def main_menu_keyboard(chat_id=None):
     # otomatis masuk ke saldo. Warna tombol (Bot API 9.4+): aksi utama
     # hijau (success), sisanya biru (primary), persis pola supplier.
     rows = [
+        # GXP di BARIS PALING ATAS (Sendy 5 Des 2026, push GXP): tombol
+        # utama GSuite X Payment menonjol di atas Order/History.
+        [("🏷️ GSuite X Payment", "order_gxp", "primary")],
         [("◈ Order", "order", "success"), ("◈ History", "riwayat", "primary")],
         [("◈ Info", "info", "primary"), ("◈ S&K", "sk", "primary")],
         [("💰 Saldo Saya", "saldo", "primary")],
@@ -3878,7 +3940,54 @@ def _refund_balance_order_terminal(order, reason):
                      "↩️ Order %s (%s) gagal total, %s otomatis masuk ke dompet "
                      "pembeli %s sebagai kredit toko (bukan refund ShopeePay)." % (
                          order.get("order_id"), _via, rp(amount), _label))
+    # Anomali ke admin (Sendy 5 Des 2026): pembeli yang sama gagal 2x.
+    _maybe_alert_repeat_failure(order)
     return True
+
+
+# Anomali ke admin (Sendy 5 Des 2026): pembeli yang sama gagal 2x
+# dalam 24 jam (order berbayar yang berakhir refunded / failed).
+# Dipanggil tiap kali order berbayar dikredit ke dompet (gagal
+# terminal); throttle 1x per pembeli per hari supaya tidak spam.
+_REPEAT_FAIL_ALERT_FILE = os.path.join(BASE_DIR, "repeat_fail_alerts.json")
+REPEAT_FAIL_ALERT_COOLDOWN = 86400
+
+
+def _maybe_alert_repeat_failure(order):
+    """Kabari admin kalau pembeli order ini sudah gagal 2x dalam 24 jam.
+    Gagal dihitung dari order berbayar berstatus refunded / failed_api /
+    failed_stock / failed_balance. Kegagalan di sini tidak boleh
+    menggagalkan kredit dompet yang sudah jalan."""
+    if not ADMIN_CHAT_ID:
+        return
+    try:
+        buyer = order.get("buyer_chat_id")
+        if not buyer:
+            return
+        now = time.time()
+        orders = load_orders()
+        fails = [o for o in orders
+                 if o.get("buyer_chat_id") == buyer
+                 and o.get("status") in ("refunded", "failed_api",
+                                         "failed_stock", "failed_balance")
+                 and (o.get("created_at") or 0) >= now - 86400]
+        if len(fails) < 2:
+            return
+        seen = _load_json(_REPEAT_FAIL_ALERT_FILE, {})
+        if not isinstance(seen, dict):
+            seen = {}
+        last = seen.get(str(buyer)) or 0
+        if now - last < REPEAT_FAIL_ALERT_COOLDOWN:
+            return
+        seen[str(buyer)] = int(now)
+        _save_json(_REPEAT_FAIL_ALERT_FILE, seen)
+        _who = ("@" + order.get("buyer_username")) if order.get("buyer_username") else str(buyer)
+        send_message(ADMIN_CHAT_ID,
+                     "⚠️ Pembeli %s sudah gagal 2x dalam 24 jam "
+                     "(terakhir order %s). Cek stok supplier / batas belajar." % (
+                         _who, order.get("order_id")))
+    except Exception as e:
+        log("repeat fail alert gagal: %s" % e)
 
 
 def _balance_partial_refund(order, mm_data):
@@ -4620,9 +4729,11 @@ def effective_stock(product, balance=None, tipe=None):
     (Berurut/Acak) karena stok MM juga per tipe (Urut 0 di semua
     domain sementara Random masih ada). Kalau tipe diberikan, pakai
     batas tipe itu; kalau tidak (tampilan menu), pakai batas paling
-    besar di antara tipe-tipe produk itu supaya pembeli yang tipenya
-    masih bisa order tidak tertahan tampilan — gerbang order tetap
-    menegakkan batas tipe pembeli sendiri sebelum bayar."""
+    besar di antara tipe-tipe produk itu — TAPI hanya kalau SEMUA
+    tipe punya batas; kalau satu tipe tidak punya batas, tipe itu
+    tidak terbatas dan menu tidak ikut terkunci (Sendy 5 Des 2026).
+    Batas belajar KEDALUWARSA 12 jam tanpa bukti gagal baru, dan
+    naiknya katalog TIDAK lagi menghapus batas (katalog itu noise)."""
     mm_stock = product.get("raw_stock")
     if mm_stock is None:
         mm_stock = product.get("stock") or 0
@@ -4636,11 +4747,12 @@ def effective_stock(product, balance=None, tipe=None):
         if not price_each:
             return mm_stock
         return int(balance // price_each)
-    # Batas belajar TANPA kedaluwarsa waktu (Sendy 4 Des 2026 01:32 WIB):
-    # mm_stock (stok katalog ASLI) dipakai sebagai pembanding — kalau
-    # katalog naik BERARTI di atas base entri (lebih dari max(n, 10),
-    # lihat _ceiling_fresh), entri itu basi (restock) dan diabaikan;
-    # kalau tidak naik / naiknya kecil, batas tetap berlaku.
+    # Batas belajar KEDALUWARSA 12 JAM (Sendy 5 Des 2026 05:18 WIB):
+    # tanpa bukti gagal baru, batas dianggap basi dan dihapus.
+    # Naiknya katalog TIDAK lagi menghapus batas (katalog itu noise:
+    # naik 1 angka sempat menghapus batas lalu 3 pembeli berurutan
+    # bayar untuk stok yang tidak ada). Batas hanya hilang karena
+    # kedaluwarsa waktu atau order berhasil untuk tipe itu.
     ceiling = get_stock_ceiling(product.get("id"), tipe, catalog_stock=mm_stock)
     if ceiling is not None:
         mm_stock = min(mm_stock, ceiling)
@@ -4668,12 +4780,14 @@ def is_paused(product_id):
 # STOCK_CEILING_FILE): katalog /products MM bisa menampilkan stok lebih
 # besar dari yang benar-benar bisa dibuat (27 vs 9 pada 4 Des 2026),
 # jadi angka "tersedia N" dari error MM dipakai sebagai batas atas
-# stok yang bisa dibeli. TANPA kedaluwarsa waktu (Sendy 4 Des 2026
-# 01:32 WIB): batas hanya hilang kalau order berhasil dibuat, atau
-# stok katalog produk itu naik BERARTI di atas angka katalog saat
-# batas dipelajari (lebih dari max(n, 10), bukti supplier restock —
-# analisa harian 4 Des 2026: naik 1 angka sempat menghapus batas).
-# Pembeli tidak boleh bisa bayar untuk stok yang tidak ada.
+# stok yang bisa dibeli. ATURAN BARU (Sendy 5 Des 2026 05:18 WIB):
+# batas KEDALUWARSA setelah 12 jam tanpa bukti gagal baru; naiknya
+# katalog TIDAK lagi menghapus batas (katalog itu noise); batas hanya
+# hilang karena kedaluwarsa waktu atau order berhasil dibuat untuk
+# tipe itu. Pembeli tidak boleh bisa bayar untuk stok yang tidak ada.
+# "base" (stok katalog saat batas dipelajari) masih disimpan untuk
+# diagnosa, tapi tidak lagi dipakai menentukan basi tidaknya entri.
+STOCK_CEILING_TTL = 12 * 3600  # 12 jam (Sendy 5 Des 2026)
 _STOCK_CEILING_CACHE = {"at": 0, "data": {}}
 
 
@@ -4714,43 +4828,40 @@ def _ceiling_key(product_id, tipe=None):
 
 
 def _ceiling_fresh(entry, catalog_stock=None):
-    """Apakah satu entri batas stok masih berlaku. TANPA kedaluwarsa
-    waktu (Sendy 4 Des 2026 01:32 WIB): entri hanya basi kalau ada
-    bukti supplier restock. Naiknya katalog di atas 'base' (angka
-    katalog saat entri dipelajari) adalah bukti restock, TAPI hanya
-    kalau naiknya BERARTI (analisa harian 4 Des 2026): katalog bisa
-    bergerak 1-2 angka karena fluktuasi biasa, dan kenaikan 1 angka
-    sempat menghapus batas lalu 3 pembeli berurutan bayar untuk stok
-    yang tidak ada (00:22-01:28 WIB, "tersedia 9"). Jadi entri baru
-    basi kalau katalog naik LEBIH dari max(n, 10) di atas base — naik
-    sekecil itu masih dalam batas fluktuasi, bukan restock.
-    Entri tanpa base (lama) tidak pernah basi karena naik katalog.
-    catalog_stock None = tidak bisa memeriksa, entri dianggap berlaku."""
+    """Apakah satu entri batas stok masih berlaku. ATURAN BARU (Sendy
+    5 Des 2026 05:18 WIB): entri KEDALUWARSA 12 jam setelah dipelajari
+    kalau tidak ada bukti gagal baru (record_stock_ceiling menulis
+    ulang "at" tiap ada kegagalan baru). Naiknya katalog TIDAK lagi
+    membuat entri basi — katalog itu noise, bukan bukti restock.
+    catalog_stock diterima tapi sengaja diabaikan (kompatibilitas
+    pemanggil lama). Entri tanpa "at" dianggap basi (tidak bisa
+    dibuktikan umurnya)."""
     if not entry:
         return False
     n = entry.get("n")
     if n is None:
         return False
-    base = entry.get("base")
-    if base is None or catalog_stock is None:
-        return True
+    at = entry.get("at")
+    if at is None:
+        return False
     try:
-        rise = int(catalog_stock) - int(base)
-        return rise <= max(int(n), 10)
+        return int(time.time()) - int(at) <= STOCK_CEILING_TTL
     except (TypeError, ValueError):
-        return True
+        return False
 
 
 def get_stock_ceiling(product_id, tipe=None, catalog_stock=None):
     """Batas stok belajar yang masih berlaku untuk satu produk, atau None.
     Kalau tipe diberikan: batas tipe itu, jatuh ke entri lama polos
     kalau belum ada batas per-tipe. Kalau tipe tidak diberikan
-    (tampilan menu): batas paling BESAR di antara semua entri produk
-    itu, supaya pembeli yang tipenya masih bisa order tidak tertahan
-    tampilan — gerbang order tetap menegakkan batas tipenya sendiri.
-    catalog_stock = stok katalog produk itu saat ini (angka ASLI dari
-    supplier); kalau angkanya naik di atas base sebuah entri, entri
-    itu dihapus (supplier restock) dan tidak dipakai lagi."""
+    (tampilan menu): batas paling BESAR di antara tipe-tipe — TAPI
+    hanya kalau SEMUA tipe punya batas. Kalau satu tipe tidak punya
+    batas (belum pernah gagal), tipe itu tidak terbatas dan menu
+    TIDAK ikut terkunci oleh tipe yang lain (Sendy 5 Des 2026):
+    satu kegagalan Urut tidak boleh membuat seluruh produk Habis
+    padahal Acak masih bisa dipesan. Entri lama polos dihitung
+    sebagai batas untuk kedua tipe (fallback).
+    catalog_stock diterima tapi diabaikan (lihat _ceiling_fresh)."""
     if not product_id:
         return None
     data = load_stock_ceiling()
@@ -4767,34 +4878,39 @@ def get_stock_ceiling(product_id, tipe=None, catalog_stock=None):
         dirty = True
         return None
 
+    def _fresh_tipe(t):
+        # Batas tipe itu, jatuh ke entri lama polos kalau belum ada.
+        n = _fresh(_ceiling_key(product_id, t))
+        if n is not None:
+            return n
+        return _fresh(product_id)
+
     if tipe in ("urut", "acak"):
-        for key in (_ceiling_key(product_id, tipe), product_id):
-            n = _fresh(key)
-            if n is not None:
-                if dirty:
-                    _save_stock_ceiling(data)
-                return n
+        n = _fresh_tipe(tipe)
         if dirty:
             _save_stock_ceiling(data)
-        return None
-    best = None
-    for key in list(data.keys()):
-        if key != product_id and not key.startswith(product_id + ":"):
-            continue
-        n = _fresh(key)
-        if n is not None:
-            best = n if best is None else max(best, n)
+        return n
+    values = []
+    for t in ("urut", "acak"):
+        n = _fresh_tipe(t)
+        if n is None:
+            # Satu tipe tanpa batas = tipe itu tidak terbatas: menu
+            # tidak boleh terkunci oleh tipe yang lain.
+            if dirty:
+                _save_stock_ceiling(data)
+            return None
+        values.append(n)
     if dirty:
         _save_stock_ceiling(data)
-    return int(best) if best is not None else None
+    return int(max(values)) if values else None
 
 
 def record_stock_ceiling(product_id, n, tipe=None, catalog_stock=None):
     """Simpan angka 'tersedia N' dari MM sebagai batas stok produk
-    (per tipe kalau tipenya diketahui). catalog_stock = stok katalog
-    produk itu saat batas dipelajari (dipakai sebagai 'base': kalau
-    katalog nanti naik di atas angka ini, batas dianggap basi karena
-    supplier restock)."""
+    (per tipe kalau tipenya diketahui). "at" = waktu dipelajari
+    (batas kedaluwarsa 12 jam, Sendy 5 Des 2026). catalog_stock
+    disimpan sebagai 'base' untuk diagnosa saja — naiknya katalog
+    TIDAK lagi menghapus batas."""
     if not product_id or n is None:
         return
     data = load_stock_ceiling()
@@ -4871,10 +4987,29 @@ def sync_stock_once():
     bot tidak memicu broadcast "STOK GSUITE READY" ke semua pembeli
     (keputusan Sendy 29 Nov 2026). Restock beneran saat bot sedang jalan
     tetap di-broadcast seperti biasa.
+    ATURAN BROADCAST BARU (Sendy 5 Des 2026 06:30 WIB): TIDAK ADA lagi
+    broadcast habis per produk; broadcast ready HANYA kalau SEMUA produk
+    (Regular 1/3/7 Hari + Hotmail) sudah bisa dibeli lagi — kalau cuma
+    satu-satu restock, DIAM saja. Tawaran GXP di pesan stok habis tetap
+    ada di kode (tidak dihapus), tapi pesan habis tidak lagi dikirim.
     Perbandingan pakai stok ASLI supplier (raw_stock), BUKAN stok yang
     sudah dibatasi saldo, supaya topup/order tidak memicu broadcast
-    berkali-kali (Sendy 1 Des 2026)."""
+    berkali-kali (Sendy 1 Des 2026).
+    Perbaikan _FIRST_SYNC (Sendy 5 Des 2026): flag dibersihkan di
+    finally supaya putaran pertama yang pulang lebih awal (katalog
+    gagal dibaca / belum ada snapshot) tidak menelan broadcast
+    putaran-putaran berikut selamanya."""
     global _FIRST_SYNC
+    _first = _FIRST_SYNC
+    try:
+        _sync_stock_once_inner(_first)
+    finally:
+        _FIRST_SYNC = False
+
+
+def _sync_stock_once_inner(_first):
+    """Isi sync_stock_once (dipisah supaya _FIRST_SYNC bisa dibersihkan
+    di finally walau putaran ini pulang lebih awal)."""
     # Refresh saldo DULU supaya stok yang ditampilkan sudah pakai saldo terbaru
     # (topup Sendy langsung tercermin, maks 3 menit).
     refresh_balance_snapshot()
@@ -4899,7 +5034,7 @@ def sync_stock_once():
         _eff = p.get("stock") or 0
         # Stok efektif yang bisa dibeli (review 4 Des 2026): di bawah
         # minimum order = tidak bisa dibeli = 0, supaya broadcast
-        # habis/ready dan sapuan restock bereaksi pada "bisa dibeli",
+        # ready dan sapuan restock bereaksi pada "bisa dibeli",
         # bukan pada angka mentah (efektif 9 padahal min 10 sempat
         # membuat 1 Hari tidak pernah di-broadcast habis maupun ready).
         _min = p.get("min_quantity") or {"hotmail": MIN_HOTMAIL_QTY,
@@ -4911,12 +5046,15 @@ def sync_stock_once():
                       "name": p.get("name") or _pid}
     prev = load_stock_snapshot()
     save_stock_snapshot(snap)
+    # Anomali stok ke admin (Sendy 5 Des 2026): produk tampil Habis
+    # padahal stok supplier besar — bukan broadcast ke pembeli, jadi
+    # tidak kena aturan _FIRST_SYNC.
+    _check_stock_anomaly(products)
     if not prev:
         return
     changes = []
     restocked = False
     restocked_pids = []  # produk tracked yang baru restock (efektif 0 -> >0)
-    emptied_pids = []  # produk tracked yang baru habis, untuk broadcast ke pembeli
     for pid, cur in snap.items():
         old = prev.get(pid)
         if not old:
@@ -4933,25 +5071,20 @@ def sync_stock_once():
                 restocked = True
                 if pid not in restocked_pids:
                     restocked_pids.append(pid)
-        # Flag habis (pemicu broadcast ke pembeli, Sendy 2 Des 2026)
-        # juga pakai stok EFEKTIF: supplier restock tapi saldo habis
-        # berarti pembeli tetap tidak bisa beli, jadi itu habis buat
-        # pembeli. Maintenance (available True -> False) juga habis
-        # walau stok efektifnya sudah 0 sebelumnya.
-        if pid in _TRACKED_STOCK_PRODUCTS:
-            eff_went_empty = (old.get("eff_stock") or 0) > 0 and (cur.get("eff_stock") or 0) == 0
-            became_unavailable = bool(old.get("available")) and not cur.get("available")
-            if (eff_went_empty or became_unavailable) and pid not in emptied_pids:
-                emptied_pids.append(pid)
         if not old.get("available") and cur.get("available"):
             changes.append("✅ %s bisa dibeli lagi." % name)
         elif old.get("available") and not cur.get("available"):
             changes.append("⛔ %s tidak tersedia (maintenance dari supplier)." % name)
-    emptied = [STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
-               for pid in _TRACKED_STOCK_PRODUCTS if pid in emptied_pids]
     if changes and ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID, "📦 Perubahan Stok Supplier\n\n" + "\n".join(changes))
-    if restocked and not _FIRST_SYNC:
+    # Broadcast ready HANYA kalau SEMUA produk tracked sudah bisa dibeli
+    # lagi (Sendy 5 Des 2026 06:30 WIB): restock satu-satu = diam saja.
+    # Syarat: ada transisi restock di putaran ini (restocked) DAN sesudah
+    # putaran ini keempat produk eff_stock-nya > 0.
+    _all_buyable = all(
+        ((snap.get(pid) or {}).get("eff_stock") or 0) > 0
+        for pid in _TRACKED_STOCK_PRODUCTS)
+    if restocked and _all_buyable and not _first:
         # Debounce broadcast restock (audit 2 Des 2026, S1): maks 1x per
         # jam. Stok MM berfluktuasi (0 -> restock -> 0) dan tanpa debounce
         # pembeli dibanjiri broadcast. Broadcast otomatis tidak menunggu
@@ -4961,24 +5094,13 @@ def sync_stock_once():
         _now = time.time()
         if _now - _LAST_RESTOCK_BROADCAST_AT[0] >= RESTOCK_BROADCAST_DEBOUNCE:
             _LAST_RESTOCK_BROADCAST_AT[0] = _now
-            restocked_names = [
+            all_names = [
                 STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
-                for pid in _TRACKED_STOCK_PRODUCTS if pid in restocked_pids]
-            broadcast_stock_ready(products, restocked_names)
+                for pid in _TRACKED_STOCK_PRODUCTS if pid in snap]
+            broadcast_stock_ready(products, all_names)
         else:
             log("restock broadcast di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_BROADCAST_AT[0]))
-    if emptied and not _FIRST_SYNC:
-        # Broadcast habis ke pembeli (Sendy 2 Des 2026): debounce sendiri
-        # 1 jam, timer terpisah dari timer broadcast restock, supaya
-        # stok yang naik turun sebentar tidak membanjiri pembeli.
-        _now = time.time()
-        if _now - _LAST_STOCK_EMPTY_BROADCAST_AT[0] >= STOCK_EMPTY_BROADCAST_DEBOUNCE:
-            _LAST_STOCK_EMPTY_BROADCAST_AT[0] = _now
-            broadcast_stock_empty(emptied)
-        else:
-            log("stock empty broadcast di-debounce (terakhir %ss lalu)"
-                % int(_now - _LAST_STOCK_EMPTY_BROADCAST_AT[0]))
     if restocked_pids:
         # Sapuan order gagal saat restock (Sendy 2 Des 2026 23:09:
         # tidak ada retry lagi): order gagal berbayar langsung
@@ -4991,7 +5113,54 @@ def sync_stock_once():
         # order berbayar, bukan broadcast — kalau bot restart tepat
         # saat stok balik, order yang menunggu tetap harus diselesaikan.
         _dispatch_restock_credit(restocked_pids)
-    _FIRST_SYNC = False
+
+
+# Anomali stok ke admin (Sendy 5 Des 2026): produk tampil Habis
+# padahal stok supplier besar — biasanya batas belajar yang mengunci.
+# Throttle 1 jam per produk supaya sync tiap 3 menit tidak spam admin.
+_STOCK_ANOMALY_ALERT_AT = {}
+STOCK_ANOMALY_ALERT_COOLDOWN = 3600
+
+
+def _check_stock_anomaly(products):
+    """Kabari admin kalau satu produk tracked tampil Habis padahal stok
+    supplier (raw) di atas minimum order dan saldo cukup untuk minimum
+    order — berarti batas belajar yang mengunci, bukan stok beneran
+    habis. Habis karena saldo kecil atau katalog kecil BUKAN anomali."""
+    if not ADMIN_CHAT_ID:
+        return
+    try:
+        balance = load_balance_snapshot()
+    except Exception:
+        balance = None
+    for pid in _TRACKED_STOCK_PRODUCTS:
+        p = find_product(products, pid)
+        if not p or not p.get("available"):
+            continue
+        raw = p.get("raw_stock") or 0
+        min_qty = {"hotmail": MIN_HOTMAIL_QTY}.get(pid, MIN_GSUITE_QTY)
+        if raw < min_qty:
+            continue
+        if balance is not None:
+            modal = p.get("price_per_account") or 0
+            if modal and balance // modal < min_qty:
+                continue  # habis karena saldo, bukan anomali
+        try:
+            eff = effective_stock(p, balance)
+        except Exception:
+            continue
+        if eff >= min_qty:
+            continue
+        now = time.time()
+        if now - _STOCK_ANOMALY_ALERT_AT.get(pid, 0) < STOCK_ANOMALY_ALERT_COOLDOWN:
+            continue
+        _STOCK_ANOMALY_ALERT_AT[pid] = now
+        ceiling = get_stock_ceiling(pid)
+        send_message(ADMIN_CHAT_ID,
+                     "⚠️ ANOMALI STOK: %s tampil Habis padahal stok supplier %s akun "
+                     "(batas belajar %s). Cek stock_ceiling.json — batas kedaluwarsa 12 jam." % (
+                         p.get("name") or pid, fmt_n(raw),
+                         ("maks %s" % fmt_n(ceiling)) if ceiling is not None else "tidak ada"))
 
 
 def _dispatch_restock_credit(restocked_pids):
@@ -5151,7 +5320,11 @@ def format_stock_empty_broadcast(empty_names, now=None):
 
 def broadcast_stock_empty(empty_names):
     """Broadcast stok habis ke semua pengguna (dipanggil saat stok habis).
-    Kalau yang habis termasuk Regular, pesan membawa tombol GXP."""
+    Kalau yang habis termasuk Regular, pesan membawa tombol GXP.
+    DIPERTAHANKAN (Sendy 5 Des 2026 06:30 WIB: tawaran GXP di pesan
+    stok habis dibiarkan apa adanya) tapi TIDAK LAGI dipanggil dari
+    sync_stock_once — aturan broadcast baru: tidak ada lagi broadcast
+    habis per produk, ready hanya kalau semua produk bisa dibeli lagi."""
     text = format_stock_empty_broadcast(empty_names)
     if not text:
         return (0, 0)
@@ -6336,6 +6509,10 @@ def sell_price_for_user(product_id, quantity, chat_id):
     bisa sampai ke harga promo karena order 10-nya ditolak duluan;
     kalaupun ada yang lolos, helper ini tetap memberi harga normal
     karena has_completed_order True."""
+    if product_id == "gxp_gpy":
+        # Harga GXP dinamis per hari WIB (Sendy 5 Des 2026, push GXP):
+        # promo Rp1.350 Jumat-Minggu, list Rp1.500 Senin-Kamis.
+        return gxp_sell_price()
     if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
             and not has_completed_order(chat_id)):
         return PROMO10_PRICE.get(product_id,
@@ -6411,7 +6588,6 @@ def welcome_text(chat_id, username, products):
              "◈ ID: <a href=\"tg://user?id=%s\">%s</a>" % (chat_id, chat_id),
              "◈ Total Transaksi: <b>%s</b>" % rp(total),
              "◈ Saldo Saya: <b>%s</b>" % rp(get_user_balance(chat_id)),
-             "◈ Tier: Bronze",
              "",
              "<blockquote>✦ Stok ❞</blockquote>"]
     if reg1 or reg3 or reg7:
@@ -6420,7 +6596,8 @@ def welcome_text(chat_id, username, products):
         lines.append(_stock_line("GSUITE REGULAR 1 HARI", reg1, MIN_GSUITE_QTY))
         lines.append(_stock_line("GSUITE REGULAR 3 HARI", reg3, MIN_GSUITE_QTY))
         lines.append(_stock_line("GSUITE REGULAR 7 HARI", reg7, MIN_GSUITE_QTY))
-    lines.append("◈ YouTube: ⏸ <i>Maintenance</i>")
+    # Baris "YouTube" tanpa B dihapus 5 Des 2026: duplikat baris
+    # "YouTube B" di bawahnya (YouTube B dimatikan permanen).
     if ytb:
         if is_paused("youtube_b_35d"):
             lines.append("◈ YouTube B: ⏸ <i>Maintenance</i>")
@@ -6451,14 +6628,18 @@ def welcome_text(chat_id, username, products):
         elif not gxp.get("available"):
             lines.append("◈ GSuite X Payment: ⏸ <i>Maintenance</i>")
         else:
-            lines.append("◈ GSuite X Payment: <b>Pre-Order</b> ✅")
+            lines.append("◈ GSuite X Payment: Pre-Order ✅")
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
-              "◈ Regular 1 Hari: <b>%s</b> ⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
-              "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 22%%)</i></b> ⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
-              "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat 43%%)</i></b> ⚡" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
-              "◈ Hotmail/Outlook: mulai <b>%s</b> 📬" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
-              "◈ 🏷️ GSuite X Payment GPY: <b>%s</b> ⭐⭐⭐ <i>(Pre-Order)</i>" % rp(SELL_PRICE_PER_ACCOUNT["gxp_gpy"]),
+              # GXP PALING ATAS (Sendy 5 Des 2026, push GXP). Emoji
+              # Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA supaya
+              # GXP menonjol; baris lembut di bawah Harga.
+              gxp_price_line(),
+              "◈ Regular 1 Hari: <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
+              "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 22%%)</i></b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
+              "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat 43%%)</i></b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
+              "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
+              "✦ GSuite X Payment (Pre-Order) bisa dipesan kapan saja, akun dikirim begitu siap.",
               "",
               "<blockquote>✦ Statistik ❞</blockquote>",
               "◈ <b>%s</b> order • <b>%s</b> user" % (fmt_n(n_order), fmt_n(n_user)),
@@ -7223,20 +7404,69 @@ def show_set_pass(chat_id, message=None):
 
 # ---------------- Alur order ----------------
 
+# Banner layar Order (Sendy 5 Des 2026, push GXP): banner v2 gaya
+# sendiri (bg abu muda, lingkaran navy + paper plane putih, teks hitam
+# tebal "PILIH PRODUK", file order_banner.jpg). PENTING: kalau file
+# banner diganti, hapus entri "order_banner.jpg" di photo_file_ids.json
+# di VPS, kalau tidak Telegram tetap menampilkan foto lama.
+ORDER_BANNER_FILE = "order_banner.jpg"
+# Message Effect confetti (Bot API 7.4+): dites live 5 Des 2026 —
+# 5046509860389126442 JALAN (5066970843586925436 = EFFECT_ID_INVALID).
+ORDER_BANNER_EFFECT_ID = "5046509860389126442"
+
+
+def _order_menu_keyboard(products):
+    """Keyboard layar Order (dipakai show_order_menu dan
+    show_order_menu_with_banner supaya label/warna satu sumber).
+    GXP tetap hijau dan menjadi SATU-SATUNYA tombol hijau (Sendy
+    5 Des 2026, push GXP); Hotmail hijau -> biru. Hotmail di bawah
+    minimum order (200) tampil "❌ Habis" biru — BUKAN hijau dengan
+    angka stok (Sendy 5 Des 2026: layar Order harus pakai aturan
+    bisa-dibeli yang sama dengan /start)."""
+    hot = find_product(products, "hotmail")
+    hot_stock = hot.get("stock") if hot else 0
+    if hot and hot_stock >= MIN_HOTMAIL_QTY:
+        hot_label = "◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock)
+    else:
+        hot_label = "◈ HOTMAIL/OUTLOOK (❌ Habis)"
+    return inline_keyboard([
+        [("◈ GSuite", "order_gsuite", "primary")],
+        [(hot_label, "order_hotmail", "primary")],
+        [("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp", "success")],
+        [("« Kembali", "menu", "primary")],
+    ])
+
+
 def show_order_menu(chat_id, message=None):
     """Layar Order ala supplier UI baru: pilih produk GSuite / Hotmail.
     YouTube B tidak ada di menu ini (supplier juga tidak menampilkannya);
     YTB dipesan lewat workspace di Settings (durasi 35 hari)."""
     products = get_products(force=True)
-    hot = find_product(products, "hotmail")
-    hot_stock = hot.get("stock") if hot else 0
     edit_nav(chat_id, message, "◈ Order",
-             reply_markup=inline_keyboard([
-                 [("◈ GSuite", "order_gsuite", "primary")],
-                 [("◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock), "order_hotmail", "success")],
-                 [("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp", "success")],
-                 [("« Kembali", "menu", "primary")],
-             ]))
+             reply_markup=_order_menu_keyboard(products))
+
+
+def show_order_menu_with_banner(chat_id, message=None):
+    """Layar Order dengan banner + efek confetti (Sendy 5 Des 2026,
+    push GXP): hapus pesan menu lama, lalu kirim foto banner FRESH
+    (order_banner.jpg) dengan message_effect_id confetti. Efek hanya
+    berlaku di pesan BARU, bukan edit — makanya pesan lama dihapus
+    dulu dan banner dikirim sebagai pesan baru. Kalau kirim banner
+    gagal (file hilang / efek bermasalah), jatuh ke layar Order teks
+    biasa supaya pembeli tidak terjebak."""
+    if message and message.get("message_id"):
+        delete_message(chat_id, message["message_id"])
+    products = get_products(force=True)
+    path = os.path.join(BASE_DIR, ORDER_BANNER_FILE)
+    if os.path.isfile(path):
+        res = send_photo_cached(chat_id, path, caption="◈ Order",
+                                reply_markup=_order_menu_keyboard(products),
+                                message_effect_id=ORDER_BANNER_EFFECT_ID)
+        if res.get("ok"):
+            return res
+        log("banner layar Order gagal (%s), fallback teks" % res.get("description"))
+    show_order_menu(chat_id)
+    return {"ok": False, "description": "fallback teks"}
 
 
 DUR_TO_PRODUCT = {"1": "regular_1d", "3": "regular_3d",
@@ -7357,6 +7587,32 @@ def _default_order_dur(prefs):
     return "7"
 
 
+def _tipe_shortage_text(product_id, qty, tipe):
+    """Peringatan kalau tipe yang dipilih stoknya kurang untuk jumlah
+    yang diminta, sementara tipe lainnya cukup (Sendy 5 Des 2026).
+    Balik teks peringatan atau None. Tipe yang pendek tetap bisa
+    dipilih tapi gerbang bayar menolaknya; teks ini mengarahkan
+    pembeli ke tipe lain SEBELUM bayar."""
+    other = "acak" if tipe == "urut" else "urut"
+    try:
+        product = find_product(get_products(), product_id)
+        if not product:
+            return None
+        balance = load_balance_snapshot()
+        if effective_stock(product, balance, tipe) >= qty:
+            return None
+        theirs = effective_stock(product, balance, other)
+        if theirs < qty:
+            return None
+        return ("⚠️ Stok %s kurang untuk %s akun, coba tipe %s "
+                "(stok %s akun)." % (
+                    "Berurut" if tipe == "urut" else "Acak", fmt_n(qty),
+                    "Acak" if other == "acak" else "Berurut", fmt_n(theirs)))
+    except Exception as e:
+        log("tipe shortage check gagal: %s" % e)
+        return None
+
+
 def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     """Ringkasan GSuite dengan tombol jumlah / durasi / tipe (edit pesan).
     Jumlah hanya pilihan tetap, ala supplier (tanpa Jumlah Lain)."""
@@ -7389,6 +7645,12 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         qty = PROMO10_FALLBACK_QTY
     text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe,
                                            is_new_user=is_new_user)
+    # Peringatan tipe (Sendy 5 Des 2026): batas belajar satu tipe
+    # tidak lagi mengunci menu — tipe yang pendek diblokir di sini,
+    # SEBELUM bayar, dengan teks yang mengarahkan ke tipe lain.
+    _tipe_warn = _tipe_shortage_text(product_id, qty, tipe)
+    if _tipe_warn:
+        text += "\n" + _tipe_warn
     # Promo 10 pcs is live on this screen exactly when the promo price
     # applies (regular_1d + 10 pcs + new user, same gate as
     # sell_price_for_user). While it is live the 7 Hari upsell stays
@@ -7471,10 +7733,23 @@ def hotmail_summary_text(chat_id, qty):
 def show_hotmail_intro(chat_id, message=None):
     """Layar HOTMAIL/OUTLOOK ala supplier UI baru: stok, minimal order,
     harga, pilih jumlah. (Tanpa janji garansi, sama dengan S&K toko:
-    review 2 Des 2026.)"""
+    review 2 Des 2026.) Di bawah minimum order (200) tampil Habis
+    dan HANYA tombol Kembali — aturan bisa-dibeli yang sama dengan
+    /start (Sendy 5 Des 2026): jangan tampilkan tombol jumlah untuk
+    stok yang tidak bisa dipesan."""
     product = find_product(get_products(force=True), "hotmail")
     stock = product.get("stock") if product else 0
     sell_each = SELL_PRICE_PER_ACCOUNT["hotmail"]
+    if stock < MIN_HOTMAIL_QTY:
+        text = ("◈ HOTMAIL/OUTLOOK\n"
+                "◈ Stok tersedia: ❌ Habis\n"
+                "◈ Minimal order: 200 akun\n"
+                "Stok belum cukup untuk minimal order, coba lagi nanti.")
+        kb = inline_keyboard([
+            [("« Kembali", "order", "primary")],
+        ])
+        edit_nav(chat_id, message, text, kb)
+        return
     text = ("◈ HOTMAIL/OUTLOOK\n"
             "◈ Stok tersedia: %s akun\n"
             "◈ Minimal order: 200 akun\n"
@@ -7510,9 +7785,11 @@ def show_hotmail_order(chat_id, qty=None, message=None):
 
 
 def gxp_summary_text(chat_id, qty):
-    """Ringkasan pesanan GXP GPY (Pre-Order, Sendy 3 Des 2026)."""
+    """Ringkasan pesanan GXP GPY (Pre-Order, Sendy 3 Des 2026).
+    Harga ikut hari WIB (Sendy 5 Des 2026, push GXP): promo Rp1.350
+    Jumat-Minggu, list Rp1.500 Senin-Kamis."""
     product = find_product(get_products(force=True), "gxp_gpy")
-    sell_each = SELL_PRICE_PER_ACCOUNT["gxp_gpy"]
+    sell_each = gxp_sell_price()
     sell_total = sell_each * qty
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
@@ -7522,7 +7799,8 @@ def gxp_summary_text(chat_id, qty):
              "├ Durasi: 1 hari",
              "├ Garansi: hanya kalau akun tidak bisa login",
              "└─────────────────────",
-             "✦ Harga Satuan: %s" % rp(sell_each),
+             "✦ Harga Satuan: %s%s" % (rp(sell_each),
+                                        " (hemat 10%)" if gxp_promo_day() else ""),
              "✦ Total Produk: %s" % rp(sell_total),
              "<i>PRE-ORDER: bayar dulu, akun dikirim begitu admin supplier mengirimnya. Bisa makan waktu, bukan 1-4 menit. Kalau dibatalkan admin, uang balik penuh ke dompet kamu.</i>",
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
@@ -7535,8 +7813,13 @@ def gxp_summary_text(chat_id, qty):
 
 def show_gxp_intro(chat_id, message=None):
     """Layar GSUITE X PAYMENT GPY ala supplier: info pre-order,
-    minimal order, harga, pilih jumlah."""
-    sell_each = SELL_PRICE_PER_ACCOUNT["gxp_gpy"]
+    minimal order, harga, pilih jumlah. Harga ikut hari WIB
+    (Sendy 5 Des 2026, push GXP): promo Rp1.350 Jumat-Minggu,
+    list Rp1.500 Senin-Kamis."""
+    sell_each = gxp_sell_price()
+    price_line = ("• 20+ akun: %s/akun (hemat 10%%, Jumat-Minggu)" % rp(sell_each)
+                  if gxp_promo_day()
+                  else "• 20+ akun: %s/akun" % rp(sell_each))
     text = ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)\n"
             "◈ Pre-Order: bayar dulu, akun dikirim admin supplier begitu siap\n"
             "◈ Minimal order: 20 akun\n"
@@ -7544,8 +7827,8 @@ def show_gxp_intro(chat_id, message=None):
             "◈ Durasi: 1 hari\n"
             "◈ Garansi: hanya kalau akun tidak bisa login\n"
             "✦ Harga:\n"
-            "• 20+ akun: %s/akun\n"
-            "Pilih jumlah akun:" % rp(sell_each))
+            "%s\n"
+            "Pilih jumlah akun:" % price_line)
     qrow = []
     for q in GXP_QUANTITIES:
         qrow.append(("%spcs" % q, "ogq:%s" % q, "primary"))
@@ -9827,6 +10110,11 @@ def handle_message(msg):
         if _payload == "web_hotmail":
             show_hotmail_intro(chat_id)
             return
+        if _payload == "web_gxp":
+            # Deep link GXP dari website (Sendy 5 Des 2026, push GXP):
+            # langsung layar intro GXP.
+            show_gxp_intro(chat_id)
+            return
         show_menu(chat_id, username)
         return
     if cmd == "/info":
@@ -10194,7 +10482,8 @@ def handle_callback(query):
         show_settings(chat_id, message=msg)
         return
     if data == "order":
-        show_order_menu(chat_id, message=msg)
+        # Layar Order pakai banner + efek confetti (Sendy 5 Des 2026).
+        show_order_menu_with_banner(chat_id, message=msg)
         return
     if data == "order_gsuite":
         show_gsuite_order(chat_id, message=msg)
