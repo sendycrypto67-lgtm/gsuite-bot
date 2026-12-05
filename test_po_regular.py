@@ -511,12 +511,17 @@ check("J3 daftar: GXP selalu Pre-Order only (manual supplier)",
       and "dikirim admin supplier" in _txt, _txt)
 check("J4 daftar: tombol Regular 1/3/7 + GXP + Antri + Kembali",
       ("◈ Regular 1 Hari • Pre-Order", "po_list:1") in _btns
-      and ("◈ Regular 3 Hari • Beli", "po_list:3") in _btns
-      and ("◈ Regular 7 Hari • Beli", "po_list:7") in _btns
+      and ("◈ Regular 3 Hari • Pre-Order", "po_list:3") in _btns
+      and ("◈ Regular 7 Hari • Pre-Order", "po_list:7") in _btns
       and ("◈ GSuite X Payment • Pre-Order", "order_gxp") in _btns
       and ("⏳ Antri Pre-Order", "po_queue") in _btns
       and ("« Kembali", "menu") in _btns,
       repr(_btns))
+# Semua tombol Regular ada tulisan Pre-Order (Sendy, 6 Des 2026
+# 03:20 WIB): tombol "Beli" 3 & 7 Hari ditambah tulisan Pre-Order.
+check("J6 daftar: semua tombol Regular ada tulisan Pre-Order",
+      all("Pre-Order" in t for t, cb in _btns
+          if cb.startswith("po_list:")), repr(_btns))
 check("J5 daftar: tombol GXP hijau (satu-satunya success di daftar)",
       [t for t, cb in _btns if cb == "order_gxp"] == ["◈ GSuite X Payment • Pre-Order"])
 # Menekan Regular di daftar -> layar order (dengan tombol Pre-Order kalau habis).
