@@ -183,14 +183,14 @@ b.show_po_queue_detail(BUYER_A, "regular")
 check("Q11 pembeli tanpa antrean: 'Kamu tidak punya antrian di sini.'",
       "Kamu tidak punya antrian di sini." in edits[-1][1])
 check("Q12 pembeli tanpa antrean: ada tombol ke Pre-Order + Kembali",
-      ("⏳ Pre-Order (Regular + GXP)", "preorder_list") in buttons_of_last_edit()
+      ("⏳ Pre-Order", "preorder_list") in buttons_of_last_edit()
       and ("<< Kembali", "po_queue") in buttons_of_last_edit(),
       repr(buttons_of_last_edit()))
 b.show_po_queue_detail(ADMIN, "regular")
 check("Q13 admin antrean kosong: 'Tidak ada antrian di sini.'",
       "Tidak ada antrian di sini." in edits[-1][1])
 check("Q14 admin antrean kosong: TIDAK ada tombol Pre-Order (hanya Kembali)",
-      ("⏳ Pre-Order (Regular + GXP)", "preorder_list") not in buttons_of_last_edit()
+      ("⏳ Pre-Order", "preorder_list") not in buttons_of_last_edit()
       and ("<< Kembali", "po_queue") in buttons_of_last_edit(),
       repr(buttons_of_last_edit()))
 
