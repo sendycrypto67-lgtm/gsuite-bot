@@ -7810,7 +7810,11 @@ def show_preorder_list(chat_id, message=None):
             # (Sendy, 6 Des 2026 02:55 WIB): pembeli harus lihat
             # "Pre-Order" di SEMUA durasi Regular, bukan cuma yang habis.
             lines.append("◈ %s: <b>%s</b> ✅ — bisa dibeli langsung / Pre-Order" % (label, fmt_n(st)))
-            rows.append([("◈ %s • Beli" % label, "po_list:%s" % dur, "primary")])
+            # Tombolnya juga (Sendy, 6 Des 2026 03:20-03:21 WIB): dia
+            # maksud tombol 3 & 7 Hari bertuliskan "Pre-Order", BUKAN
+            # "Beli" — di daftar Pre-Order semua tombol Regular
+            # bertuliskan Pre-Order. Bukan "Beli / Pre-Order".
+            rows.append([("◈ %s • Pre-Order" % label, "po_list:%s" % dur, "primary")])
         else:
             lines.append("◈ %s: ❌ Habis — Pre-Order" % label)
             rows.append([("◈ %s • Pre-Order" % label, "po_list:%s" % dur, "primary")])
