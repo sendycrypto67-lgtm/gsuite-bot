@@ -176,8 +176,8 @@ check("D3 qty 20 dur 1: all three duration buttons back",
 check("D3b qty 20 dur 1: promo line NOT shown",
       b.PROMO10_LINE not in edits[-1][1],
       repr(edits[-1][1]))
-check("D3c qty 20 dur 1: hemat nudge line shown",
-      b.upsell_7d_nudge_text(20) in edits[-1][1],
+check("D3c qty 20 dur 1: baris hemat 💡 SUDAH HILANG (dihapus 5 Des 2026)",
+      "💡 7 Hari" not in edits[-1][1],
       repr(edits[-1][1]))
 
 # ---------- 4. tap oq:10 from dur 7 / dur 3 -> moves to dur 1 ----------
@@ -209,12 +209,12 @@ for _dur in ("1", "3", "7"):
           not any(cb == "oq:10" for _, cb in buttons_of_last_edit()),
           repr(buttons_of_last_edit()))
 
-# ---------- 6. Lihat 7 Hari button gone, nudge line stays ----------
+# ---------- 6. Lihat 7 Hari button gone, baris 💡 juga dihapus ----------
 install_stubs()
 b.show_gsuite_order(NEW, qty=20, dur="1")
-check("D6 dur 1 screen: no Lihat 7 Hari button, nudge line stays",
+check("D6 dur 1 screen: no Lihat 7 Hari button, baris 💡 juga hilang",
       ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit()
-      and b.upsell_7d_nudge_text(20) in edits[-1][1],
+      and "💡 7 Hari" not in edits[-1][1],
       repr(buttons_of_last_edit()))
 check("D6b after-delivery upsell still has its own button",
       b.UPSELL_7D_BUTTON == "⚡ Lihat 7 Hari")
