@@ -218,7 +218,9 @@ check("repeat: alert kedua di hari yang sama ditekan (throttle)",
 if os.path.exists(_tmp_alerts):
     os.remove(_tmp_alerts)
 
-# ---------- anomali stok ke admin ----------
+# ---------- anomali stok ke admin: DIMATIKAN (Sendy 6 Des 2026 03:30 WIB) ----------
+# Notifikasi anomali dimatikan — Pengaman Maintenance ala bot MM sudah
+# menjaga. Fungsi tetap ada tapi langsung kembali tanpa kirim apa pun.
 _tmp_ceiling = "/tmp/test_gxp_push_ceiling.json"
 if os.path.exists(_tmp_ceiling):
     os.remove(_tmp_ceiling)
@@ -230,27 +232,12 @@ b.load_balance_snapshot = lambda: 100000  # cukup untuk min 10 (100000//150)
 b._STOCK_ANOMALY_ALERT_AT.clear()
 _prod = {"id": "regular_1d", "name": "Regular 1 Hari", "stock": 0,
          "raw_stock": 500, "available": True, "price_per_account": 150}
-b._check_stock_anomaly([_prod])
-check("anomali: tanpa batas belajar, eff cukup -> tidak ada alert",
-      sent == [], repr(sent))
 b.record_stock_ceiling("regular_1d", 0)
 b._check_stock_anomaly([_prod])
-check("anomali: tampil Habis padahal raw 500 + saldo cukup -> alert",
-      len(sent) == 1 and "ANOMALI STOK" in sent[0][1]
-      and "Regular 1 Hari" in sent[0][1], repr(sent))
-b._check_stock_anomaly([_prod])
-check("anomali: alert kedua dalam 1 jam ditekan",
-      len(sent) == 1, repr(sent))
-sent.clear()
-b._STOCK_ANOMALY_ALERT_AT.clear()
-_prod_small = dict(_prod, raw_stock=5)  # di bawah min 10: bukan anomali
-b._check_stock_anomaly([_prod_small])
-check("anomali: raw 5 (< min) -> bukan anomali, tidak ada alert",
+check("anomali dimatikan: tampil Habis padahal raw 500 + saldo cukup -> TIDAK ada alert",
       sent == [], repr(sent))
-b.load_balance_snapshot = lambda: 100  # saldo tidak cukup untuk min 10
-b._STOCK_ANOMALY_ALERT_AT.clear()
 b._check_stock_anomaly([_prod])
-check("anomali: saldo tidak cukup -> bukan anomali, tidak ada alert",
+check("anomali dimatikan: panggil dua kali -> tetap tidak ada alert",
       sent == [], repr(sent))
 if os.path.exists(_tmp_ceiling):
     os.remove(_tmp_ceiling)
