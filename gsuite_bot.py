@@ -8,7 +8,8 @@ REBUILD 28 Nov 2026: bot pembelian GSuite @Bahangarapan_bot, update real-time.
 TAMPILAN (UI baru 29 Nov 2026, API_EXPLORATION_20261129.md):
   - /start: foto banner (banner.jpg, "BELI GSUITE PREMIUM") + caption
     ringkas (Sendy 5 Des 2026): "Halo {nama} ✦" + Saldo Saya + seksi
-    Stok (label pendek "1 HARI" dst, angka polos) + Harga. Info user
+    Stok (label "Regular 1 HARI" dst, Hotmail paling bawah, angka
+    polos) + Harga. Info user
     (Username, ID, Total Transaksi, tanggal) + Statistik (order, user,
     akun dibuat + hotmail terjual, Uptime) pindah ke /info.
   - Menu utama (inline, urutan persis supplier): Order / History,
@@ -6573,7 +6574,8 @@ def welcome_text(chat_id, username, products):
     YouTube B, kalimat lembut GXP, seluruh Statistik — semuanya
     PINDAH ke /info (Username, ID, Total Transaksi, tanggal,
     Statistik). Yang tetap: Saldo Saya di bawah Halo. Label stok
-    dipendekkan ("1 HARI" dst), GXP di Stok pakai ⭐ di awal kalimat.
+    Regular ("Regular 1 HARI" dst), Hotmail PALING BAWAH di bawah
+    GXP, GXP di Stok pakai ⭐ di awal kalimat.
     Harga yang tampil adalah harga JUAL, modal tidak pernah tampil."""
     reg1 = find_product(products, "regular_1d")
     reg3 = find_product(products, "regular_3d")
@@ -6587,11 +6589,18 @@ def welcome_text(chat_id, username, products):
              "",
              "<blockquote>✦ Stok ❞</blockquote>"]
     if reg1 or reg3 or reg7:
-        # Label pendek (Sendy 5 Des 2026): "1 HARI", bukan
-        # "GSUITE REGULAR 1 HARI" — menu lebih simpel, tanpa scroll.
-        lines.append(_stock_line("1 HARI", reg1, MIN_GSUITE_QTY))
-        lines.append(_stock_line("3 HARI", reg3, MIN_GSUITE_QTY))
-        lines.append(_stock_line("7 HARI", reg7, MIN_GSUITE_QTY))
+        # Label Regular (Sendy 5 Des 2026): "Regular 1 HARI" dst.
+        lines.append(_stock_line("Regular 1 HARI", reg1, MIN_GSUITE_QTY))
+        lines.append(_stock_line("Regular 3 HARI", reg3, MIN_GSUITE_QTY))
+        lines.append(_stock_line("Regular 7 HARI", reg7, MIN_GSUITE_QTY))
+    if gxp:
+        if is_paused("gxp_gpy"):
+            lines.append("◈ ⭐ GSuite X Payment: ⏸ Dijeda")
+        elif not gxp.get("available"):
+            lines.append("◈ ⭐ GSuite X Payment: ⏸ <i>Maintenance</i>")
+        else:
+            lines.append("◈ ⭐ GSuite X Payment: Pre-Order ✅")
+    # Hotmail PALING BAWAH (Sendy 5 Des 2026), di bawah GXP.
     if hot:
         if is_paused("hotmail"):
             lines.append("◈ Hotmail: ⏸ Dijeda")
@@ -6607,13 +6616,6 @@ def welcome_text(chat_id, username, products):
                 lines.append("◈ Hotmail: <b>%s</b> ✅" % fmt_n(hot_stock))
     else:
         lines.append("◈ Hotmail: ❌ Habis")
-    if gxp:
-        if is_paused("gxp_gpy"):
-            lines.append("◈ ⭐ GSuite X Payment: ⏸ Dijeda")
-        elif not gxp.get("available"):
-            lines.append("◈ ⭐ GSuite X Payment: ⏸ <i>Maintenance</i>")
-        else:
-            lines.append("◈ ⭐ GSuite X Payment: Pre-Order ✅")
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
               gxp_price_line(),
