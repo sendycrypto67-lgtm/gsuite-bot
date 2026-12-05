@@ -2,6 +2,9 @@
 approved 13:03 WIB): transparent title rows above each group, Bayar
 ONE full green row with the dynamic Total Produk, Kembali ONE full
 transparent row below it, no red anywhere on this screen.
+TIPE OTOMATIS (Sendy 6 Des 2026, approved 01:43 WIB): the TIPE group
+now has TWO rows — "✓ Otomatis" full-width on top (default selected),
+"Urut | Random" below it. Bayar/Kembali shift one row down.
 Mock-based, no RDP, no network, no Telegram. Run:
 python3 test_order_screen_design.py
 """
@@ -91,11 +94,11 @@ install_stubs()
 b.show_gsuite_order(OLD, qty=20, dur="1")
 rows = rows_of_last_edit()
 check("O1 urutan baris: judul JUMLAH, jumlah 2 baris, judul DURASI, "
-      "durasi, judul TIPE, tipe, Bayar, Kembali",
+      "durasi, judul TIPE, Otomatis, Urut|Random, Bayar, Kembali",
       [r[0][0] for r in rows] == [
           "📦 ── JUMLAH ──", "✓ 20pcs", "200pcs", "⏱ ── DURASI ──",
-          "✓ 1 Hari", "🔀 ── TIPE ──", "✓ Urut", "✦ Bayar • Rp4.000",
-          "« Kembali"],
+          "✓ 1 Hari", "🔀 ── TIPE ──", "✓ Otomatis", "Urut",
+          "✦ Bayar • Rp4.000", "« Kembali"],
       repr(rows))
 check("O2 jumlah: 2 baris x 3 tombol (20/50/100, 200/300/500)",
       [t for t, _, _ in rows[1]] == ["✓ 20pcs", "50pcs", "100pcs"]
@@ -104,9 +107,10 @@ check("O2 jumlah: 2 baris x 3 tombol (20/50/100, 200/300/500)",
 check("O3 durasi: 1 baris x 3 tombol",
       [t for t, _, _ in rows[4]] == ["✓ 1 Hari", "3 Hari", "7 Hari"],
       repr(rows[4]))
-check("O4 tipe: 1 baris x 2 tombol",
-      [t for t, _, _ in rows[6]] == ["✓ Urut", "Random"],
-      repr(rows[6]))
+check("O4 tipe: Otomatis 1 baris penuh di atas, Urut|Random 1 baris di bawah",
+      [t for t, _, _ in rows[6]] == ["✓ Otomatis"]
+      and [t for t, _, _ in rows[7]] == ["Urut", "Random"],
+      repr(rows[6:8]))
 
 # ---------- 2. judul transparan, Bayar hijau penuh, Kembali transparan ----------
 check("O5 judul kelompok transparan (tanpa style), callback noop",
@@ -114,11 +118,11 @@ check("O5 judul kelompok transparan (tanpa style), callback noop",
           for r in (rows[0], rows[3], rows[5]) for btn in r),
       repr([rows[0], rows[3], rows[5]]))
 check("O6 Bayar SATU BARIS PENUH sendiri, hijau, label total dinamis",
-      len(rows[7]) == 1 and rows[7][0] == ("✦ Bayar • Rp4.000", "bayar", "success"),
-      repr(rows[7]))
-check("O7 Kembali SATU BARIS PENUH sendiri di bawah Bayar, transparan",
-      len(rows[8]) == 1 and rows[8][0] == ("« Kembali", "order", None),
+      len(rows[8]) == 1 and rows[8][0] == ("✦ Bayar • Rp4.000", "bayar", "success"),
       repr(rows[8]))
+check("O7 Kembali SATU BARIS PENUH sendiri di bawah Bayar, transparan",
+      len(rows[9]) == 1 and rows[9][0] == ("« Kembali", "order", None),
+      repr(rows[9]))
 check("O8 merah TIDAK dipakai di layar ini",
       all(btn[2] != "danger" for btn in flat_last_edit()),
       repr(flat_last_edit()))
@@ -134,19 +138,19 @@ check("O9 yang dipilih hijau ✓, yang lain biru",
 install_stubs()
 b.show_gsuite_order(OLD, qty=50, dur="7")
 check("O10 Bayar 50pcs 7 Hari = Rp40.000",
-      rows_of_last_edit()[7][0][0] == "✦ Bayar • Rp40.000",
-      repr(rows_of_last_edit()[7]))
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp40.000",
+      repr(rows_of_last_edit()[8]))
 install_stubs()
 b.show_gsuite_order(OLD, qty=20, dur="3")
 check("O11 Bayar 20pcs 3 Hari = Rp9.400",
-      rows_of_last_edit()[7][0][0] == "✦ Bayar • Rp9.400",
-      repr(rows_of_last_edit()[7]))
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp9.400",
+      repr(rows_of_last_edit()[8]))
 install_stubs()
 b.load_orders = lambda: []  # pengguna baru -> promo 10 pcs Rp190
 b.show_gsuite_order(NEW, qty=10, dur="1")
 check("O12 Bayar promo 10pcs 1 Hari pengguna baru = Rp1.900",
-      rows_of_last_edit()[7][0][0] == "✦ Bayar • Rp1.900",
-      repr(rows_of_last_edit()[7]))
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp1.900",
+      repr(rows_of_last_edit()[8]))
 
 # ---------- 4. judul noop tidak mengubah apa pun saat diketuk ----------
 install_stubs()
