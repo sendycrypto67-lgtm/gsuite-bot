@@ -84,8 +84,8 @@ check("P14 sambutan ringkas: tanpa Username/ID/Total Transaksi/Statistik",
       "Username:" not in text and "◈ ID:" not in text
       and "Total Transaksi:" not in text and "Statistik" not in text
       and "BELI GSUITE PREMIUM" not in text, text)
-check("P15 label stok pendek: 1 HARI, bukan GSUITE REGULAR 1 HARI",
-      "◈ 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
+check("P15 label stok Regular: Regular 1 HARI, bukan GSUITE REGULAR 1 HARI",
+      "◈ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
 check("P16 baris stok GXP: ⭐ di awal kalimat",
       "◈ ⭐ GSuite X Payment: Pre-Order ✅" in text, text)
 check("P17 Saldo Saya tetap di bawah Halo",
