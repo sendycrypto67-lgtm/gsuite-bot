@@ -518,7 +518,10 @@ check("H8: fulfill stock 0 -> refunded + wallet credited 2010",
       and b.get_user_balance(CHAT) == 2010
       and any("masuk ke dompet kamu" in t for _, t in sent),
       repr((store_o["ORD-H8"], b.get_user_balance(CHAT))))
-# H9: fulfill mm_create gagal non-retryable (out_of_stock) -> kredit.
+# H9: fulfill mm_create gagal out_of_stock (Pengaman Maintenance,
+# Sendy 6 Des 2026 01:57 WIB) -> JANGAN kredit. Order yang sudah
+# dibayar jadi PRE-ORDER (preorder_waiting + po_regular=True), uang
+# dipegang untuk antrean, pesan konversi terkirim 1x.
 reset_all()
 b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
 b.get_products = lambda force=False: [
@@ -533,9 +536,12 @@ o["new_order_notified"] = True
 o["paid_source"] = "karuhun"
 o["processing_message_id"] = 55
 b._fulfill_paid_order_inner("ORD-H9", "karuhun")
-check("H9: fulfill mm_create non-retryable fail -> credited + refunded",
-      store_o["ORD-H9"]["status"] == "refunded"
-      and b.get_user_balance(CHAT) == 2010, repr(store_o["ORD-H9"]))
+check("H9: fulfill mm_create out_of_stock -> jadi Pre-Order, TANPA kredit",
+      store_o["ORD-H9"]["status"] == "preorder_waiting"
+      and store_o["ORD-H9"].get("po_regular") is True
+      and b.get_user_balance(CHAT) == 0
+      and sum("otomatis jadi Pre-Order" in t for _, t in sent) == 1,
+      repr((store_o["ORD-H9"], b.get_user_balance(CHAT), sent)))
 # H10: fulfill mm_create 5xx (status belum jelas) -> JANGAN kredit,
 # tetap failed_api, pembeli dikabari status dicek.
 reset_all()
@@ -613,27 +619,32 @@ b.get_products = lambda force=False: [
 b.mm_get_account = lambda: {"ok": True,
                             "json": {"data": {"balance": 100000}}}
 b._credit_balance(CHAT, 10000, "topup")
-# J1: batas acak 9 < 10 -> ditolak, saldo utuh, order batal.
+# J1: batas acak 9 < 10 dan urut 6 < 10 (kedua tipe habis) -> ditolak,
+# saldo utuh, order batal, layar order tampil lagi (dengan tombol
+# Pre-Order) dan TIDAK ada pesan panjang "sedang HABIS" lagi
+# (Pengaman Maintenance, Sendy 6 Des 2026 01:57 WIB).
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
 b.record_stock_ceiling("regular_1d", 6, "urut", catalog_stock=27)
 o = balance_order("ORD-J1", qty=10, manual_total=2005)
 store_o["ORD-J1"] = dict(o)
-check("J1: bayar-saldo ditolak saat batas acak 9 < 10, saldo utuh",
+check("J1: bayar-saldo ditolak saat kedua tipe habis, saldo utuh, layar PO tampil",
       b.pay_with_balance(CHAT, "ORD-J1") is False
       and b.get_user_balance(CHAT) == 10000
       and store_o["ORD-J1"]["status"] == "cancelled"
       and queue_calls == []
-      and any("sedang HABIS" in t and "Acak" in t for _, t in sent),
+      and any("Tekan Pre-Order" in t for _, t in sent)
+      and not any("sedang HABIS" in t for _, t in sent),
       repr((b.get_user_balance(CHAT), store_o["ORD-J1"], sent, queue_calls)))
-# J2: batas urut 6, order urut 20 -> ditolak juga.
+# J2: batas urut 6, order urut 20 -> ditolak juga (kedua tipe habis).
 sent.clear()
 o = balance_order("ORD-J2", qty=20, manual_total=4210, tipe="urut")
 store_o["ORD-J2"] = dict(o)
-check("J2: bayar-saldo ditolak saat batas urut 6 < 20",
+check("J2: bayar-saldo ditolak saat batas urut 6 < 20 (kedua tipe habis)",
       b.pay_with_balance(CHAT, "ORD-J2") is False
       and b.get_user_balance(CHAT) == 10000
       and store_o["ORD-J2"]["status"] == "cancelled"
-      and any("Berurut" in t for _, t in sent),
+      and any("Tekan Pre-Order" in t for _, t in sent)
+      and not any("sedang HABIS" in t for _, t in sent),
       repr((b.get_user_balance(CHAT), store_o["ORD-J2"], sent)))
 # J3: batas acak naik ke 15 -> 10 acak boleh bayar.
 sent.clear()
