@@ -806,13 +806,15 @@ check("D2 ceiling 9 bertahan saat katalog naik 1 (27->28)",
 # D3: batas bertahan saat katalog naik 10 angka (27 -> 37).
 check("D3 ceiling 9 bertahan saat katalog naik 10 (27->37)",
       b.effective_stock(_ceil_prod(37), None, "acak") == 9)
-# D4: batas basi saat katalog naik berarti (27 -> 38, naik 11 > max(9,10)).
-check("D4 ceiling 9 basi saat katalog naik 11 (27->38)",
-      b.effective_stock(_ceil_prod(38), None, "acak") == 38)
-# D5: restock besar (27 -> 5596) membebaskan batas.
+# D4 (ATURAN BARU Sendy 5 Des 2026 05:18 WIB): batas TIDAK lagi basi
+# saat katalog naik (27 -> 38) — katalog itu noise, bukan bukti restock.
+check("D4 ceiling 9 bertahan saat katalog naik 11 (27->38)",
+      b.effective_stock(_ceil_prod(38), None, "acak") == 9)
+# D5: restock besar sekalipun (27 -> 5596) tidak membebaskan batas;
+# hanya kedaluwarsa 12 jam atau order sukses yang menghapusnya.
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
-check("D5 ceiling 9 basi saat restock besar (27->5596)",
-      b.effective_stock(_ceil_prod(5596), None, "acak") == 5596)
+check("D5 ceiling 9 bertahan saat katalog naik besar (27->5596)",
+      b.effective_stock(_ceil_prod(5596), None, "acak") == 9)
 # D6: gerbang efektif: qty 10 tertahan saat batas 9 bertahan (katalog 28).
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
 check("D6 gerbang menahan qty 10 saat batas 9 bertahan (katalog 28)",
