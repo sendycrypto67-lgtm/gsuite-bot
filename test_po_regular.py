@@ -487,15 +487,24 @@ install_stubs([], stock1d=9)
 b.show_preorder_list(NEW)
 _txt = edits[-1][1]
 _btns = buttons_of_last_edit()
-check("J1 daftar: judul + penjelasan netral (tidak bilang GXP otomatis)",
+check("J1 daftar: judul + penjelasan netral (tidak bilang GXP otomatis) + perjelas semua durasi",
       "⏳ Pre-Order" in _txt
       and "Pesan dulu, akun dikirim begitu stok kembali" in _txt
+      and "Pre-Order berlaku untuk semua durasi (1, 3, dan 7 Hari) yang sedang habis" in _txt
+      and "Yang masih ada stok bisa dibeli langsung" in _txt
       and "otomatis" not in _txt.lower(),
       _txt)
 check("J2 daftar: Regular 1 Hari habis -> Pre-Order, 3/7 Hari bisa beli langsung",
       "Regular 1 Hari: ❌ Habis — Pre-Order" in _txt
       and "Regular 3 Hari:" in _txt and "bisa dibeli langsung" in _txt
       and "Regular 7 Hari:" in _txt and "bisa dibeli langsung" in _txt,
+      _txt)
+# Tulisan "Pre-Order" harus ada di baris 3 & 7 Hari juga (Sendy,
+# 6 Des 2026 02:55 WIB), bukan cuma di baris 1 Hari yang habis.
+_lines = _txt.split("\n")
+check("J2b daftar: baris 3 & 7 Hari juga ada tulisan Pre-Order",
+      any("Regular 3 Hari" in l and "Pre-Order" in l for l in _lines)
+      and any("Regular 7 Hari" in l and "Pre-Order" in l for l in _lines),
       _txt)
 check("J3 daftar: GXP selalu Pre-Order only (manual supplier)",
       "GSuite X Payment: Pre-Order only" in _txt
