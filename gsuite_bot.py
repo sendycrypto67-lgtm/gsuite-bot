@@ -5250,7 +5250,12 @@ def _check_stock_anomaly(products):
     """Kabari admin kalau satu produk tracked tampil Habis padahal stok
     supplier (raw) di atas minimum order dan saldo cukup untuk minimum
     order — berarti batas belajar yang mengunci, bukan stok beneran
-    habis. Habis karena saldo kecil atau katalog kecil BUKAN anomali."""
+    habis. Habis karena saldo kecil atau katalog kecil BUKAN anomali.
+    DIMATIKAN (Sendy, 6 Des 2026 03:30 WIB): notifikasinya mengganggu
+    dan tidak jelas, dan Pengaman Maintenance ala bot MM (blokir bayar
+    + popup + Pre-Order, live sejak 02:41 WIB) sudah menjaga pembeli
+    dari stok yang tidak ada — anomali ini tidak menambah apa-apa."""
+    return
     if not ADMIN_CHAT_ID:
         return
     try:
@@ -8938,21 +8943,29 @@ def show_payment_choice(chat_id, order, orders):
         auto_block = ("✦ QRIS Otomatis — %s (dijeda)\n"
                       "Saat ini dijeda, belum bisa dipakai." % rp(pay_total))
         auto_row = [("✦ QRIS Otomatis — %s (dijeda)" % rp(pay_total), "pay:auto_paused:%s" % order_id, "primary")]
-    # Bayar pakai saldo (fitur deposit, Sendy 2 Des 2026): saldo
-    # dipotong dulu, baru order ke supplier. Tagihan saldo = target
-    # bersih (manual_total: harga jual + 7% modal, promo termasuk),
-    # sama dengan pay_total saat Karuhun dipakai. Tampil hanya kalau
-    # saldo cukup; kalau kurang, pembeli tetap bisa top up dulu dari
-    # layar Saldo Saya, atau bayar QRIS seperti biasa.
+    # Bayar pakai saldo SELALU tampil (Sendy, 6 Des 2026 03:27 WIB,
+    # preview disetujui): saldo cukup -> teks saldo + tombol hijau
+    # "Bayar pakai Saldo" PALING ATAS, di atas QRIS Otomatis; saldo
+    # kurang (termasuk Rp0) -> teks saldo + kekurangan + tombol biru
+    # "Top Up Saldo" (callback "saldo", layar Saldo Saya yang sudah
+    # ada). Blok saldo ditaruh SEBELUM blok QRIS di teks, sesuai
+    # preview. Tagihan saldo = target bersih (manual_total: harga
+    # jual + 7% modal, promo termasuk), sama dengan pay_total saat
+    # Karuhun dipakai. Logika pay_with_balance TIDAK diubah.
     _bal = get_user_balance(chat_id)
     _charge = order.get("manual_total") or pay_total
-    balance_block = ""
     balance_row = None
-    if _bal > 0:
-        balance_block = ("\n\n💰 Saldo kamu: %s" % rp(_bal))
+    topup_row = None
     if _bal >= _charge and _charge > 0:
-        balance_block += ("\n💰 Bayar pakai Saldo — %s (langsung diproses, tanpa QRIS)" % rp(_charge))
+        balance_block = ("💰 Saldo kamu: %s\n"
+                         "💰 Bayar pakai Saldo — %s (langsung diproses, tanpa QRIS)\n\n" % (
+                             rp(_bal), rp(_charge)))
         balance_row = [("💰 Bayar pakai Saldo — %s" % rp(_charge), "pay:balance:%s" % order_id, "success")]
+    else:
+        balance_block = ("💰 Saldo kamu: %s\n"
+                         "Saldo kurang %s untuk bayar pakai saldo. Top up dulu, atau bayar QRIS.\n\n" % (
+                             rp(_bal), rp(max(0, _charge - _bal))))
+        topup_row = [("💰 Top Up Saldo", "saldo", "primary")]
     # Pre-Order Regular (Sendy, 6 Des 2026): teks persis draf desain.
     _po_block = ""
     if order.get("is_po"):
@@ -8965,10 +8978,13 @@ def show_payment_choice(chat_id, order, orders):
             "\n"
             "%s%s%s%s" % (
                 order_id, order.get("product_name"), order.get("quantity"), _po_block,
-                auto_block, manual_block, crypto_line, balance_block))
-    rows = [auto_row]
+                balance_block, auto_block, manual_block, crypto_line))
+    rows = []
     if balance_row:
         rows.append(balance_row)
+    rows.append(auto_row)
+    if topup_row:
+        rows.append(topup_row)
     if MANUAL_QRIS_ENABLED and not is_manual_qris_paused():
         rows.append([("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")])
     if PAY2328_ENABLED:
