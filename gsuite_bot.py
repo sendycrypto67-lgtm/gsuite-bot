@@ -7,10 +7,10 @@ Bot Telegram untuk pembelian akun GSuite otomatis: Python stdlib saja
 REBUILD 28 Nov 2026: bot pembelian GSuite @Bahangarapan_bot, update real-time.
 TAMPILAN (UI baru 29 Nov 2026, API_EXPLORATION_20261129.md):
   - /start: foto banner (banner.jpg, "BELI GSUITE PREMIUM") + caption
-    "Halo {nama} ✦" + tanggal WIB + "✦ BELI GSUITE PREMIUM" + info user
-    (Username, ID, Total Transaksi, Tier) + seksi Stok (angka polos) +
-    Harga + Statistik (order, user, akun dibuat + hotmail terjual,
-    Uptime).
+    ringkas (Sendy 5 Des 2026): "Halo {nama} ✦" + Saldo Saya + seksi
+    Stok (label pendek "1 HARI" dst, angka polos) + Harga. Info user
+    (Username, ID, Total Transaksi, tanggal) + Statistik (order, user,
+    akun dibuat + hotmail terjual, Uptime) pindah ke /info.
   - Menu utama (inline, urutan persis supplier): Order / History,
     Info / S&K, Saldo Saya, Settings, Refresh Stok. Tombol Saldo
     KEMBALI 2 Des 2026 atas kata Sendy (fitur saldo pembeli /
@@ -233,16 +233,17 @@ def gxp_sell_price(epoch=None):
 
 
 def gxp_price_line(epoch=None):
-    """Baris Harga GXP untuk menu sambutan (Sendy 5 Des 2026, push
-    GXP): hari promo tampil list dicoret + harga promo (hemat 10%),
-    hari biasa harga list polos. Format persis seperti disetujui:
-    "◈ 🏷️ GSuite X Payment GPY: Rp1.500 Rp1.350 (hemat 10%) ⭐⭐⭐
+    """Baris Harga GXP untuk menu sambutan (Sendy 5 Des 2026): SATU ⭐
+    di awal kalimat, setelah 🏷 (dulu ⭐⭐⭐ di akhir, dihapus 5 Des
+    12:48 WIB atas persetujuan Sendy di main chat). Hari promo tampil
+    list dicoret + harga promo (hemat 10%), hari biasa harga list polos.
+    Format: "◈ 🏷 ⭐ GSuite X Payment GPY: Rp1.500 Rp1.350 (hemat 10%)
     (Pre-Order)" — di HTML: list dicoret <s>, promo tebal."""
     if gxp_promo_day(epoch):
-        return ("◈ 🏷️ GSuite X Payment GPY: <s>%s</s> "
-                "<b>%s <i>(hemat 10%%)</i></b> ⭐⭐⭐ (Pre-Order)"
+        return ("◈ 🏷 ⭐ GSuite X Payment GPY: <s>%s</s> "
+                "<b>%s <i>(hemat 10%%)</i></b> (Pre-Order)"
                 % (rp(GXP_LIST_PRICE), rp(GXP_PROMO_PRICE)))
-    return ("◈ 🏷️ GSuite X Payment GPY: <b>%s</b> ⭐⭐⭐ "
+    return ("◈ 🏷 ⭐ GSuite X Payment GPY: <b>%s</b> "
             "(Pre-Order)" % rp(GXP_LIST_PRICE))
 # Jumlah akun yang ditawarkan saat Order (ikut bot MM GSuite):
 # GSuite: 10/20/50/100/200/300/500 (default 50, min 10). Hotmail: 200/500 (min 200).
@@ -6566,47 +6567,31 @@ def _stock_section(label, product, min_qty):
 
 
 def welcome_text(chat_id, username, products):
-    """Sambutan gaya supplier MM (UI baru 29 Nov 2026): sapaan + tanggal,
-    judul, info user, Stok, Harga, Statistik. Harga yang tampil adalah
-    harga JUAL, modal tidak pernah tampil. Stok Regular tampil angka
-    polos ala supplier baru (tanpa bar, tanpa ✅/❌)."""
-    total, akun = buyer_stats(chat_id)
-    n_order, n_user, n_created, n_hotmail = bot_stats()
+    """Sambutan RINGKAS (Sendy 5 Des 2026, disetujui di main chat):
+    ~14 baris, tombol langsung kelihatan tanpa scroll. Yang dihapus
+    dari /start: tanggal/jam, Username, ID, Total Transaksi, baris
+    YouTube B, kalimat lembut GXP, seluruh Statistik — semuanya
+    PINDAH ke /info (Username, ID, Total Transaksi, tanggal,
+    Statistik). Yang tetap: Saldo Saya di bawah Halo. Label stok
+    dipendekkan ("1 HARI" dst), GXP di Stok pakai ⭐ di awal kalimat.
+    Harga yang tampil adalah harga JUAL, modal tidak pernah tampil."""
     reg1 = find_product(products, "regular_1d")
     reg3 = find_product(products, "regular_3d")
     reg7 = find_product(products, "regular_7d")
-    ytb = find_product(products, "youtube_b_35d")
     hot = find_product(products, "hotmail")
     gxp = find_product(products, "gxp_gpy")
     first = html.escape((load_users().get(str(chat_id)) or {}).get("first_name") \
         or username or "Kamu")
     lines = ["Halo %s ✦" % first,
-             wib_long_str(),
-             "",
-             "<blockquote>✦ BELI GSUITE PREMIUM ❞</blockquote>",
-             "◈ Username: %s" % (("@" + username) if username else "-"),
-             "◈ ID: <a href=\"tg://user?id=%s\">%s</a>" % (chat_id, chat_id),
-             "◈ Total Transaksi: <b>%s</b>" % rp(total),
              "◈ Saldo Saya: <b>%s</b>" % rp(get_user_balance(chat_id)),
              "",
-             "<blockquote>✦ Stok ❞</blockquote>"]
+             "✦ Stok 👀 👀"]
     if reg1 or reg3 or reg7:
-        # Per produk, jangan digabung (Sendy 4 Des 2026): total gabungan
-        # membuat pembeli kira stok 1 Hari sebanyak total semua durasi.
-        lines.append(_stock_line("GSUITE REGULAR 1 HARI", reg1, MIN_GSUITE_QTY))
-        lines.append(_stock_line("GSUITE REGULAR 3 HARI", reg3, MIN_GSUITE_QTY))
-        lines.append(_stock_line("GSUITE REGULAR 7 HARI", reg7, MIN_GSUITE_QTY))
-    # Baris "YouTube" tanpa B dihapus 5 Des 2026: duplikat baris
-    # "YouTube B" di bawahnya (YouTube B dimatikan permanen).
-    if ytb:
-        if is_paused("youtube_b_35d"):
-            lines.append("◈ YouTube B: ⏸ <i>Maintenance</i>")
-        elif ytb.get("available"):
-            lines.append("◈ YouTube B: <b>%s</b> akun" % fmt_n(ytb.get("stock") or 0))
-        else:
-            lines.append("◈ YouTube B: ⏸ <i>Maintenance</i>")
-    else:
-        lines.append("◈ YouTube B: ⏸ <i>Maintenance</i>")
+        # Label pendek (Sendy 5 Des 2026): "1 HARI", bukan
+        # "GSUITE REGULAR 1 HARI" — menu lebih simpel, tanpa scroll.
+        lines.append(_stock_line("1 HARI", reg1, MIN_GSUITE_QTY))
+        lines.append(_stock_line("3 HARI", reg3, MIN_GSUITE_QTY))
+        lines.append(_stock_line("7 HARI", reg7, MIN_GSUITE_QTY))
     if hot:
         if is_paused("hotmail"):
             lines.append("◈ Hotmail: ⏸ Dijeda")
@@ -6619,32 +6604,23 @@ def welcome_text(chat_id, username, products):
             if hot_stock < MIN_HOTMAIL_QTY:
                 lines.append("◈ Hotmail: ❌ Habis")
             else:
-                lines.append("◈ Hotmail: <b>%s</b> akun ✅" % fmt_n(hot_stock))
+                lines.append("◈ Hotmail: <b>%s</b> ✅" % fmt_n(hot_stock))
     else:
-        lines.append("◈ Hotmail: <b>0</b> akun ❌")
+        lines.append("◈ Hotmail: ❌ Habis")
     if gxp:
         if is_paused("gxp_gpy"):
-            lines.append("◈ GSuite X Payment: ⏸ Dijeda")
+            lines.append("◈ ⭐ GSuite X Payment: ⏸ Dijeda")
         elif not gxp.get("available"):
-            lines.append("◈ GSuite X Payment: ⏸ <i>Maintenance</i>")
+            lines.append("◈ ⭐ GSuite X Payment: ⏸ <i>Maintenance</i>")
         else:
-            lines.append("◈ GSuite X Payment: Pre-Order ✅")
+            lines.append("◈ ⭐ GSuite X Payment: Pre-Order ✅")
     lines += ["",
-              "<blockquote>✦ Harga ❞</blockquote>",
-              # GXP PALING ATAS (Sendy 5 Des 2026, push GXP). Emoji
-              # Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA supaya
-              # GXP menonjol; baris lembut di bawah Harga.
+              "✦ Harga 👀 👀",
               gxp_price_line(),
               "◈ Regular 1 Hari: <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
               "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 22%%)</i></b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
               "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat 43%%)</i></b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_7d"]),
-              "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"]),
-              "✦ GSuite X Payment (Pre-Order) bisa dipesan kapan saja, akun dikirim begitu siap.",
-              "",
-              "<blockquote>✦ Statistik ❞</blockquote>",
-              "◈ <b>%s</b> order • <b>%s</b> user" % (fmt_n(n_order), fmt_n(n_user)),
-              "◈ <b>%s</b> akun dibuat • <b>%s</b> hotmail terjual" % (fmt_n(n_created), fmt_n(n_hotmail)),
-              "◈ Uptime: <b>%s</b>" % format_uptime()]
+              "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["hotmail"])]
     return "\n".join(lines)
 
 
@@ -6786,6 +6762,11 @@ def show_info(chat_id, username, message=None):
     # store, dengan koreksi Gmail / kait pembayaran yang terverifikasi.
     # Channel/Grup/Store supplier tidak ada padanannya di sini; tombol
     # Profil ditampilkan (layar profil bot ini).
+    # PINDAHAN DARI /start (Sendy 5 Des 2026, /start dipangkas supaya
+    # tombol kelihatan tanpa scroll): info user (Username, ID, Total
+    # Transaksi, tanggal) + Statistik bot kini tampil di /info.
+    total, akun = buyer_stats(chat_id)
+    n_order, n_user, n_created, n_hotmail = bot_stats()
     text = ("✦ Tentang Layanan GSuite\n"
             "Akun GSuite adalah akun Google sementara yang bisa kamu pakai buat berbagai kebutuhan harian.\n"
             "✦ Kelebihan\n"
@@ -6799,8 +6780,23 @@ def show_info(chat_id, username, message=None):
             "◈ Akun aktif sesuai masa paket (1/3/7 hari)\n"
             "◈ Gmail tidak bisa kirim/terima email\n"
             "\n"
-            "BELI GSUITE PREMIUM")
-    edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
+            "BELI GSUITE PREMIUM\n"
+            "\n"
+            "✦ Info Akun\n"
+            "◈ Username: %s\n"
+            "◈ ID: <a href=\"tg://user?id=%s\">%s</a>\n"
+            "◈ Total Transaksi: <b>%s</b>\n"
+            "◈ Tanggal: %s\n"
+            "\n"
+            "✦ Statistik\n"
+            "◈ <b>%s</b> order • <b>%s</b> user\n"
+            "◈ <b>%s</b> akun dibuat • <b>%s</b> hotmail terjual\n"
+            "◈ Uptime: <b>%s</b>" % (
+                ("@" + username) if username else "-", chat_id, chat_id,
+                rp(total), wib_long_str(),
+                fmt_n(n_order), fmt_n(n_user),
+                fmt_n(n_created), fmt_n(n_hotmail), format_uptime()))
+    edit_nav(chat_id, message, text, parse_mode="HTML", reply_markup=inline_keyboard([
         [("◈ Profil", "profil", "primary")],
         [("« Kembali", "menu", "primary")],
     ]))
