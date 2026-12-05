@@ -213,12 +213,13 @@ while not b._FULFILL_QUEUE.empty():
 check("T3 delivery-parked not queued", not b._queue_fulfill("GSB-DP1", "karuhun"))
 check("T3 delivery-parked fulfill refused", not b.fulfill_paid_order("GSB-DP1", "karuhun"))
 
-# ---------- S2: stock-out during confirm -> wallet credit (Sendy 2 Des 2026 23:09) ----------
-# DULU: order berbayar diparkir ke awaiting_admin + auto_paid (stock_waiting)
-# supaya dicoba lagi begitu stok kembali. KINI: tidak ada retry lagi —
-# stok habis saat order diproses = gagal terminal: uang pembeli langsung
-# masuk dompet (kredit toko), order ditutup sebagai refunded.
-# (Balances ditulis ke file tmp supaya tes tidak menyentuh balances.json asli.)
+# ---------- S2: stock-out during confirm -> OTOMATIS JADI PRE-ORDER ----------
+# (Pengaman Maintenance, Sendy 6 Des 2026 01:57 WIB — menggantikan
+# aturan 2 Des 2026 23:09 yang mengkredit dompet). Order berbayar
+# Regular yang stoknya habis saat diproses JANGAN dikredit; otomatis
+# jadi Pre-Order (preorder_waiting + po_regular=True), uang pembeli
+# tetap dipegang untuk antrean, pesan konversi terkirim 1x. Gagal
+# NON-stok tetap dikredit seperti dulu (lihat S2B di bawah).
 b.USER_BALANCES_FILE = os.path.join(tmpdir, "balances3.json")
 sent = []
 b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: sent.append((cid, text)) or {"ok": True}
@@ -235,13 +236,13 @@ _o = {"order_id": "GSB-S2", "status": "placing_order", "buyer_chat_id": 123,
 b._save_json(b.ORDERS_FILE, [_o])
 b._fulfill_paid_order_inner("GSB-S2", "karuhun")
 _o2 = b.find_order(b.load_orders(), "GSB-S2")
-check("S2 stock-out -> refunded + wallet credited 2105, no 'ditahan'",
-      _o2.get("status") == "refunded"
-      and _o2.get("wallet_credited") == 2105
-      and b.get_user_balance(123) == 2105
-      and any("masuk ke dompet kamu" in t for _, t in sent)
+check("S2 stock-out -> otomatis jadi Pre-Order, TANPA kredit, no 'ditahan'",
+      _o2.get("status") == "preorder_waiting"
+      and _o2.get("po_regular") is True
+      and b.get_user_balance(123) == 0
+      and sum("otomatis jadi Pre-Order" in t for _, t in sent) == 1
       and not any("ditahan" in t for _, t in sent),
-      "got %s bal=%s" % (_o2.get("status"), b.get_user_balance(123)))
+      "got %s bal=%s sent=%r" % (_o2.get("status"), b.get_user_balance(123), sent))
 # Stok kembali, order BARU (order lama sudah refunded): mm_create gagal
 # 5xx -> status belum jelas -> tetap failed_api, TIDAK dikredit,
 # pembeli dikabari bot sedang mengecek statusnya.
@@ -614,8 +615,12 @@ check("R5 intro Hotmail tanpa kata garansi",
       cap_r5 and "Garansi" not in cap_r5[0] and "garansi" not in cap_r5[0],
       "got %r" % (cap_r5[0] if cap_r5 else ""))
 
-# R6: pesan HABIS menyebut produk lain yang tersedia.
-b.load_balance_snapshot = lambda: 1000000
+# R6: pesan HABIS panjang DIHAPUS (Sendy 6 Des 2026) — _other_available_text
+# sudah tidak ada. Penggantinya: produk habis -> Pre-Order, bukan
+# saran produk lain. Fungsi lama dihapus, popup maintenance + tombol
+# PO yang dipakai.
+# (Fixture _r6 dipertahankan karena dipakai R7 di bawah sebagai data
+# order, bukan untuk fungsi yang sudah dihapus.)
 _r6 = [{"id": "regular_1d", "stock": 917, "raw_stock": 917, "available": True,
         "price_per_account": 150, "name": "Regular 1 Hari"},
        {"id": "regular_3d", "stock": 0, "raw_stock": 0, "available": True,
@@ -624,20 +629,17 @@ _r6 = [{"id": "regular_1d", "stock": 917, "raw_stock": 917, "available": True,
         "price_per_account": 550, "name": "Regular 7 Hari"},
        {"id": "hotmail", "stock": 275, "raw_stock": 275, "available": True,
         "price_per_account": 800, "name": "Hotmail"}]
-_txt6 = b._other_available_text(_r6, "regular_3d")
-check("R6 alternatif menyebut 1 Hari + Hotmail",
-      "1 Hari masih ada 917 akun" in _txt6 and "Hotmail masih ada 275 akun" in _txt6,
-      "got %r" % _txt6)
-check("R6 produk yang habis tidak disebut sebagai alternatif",
-      "3 Hari" not in _txt6, "got %r" % _txt6)
-check("R6 Hotmail di luar daftar alternatif",
-      "Hotmail" not in b._other_available_text(_r6, "hotmail")
-      and "1 Hari masih ada 917 akun" in b._other_available_text(_r6, "hotmail"))
-_r6_empty = [dict(p, stock=0, raw_stock=0) for p in _r6]
-check("R6 tidak ada alternatif -> teks kosong",
-      b._other_available_text(_r6_empty, "regular_1d") == "")
-check("R6 katalog kosong -> teks kosong",
-      b._other_available_text(None, "regular_1d") == "")
+check("R6 _other_available_text sudah dihapus",
+      not hasattr(b, "_other_available_text"))
+check("R6 _stock_out_message sudah dihapus",
+      not hasattr(b, "_stock_out_message"))
+check("R6 baris Habis di menu menawarkan Pre-Order",
+      b.PO_MENU_SUFFIX == " (bisa Pre-Order)")
+check("R6 catatan PO tidak menyarankan produk/durasi lain",
+      "1 Hari" not in b.PO_SUMMARY_NOTE
+      and "3 Hari" not in b.PO_SUMMARY_NOTE
+      and "7 Hari" not in b.PO_SUMMARY_NOTE
+      and "Hotmail" not in b.PO_SUMMARY_NOTE)
 
 # R7: laporan mingguan & bulanan.
 # Senin 7 Des 2026 08:00 WIB = 7 Des 01:00 UTC. Minggu lalu 30 Nov-6 Des.
