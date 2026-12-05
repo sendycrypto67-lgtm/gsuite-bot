@@ -1,18 +1,26 @@
-"""Tests for the stock-update broadcast to all buyers (Sendy, 2 Des 2026).
-Mock-based, no RDP, no network, no Telegram. Run: python3 test_stock_broadcast.py
+"""Tests for the stock-update broadcast to all buyers (Sendy, 2 Des 2026;
+aturan baru Sendy 5 Des 2026 06:30 WIB). Mock-based, no RDP, no network,
+no Telegram. Run: python3 test_stock_broadcast.py
 
-Spec (approved preview 2 Des 2026 20:04 WIB, revised 4 Des 2026 00:20 WIB):
-- When a tracked product's EFFECTIVE stock goes >0 -> 0, or it becomes
-  unavailable (maintenance), buyers get ONE "STOK HABIS" broadcast naming
-  the product(s); admin still gets "Perubahan Stok Supplier" unchanged.
-- Ready broadcast (existing) is unchanged, debounce 1h, separate timer.
-- Empty broadcast: own 1h debounce, separate timer; never on first sync
-  after bot start; multiple products empty at once -> ONE message.
-- Exact approved text for one product (Regular 1 Hari):
-  "❌ STOK HABIS\n\nStok GSuite Regular lagi habis, order belum bisa
-  dulu ya.\n\nBot akan kabari begitu stok ready. Terima kasih! 🙏"
-- All three Regular variants empty at once collapse to one name
-  "GSuite Regular" (approved preview 4 Des 2026 00:20 WIB).
+Spec (aturan baru, disetujui 5 Des 2026 06:30 WIB — Sendy: "Terlalu spam
+notifikasinya, kabarin kalau semuanya restock. Kalau cuma satu-satu
+diam saja."):
+- TIDAK ADA lagi broadcast habis per produk: produk habis (efektif
+  >0 -> 0, maintenance, atau di bawah minimum order) TIDAK memicu
+  broadcast apa pun ke pembeli. Admin tetap dapat "Perubahan Stok
+  Supplier" seperti biasa.
+- Broadcast ready HANYA kalau SEMUA produk tracked (Regular 1/3/7
+  Hari + Hotmail) sudah bisa dibeli lagi DAN ada transisi restock di
+  putaran ini. Restock satu-satu = diam saja.
+- Ready broadcast: debounce 1h; tidak pernah di first sync sesudah
+  bot nyala (restart tidak boleh memicu broadcast).
+- _FIRST_SYNC dibersihkan di finally: putaran pertama yang pulang
+  lebih awal (katalog gagal / belum ada snapshot) tidak menelan
+  broadcast putaran berikut selamanya.
+- Fungsi broadcast_stock_empty + format_stock_empty_broadcast +
+  tawaran GXP di dalamnya DIPERTAHANKAN apa adanya (Sendy 5 Des 2026
+  06:30 WIB) — hanya tidak lagi dipanggil dari sync_stock_once.
+  Teks formatnya tetap dites di sini.
 """
 import os
 import sys
@@ -45,10 +53,11 @@ import calendar as _cal
 NOW = _cal.timegm((2026, 12, 4, 5, 0, 0, 0, 0, 0))  # 2026-12-04 12:00 WIB
 DAY_TPL = b.STOCK_EMPTY_TEMPLATES[337]  # hari ke-338 dalam setahun
 # 4 Des 2026: baris tawaran GXP ditambahkan sesudah teks template
-# (Sendy 07:51 WIB) kalau yang habis termasuk Regular.
+# (Sendy 07:51 WIB) kalau yang habis termasuk Regular. Tawaran ini
+# DIPERTAHANKAN di aturan baru (Sendy 5 Des 2026 06:30 WIB).
 GXP_SUFFIX = "\n\n" + b.STOCK_EMPTY_GXP_LINE
 
-# ---------- format_stock_empty_broadcast ----------
+# ---------- format_stock_empty_broadcast (dipertahankan) ----------
 check("empty: single Regular = today's template with product filled",
       b.format_stock_empty_broadcast(["GSuite Regular"], now=NOW) ==
       DAY_TPL.replace("{produk}", "GSuite Regular") + GXP_SUFFIX,
@@ -99,6 +108,9 @@ check("empty: display names mapping",
           "regular_3d": "GSuite Regular 3 Hari",
           "regular_7d": "GSuite Regular 7 Hari",
           "hotmail": "Hotmail/Outlook"})
+check("empty: GXP offer line kept in empty message",
+      "GSuite X Payment (Pre-Order)" in b.STOCK_EMPTY_GXP_LINE
+      and b.STOCK_EMPTY_GXP_BUTTON == "◈ Lihat GSuite X Payment")
 check("empty: debounce constants are 3600 and timers separate",
       b.STOCK_EMPTY_BROADCAST_DEBOUNCE == 3600
       and b.RESTOCK_BROADCAST_DEBOUNCE == 3600
@@ -130,8 +142,8 @@ def snap_entry(pid, name, eff, raw, avail=True):
 
 CATALOG_NAMES = {"regular_1d": "Regular 1 Hari", "regular_3d": "Regular 3 Hari",
                  "regular_7d": "Regular 7 Hari", "hotmail": "Hotmail"}
-CATALOG_RAW = {"regular_1d": 500, "regular_3d": 0, "regular_7d": 0, "hotmail": 275}
-CATALOG_EFF = {"regular_1d": 400, "regular_3d": 0, "regular_7d": 0, "hotmail": 200}
+CATALOG_RAW = {"regular_1d": 500, "regular_3d": 500, "regular_7d": 500, "hotmail": 275}
+CATALOG_EFF = {"regular_1d": 400, "regular_3d": 400, "regular_7d": 400, "hotmail": 200}
 
 _products_now = {}
 
@@ -154,13 +166,19 @@ def set_prev(eff_map, avail_map=None, raw_map=None):
         store[pid] = snap_entry(pid, name, eff, raw, avail)
 
 
+ALL_ZERO = {"regular_1d": 0, "regular_3d": 0, "regular_7d": 0, "hotmail": 0}
+ALL_OK = {"regular_1d": 100, "regular_3d": 100, "regular_7d": 100, "hotmail": 200}
+
 b.refresh_balance_snapshot = lambda: 62500
 b.get_products = lambda force=False: [dict(p) for p in _products_now.values()]
 b.load_stock_snapshot = lambda: dict(store)
 b.save_stock_snapshot = lambda s: (store.clear(), store.update(s))
 b.send_message = lambda cid, text, **kw: admin_msgs.append(text) or {"ok": True}
 b.broadcast_stock_empty = lambda names: empty_calls.append(list(names)) or (1, 0)
-b.broadcast_stock_ready = lambda products, ready_names=None: ready_calls.append(True) or (1, 0)
+b.broadcast_stock_ready = lambda products, ready_names=None: ready_calls.append(
+    list(ready_names or [])) or (1, 0)
+b._check_stock_anomaly = lambda products: None
+b._check_wallet_reserve_warn = lambda: None
 
 
 def reset_run(first_sync=False):
@@ -172,87 +190,107 @@ def reset_run(first_sync=False):
     b._LAST_RESTOCK_BROADCAST_AT[0] = 0
 
 
-# 1. Effective stock 100 -> 0 triggers ONE empty broadcast, admin kept.
+ALL_NAMES = ["GSuite Regular", "GSuite Regular 3 Hari",
+             "GSuite Regular 7 Hari", "Hotmail/Outlook"]
+
+# 1. Produk habis (efektif 100 -> 0) TIDAK lagi memicu broadcast ke pembeli.
 reset_run()
 set_prev({"regular_1d": 100})
 set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
 b.sync_stock_once()
-check("sync: eff 100->0 triggers empty broadcast",
-      empty_calls == [["GSuite Regular"]], repr(empty_calls))
+check("sync: eff 100->0 sends NO buyer broadcast (aturan baru)",
+      empty_calls == [] and ready_calls == [],
+      repr((empty_calls, ready_calls)))
 check("sync: admin still gets Perubahan Stok Supplier",
       len(admin_msgs) == 1 and admin_msgs[0].startswith("📦 Perubahan Stok Supplier"),
       repr(admin_msgs))
-check("sync: eff 100->0 does not trigger ready broadcast", ready_calls == [])
 
-# 2. Maintenance only (eff already 0, available True -> False) triggers.
+# 2. Maintenance saja (available True -> False) juga diam.
 reset_run()
 set_prev({"regular_1d": 0}, avail_map={"regular_1d": True},
          raw_map={"regular_1d": 100})
 set_products({"regular_1d": 0}, avail_map={"regular_1d": False},
              raw_map={"regular_1d": 0})
 b.sync_stock_once()
-check("sync: maintenance True->False triggers empty broadcast",
-      empty_calls == [["GSuite Regular"]], repr(empty_calls))
+check("sync: maintenance True->False sends NO buyer broadcast",
+      empty_calls == [] and ready_calls == [])
 
-# 3. First sync never broadcasts to buyers (admin only).
-reset_run(first_sync=True)
-set_prev({"regular_1d": 100})
-set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+# 3. Semua produk habis sekaligus -> tetap diam (tidak ada broadcast habis).
+reset_run()
+set_prev(ALL_OK)
+set_products(ALL_ZERO, raw_map=dict(ALL_ZERO))
 b.sync_stock_once()
-check("sync: first sync sends no buyer broadcast",
+check("sync: all four empty at once sends NO buyer broadcast",
+      empty_calls == [] and ready_calls == [])
+
+# 4. Restock satu produk saja (yang lain masih habis) -> DIAM.
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+# Hanya 1 Hari yang naik: set_products di atas memberi eff 0 ke semua;
+# naikkan 1 Hari saja sesudahnya.
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 100, 500)
+b.sync_stock_once()
+check("sync: single product restock (others still empty) -> silence",
+      empty_calls == [] and ready_calls == [],
+      repr(ready_calls))
+
+# 5. Restock satu produk, yang lain sudah bisa dibeli -> READY (semua bisa dibeli).
+reset_run()
+set_prev({"regular_1d": 0, "regular_3d": 100, "regular_7d": 100,
+          "hotmail": 200}, raw_map={"regular_1d": 0, "regular_3d": 500,
+                                     "regular_7d": 500, "hotmail": 275})
+set_products(ALL_OK)
+b.sync_stock_once()
+check("sync: last missing product restocks -> ready with ALL four names",
+      ready_calls == [ALL_NAMES], repr(ready_calls))
+check("sync: ready case sends no empty broadcast", empty_calls == [])
+
+# 6. Keempat produk restock bersamaan dari habis -> READY.
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
+b.sync_stock_once()
+check("sync: all four restock together -> ready with ALL four names",
+      ready_calls == [ALL_NAMES], repr(ready_calls))
+
+# 7. First sync: semua restock tapi tidak broadcast (restart tidak memicu).
+reset_run(first_sync=True)
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
+b.sync_stock_once()
+check("sync: first sync sends no buyer broadcast even when all restock",
       empty_calls == [] and ready_calls == [])
 check("sync: first sync still notifies admin", len(admin_msgs) == 1)
 
-# 4. Debounce: second empty event within 1h is suppressed (own timer).
+# 8. Debounce: ready kedua dalam 1 jam ditekan.
 reset_run()
-set_prev({"regular_1d": 100})
-set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
 b.sync_stock_once()
-check("sync: debounce setup, first empty sent", len(empty_calls) == 1)
-# Stock comes back then empties again inside the same hour.
-set_prev({"regular_1d": 100})
-set_products({"regular_1d": 100}, raw_map={"regular_1d": 500})
-b.sync_stock_once()  # restock: ready sent, empty timer untouched
-set_prev({"regular_1d": 100})
-set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+check("sync: debounce setup, first ready sent", len(ready_calls) == 1)
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
 b.sync_stock_once()
-check("sync: second empty within 1h debounced", len(empty_calls) == 1,
-      repr(empty_calls))
-# After the hour passes, the same event broadcasts again.
-b._LAST_STOCK_EMPTY_BROADCAST_AT[0] = time.time() - 3601
-set_prev({"regular_1d": 100})
-set_products({"regular_1d": 0}, raw_map={"regular_1d": 0})
+check("sync: second all-restock within 1h debounced", len(ready_calls) == 1,
+      repr(ready_calls))
+b._LAST_RESTOCK_BROADCAST_AT[0] = time.time() - 3601
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
 b.sync_stock_once()
-check("sync: empty broadcasts again after 1h", len(empty_calls) == 2,
-      repr(empty_calls))
+check("sync: ready broadcasts again after 1h", len(ready_calls) == 2,
+      repr(ready_calls))
 
-# 5. No change -> no broadcast at all.
+# 9. Tidak ada perubahan -> tidak ada broadcast.
 reset_run()
-set_prev({"regular_1d": 100})
-set_products({"regular_1d": 100}, raw_map={"regular_1d": 500})
+set_prev(ALL_OK)
+set_products(ALL_OK)
 b.sync_stock_once()
 check("sync: no change sends no buyer broadcast",
       empty_calls == [] and ready_calls == [])
 
-# 6. Restock 0 -> >0 still triggers ready only (existing behaviour).
-reset_run()
-set_prev({"regular_1d": 0}, raw_map={"regular_1d": 0})
-set_products({"regular_1d": 100}, raw_map={"regular_1d": 500})
-b.sync_stock_once()
-check("sync: restock triggers ready broadcast", len(ready_calls) == 1)
-check("sync: restock does not trigger empty broadcast", empty_calls == [])
-
-# 7. Two products empty together -> ONE broadcast naming both, tracked order.
-reset_run()
-set_prev({"regular_1d": 100, "hotmail": 200})
-set_products({"regular_1d": 0, "hotmail": 0},
-             raw_map={"regular_1d": 0, "hotmail": 0})
-b.sync_stock_once()
-check("sync: two products empty -> one broadcast, both named",
-      empty_calls == [["GSuite Regular", "Hotmail/Outlook"]],
-      repr(empty_calls))
-
-# 8. Untracked product empty -> no buyer broadcast.
+# 10. Produk tidak ter-track habis -> tidak ada broadcast.
 reset_run()
 store.clear()
 store["youtube_b_35d"] = snap_entry("youtube_b_35d", "YouTube B", 10, 10, True)
@@ -262,34 +300,41 @@ b.sync_stock_once()
 check("sync: untracked product empty sends no buyer broadcast",
       empty_calls == [] and ready_calls == [])
 
-# 9. Di bawah minimum order = habis (review 4 Des 2026): efektif 27
-# -> 9 (batas belajar) harus memicu broadcast habis, karena 9 < 10
-# tidak bisa dibeli — dulu tidak memicu apa pun (9 bukan 0).
-reset_run()
-set_prev({"regular_1d": 27}, raw_map={"regular_1d": 27})
-set_products({"regular_1d": 9}, raw_map={"regular_1d": 27})
-b.sync_stock_once()
-check("sync: eff 27->9 (di bawah min 10) memicu broadcast habis",
-      empty_calls == [["GSuite Regular"]], repr(empty_calls))
-check("sync: eff 27->9 tidak memicu ready", ready_calls == [])
-
-# 10. Efektif 9 (di bawah min) BUKAN restock: dari habis ke 9 tidak
-# boleh memicu ready — pembeli tetap tidak bisa beli.
+# 11. Di bawah minimum order = tidak bisa dibeli (review 4 Des 2026):
+# habis -> 9 (di bawah min 10) bukan restock, tidak memicu ready.
 reset_run()
 set_prev({"regular_1d": 0}, raw_map={"regular_1d": 27})
 set_products({"regular_1d": 9}, raw_map={"regular_1d": 27})
 b.sync_stock_once()
 check("sync: habis -> 9 (masih di bawah min) tidak memicu ready",
       ready_calls == [])
-check("sync: habis -> 9 tidak memicu habis lagi", empty_calls == [])
+check("sync: habis -> 9 tidak memicu habis (aturan baru)", empty_calls == [])
 
-# 11. Restock beneran setelah batas terbuka: 0 -> 28 memicu ready.
+# 12. Efektif 27 -> 9 (di bawah min) bukan restock dan bukan broadcast.
 reset_run()
-set_prev({"regular_1d": 0}, raw_map={"regular_1d": 27})
-set_products({"regular_1d": 28}, raw_map={"regular_1d": 28})
+set_prev({"regular_1d": 27}, raw_map={"regular_1d": 27})
+set_products({"regular_1d": 9}, raw_map={"regular_1d": 27})
 b.sync_stock_once()
-check("sync: habis -> 28 memicu ready", len(ready_calls) == 1)
-check("sync: habis -> 28 tidak memicu habis", empty_calls == [])
+check("sync: eff 27->9 (di bawah min 10) sends no buyer broadcast",
+      empty_calls == [] and ready_calls == [])
+
+# 13. _FIRST_SYNC dibersihkan walau putaran pertama pulang lebih awal
+# (katalog gagal dibaca) — perbaikan 5 Des 2026: dulu flag nempel True
+# dan broadcast putaran berikut tertelan selamanya.
+_orig_get_products = b.get_products
+b.get_products = lambda force=False: []
+b._FIRST_SYNC = True
+b.sync_stock_once()
+check("sync: _FIRST_SYNC cleared even when get_products returns []",
+      b._FIRST_SYNC is False)
+b.get_products = _orig_get_products
+# Dan sesudah flag bersih, ready berikutnya normal.
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
+b.sync_stock_once()
+check("sync: ready works after the cleared first sync",
+      ready_calls == [ALL_NAMES], repr(ready_calls))
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
