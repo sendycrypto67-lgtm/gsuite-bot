@@ -66,6 +66,11 @@ check("menu: the number 45 never appears as a stock total",
       "<b>45</b>" not in text, text)
 check("menu: still under Telegram photo caption limit 1024",
       len(text) <= 1024, "len=%d" % len(text))
+check("menu: Stok header is blockquote with quote mark, no eyes",
+      "<blockquote>✦ Stok ❞</blockquote>" in text
+      and "👀" not in text, text)
+check("menu: Harga header is blockquote with quote mark",
+      "<blockquote>✦ Harga ❞</blockquote>" in text, text)
 
 # ---------- welcome_text: healthy numbers ----------
 text = b.welcome_text(12345, "testuser", [dict(p) for p in HEALTHY])
