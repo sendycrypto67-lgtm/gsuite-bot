@@ -1,0 +1,681 @@
+"""Tests for Pre-Order Regular (Sendy, 6 Des 2026, draf disetujui 01:28 WIB)
++ Daftar Pre-Order (Regular + GXP, 01:30 WIB) + aturan promo PO
+(01:53-01:54 WIB). Mock-based, no RDP, no network, no Telegram.
+Run: python3 test_po_regular.py
+
+Spec (draf po_regular_design_draft.md):
+- PO Regular: pembeli bayar dulu saat stok habis, bot antre (status
+  preorder_waiting + po_regular=True), sapuan 60 detik buatkan akun
+  begitu stok kembali (FIFO per produk+tipe, satu per produk+tipe
+  per putaran). TANPA BATAS waktu. Pembeli boleh batalkan kapan saja,
+  uang kembali penuh ke dompet. Semua durasi 1/3/7 + kedua tipe.
+- Menu /start: baris Regular yang Habis ditambah "(bisa Pre-Order)".
+- Cadangan modal PO (po_committed_modal): saldo reseller yang bebas
+  dipakai order biasa = saldo live - cadangan PO yang sudah dibayar.
+- Daftar Pre-Order: Regular DUA mode (stok ada = beli langsung, stok
+  habis = Pre-Order), GXP SELALU pre-order only (alur lama, manual).
+- Promo PO: pengguna baru yang order promonya gagal BOLEH PO ulang
+  10 pcs Rp190; pengguna lama PO 10 pcs Rp200 (normal); modularbase
+  selalu Rp190; promo baru hangus SETELAH order/PO "done".
+- Pesan HABIS panjang DIHAPUS: tidak ada lagi "Coba paket lain",
+  "stok live", "minimum order", "Tapi 3/7 Hari masih ada", "/stok".
+- Push GXP TIDAK DIUBAH (Sendy 01:31 WIB): STOCK_EMPTY_GXP_LINE +
+  STOCK_EMPTY_GXP_BUTTON + tombol GXP di /start tetap seperti semula.
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gsuite_bot as b
+
+PASS = []
+FAIL = []
+
+
+def check(name, cond, extra=""):
+    if cond:
+        PASS.append(name)
+        print("PASS %s" % name)
+    else:
+        FAIL.append(name)
+        print("FAIL %s %s" % (name, extra))
+
+
+NEW = 111111
+OLD = 222222
+MOD = 5310306538
+ADMIN = b.ADMIN_CHAT_ID
+
+
+def _cat(stock1d):
+    return [
+        {"id": "regular_1d", "name": "Regular 1 Hari", "stock": stock1d,
+         "raw_stock": stock1d, "available": True, "price_per_account": 150},
+        {"id": "regular_3d", "name": "Regular 3 Hari", "stock": 100,
+         "raw_stock": 100, "available": True, "price_per_account": 350},
+        {"id": "regular_7d", "name": "Regular 7 Hari", "stock": 100,
+         "raw_stock": 100, "available": True, "price_per_account": 550},
+        {"id": "hotmail", "name": "Hotmail", "stock": 100,
+         "raw_stock": 100, "available": True, "price_per_account": 800},
+        {"id": "gxp_gpy", "name": "GSuite X Payment GPY", "stock": None,
+         "raw_stock": 0, "available": True, "price_per_account": 1000,
+         "pre_order": True},
+    ]
+
+
+# ---------- stubs ----------
+sent = []          # (chat_id, text, reply_markup) via send_message
+edits = []         # (chat_id, text, reply_markup) via edit_nav
+tg_calls = []      # (method, body) via tg_call
+queue_calls = []   # (order_id, source) via _queue_fulfill
+state_store = {}   # fake states.json keyed by str(chat_id)
+orders_now = []    # fake orders.json content
+_order_seq = [0]
+
+
+def fake_get_state(chat_id):
+    return state_store.get(str(chat_id)) or {}
+
+
+def fake_set_state(chat_id, input_state=None, draft=None):
+    cur = state_store.get(str(chat_id)) or {}
+    if input_state is not None:
+        cur["input"] = input_state
+    if draft is not None:
+        cur["draft"] = draft
+    if input_state is None and draft is None:
+        cur = {}
+    state_store[str(chat_id)] = cur
+
+
+def fake_save_orders(orders):
+    global orders_now
+    orders_now = [dict(o) for o in orders]
+
+
+def fake_save_one(order):
+    for i, o in enumerate(orders_now):
+        if o.get("order_id") == order.get("order_id"):
+            orders_now[i] = dict(order)
+            return
+    orders_now.append(dict(order))
+
+
+def fake_new_order_id():
+    _order_seq[0] += 1
+    return "GSB-PO-%04d" % _order_seq[0]
+
+
+def install_stubs(orders, stock1d=9):
+    global orders_now
+    orders_now = [dict(o) for o in orders]
+    state_store.clear()
+    sent.clear()
+    edits.clear()
+    tg_calls.clear()
+    queue_calls.clear()
+    _order_seq[0] = 0
+    b.load_orders = lambda: [dict(o) for o in orders_now]
+    b.save_orders = fake_save_orders
+    b.save_one_order = fake_save_one
+    b.new_order_id = fake_new_order_id
+    b.get_products = lambda force=False: [dict(p) for p in _cat(stock1d)]
+    b.get_prefs = lambda chat_id: {}
+    b.get_state = fake_get_state
+    b.set_state = fake_set_state
+    b.clear_state = lambda chat_id: state_store.pop(str(chat_id), None)
+    b.is_paused = lambda product_id: False
+    b.load_balance_snapshot = lambda: 1000000
+    b.mm_get_account = lambda: {"ok": True,
+                                "json": {"data": {"balance": 1000000}}}
+    b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: (
+        sent.append((cid, text, reply_markup)) or {"ok": True,
+                                                   "result": {"message_id": len(sent)}})
+    b.edit_nav = lambda cid, message, text, reply_markup=None, parse_mode=None, **kw: (
+        edits.append((cid, text, reply_markup)) or {"ok": True})
+    b.tg_call = lambda method, body=None: (
+        tg_calls.append((method, body)) or {"ok": True})
+    b.track_user = lambda *a, **k: None
+    b._queue_fulfill = lambda oid, src: (
+        queue_calls.append((oid, src)) or True)
+    b.delete_message = lambda *a, **k: {"ok": True}
+    b.fade_order_admin_msgs = lambda order: None
+    b.fade_qris = lambda chat_id, order=None: None
+    b.deliver_accounts = lambda order: True
+
+
+def buttons_of_last_edit():
+    kb = edits[-1][2] or {}
+    out = []
+    for row in kb.get("inline_keyboard") or []:
+        for btn in row:
+            out.append((btn.get("text"), btn.get("callback_data")))
+    return out
+
+
+def buttons_of_last_sent():
+    kb = sent[-1][2] or {}
+    out = []
+    for row in kb.get("inline_keyboard") or []:
+        for btn in row:
+            out.append((btn.get("text"), btn.get("callback_data")))
+    return out
+
+
+def all_sent_buttons():
+    """Semua tombol dari semua pesan terkirim (pesan antrean PO ke
+    pembeli diikuti pesan admin tanpa tombol — jadi tombolnya tidak
+    selalu di pesan terakhir)."""
+    out = []
+    for _, _, kb in sent:
+        for row in (kb or {}).get("inline_keyboard") or []:
+            for btn in row:
+                out.append((btn.get("text"), btn.get("callback_data")))
+    return out
+
+
+def po_order(oid, chat_id, product="regular_1d", qty=10, tipe="urut",
+             status="preorder_waiting", created_at=1000, **kw):
+    o = {"order_id": oid, "buyer_chat_id": chat_id, "buyer_username": "u%d" % chat_id,
+         "product": product, "product_name": "Regular 1 Hari",
+         "quantity": qty, "modal_total": 150 * qty, "sell_each": 200,
+         "sell_total": 200 * qty, "manual_total": 200 * qty + 105,
+         "pay_total": 200 * qty + 105, "tipe": tipe, "status": status,
+         "created_at": created_at, "po_regular": True, "is_po": True,
+         "paid_source": "karuhun", "karuhun_amount": 200 * qty + 105,
+         "preorder_since": created_at}
+    o.update(kw)
+    return o
+
+
+# Ceiling file sementara (jangan sentuh data asli).
+TMP_CEIL = "/tmp/test_po_regular_ceiling.json"
+if os.path.exists(TMP_CEIL):
+    os.remove(TMP_CEIL)
+_ORIG_CEIL = b.STOCK_CEILING_FILE
+b.STOCK_CEILING_FILE = TMP_CEIL
+
+# Balances sementara (untuk pay_with_balance + batal).
+TMP_BAL = "/tmp/test_po_regular_balances.json"
+if os.path.exists(TMP_BAL):
+    os.remove(TMP_BAL)
+_ORIG_BAL = b.USER_BALANCES_FILE
+b.USER_BALANCES_FILE = TMP_BAL
+
+
+def reset_ceiling():
+    if os.path.exists(TMP_CEIL):
+        os.remove(TMP_CEIL)
+    b._STOCK_CEILING_CACHE["at"] = 0
+
+
+# ---------- A. menu Habis "(bisa Pre-Order)" ----------
+install_stubs([])
+check("A1 menu: Regular stok 9 (< min 10) tampil Habis (bisa Pre-Order)",
+      b._stock_line("Regular 1 Hari",
+                    {"id": "regular_1d", "stock": 9, "available": True}, 10)
+      == "◈ Regular 1 Hari: ❌ Habis (bisa Pre-Order)")
+check("A2 menu: Regular stok cukup TIDAK ada suffix Pre-Order",
+      "(bisa Pre-Order)" not in b._stock_line(
+          "Regular 1 Hari",
+          {"id": "regular_1d", "stock": 100, "available": True}, 10))
+check("A3 menu: produk maintenance (available False) TIDAK ada suffix",
+      b._stock_line("Regular 1 Hari",
+                    {"id": "regular_1d", "stock": 0, "available": False}, 10)
+      == "◈ Regular 1 Hari: ❌ Habis")
+check("A4 menu: produk None tetap Habis tanpa suffix",
+      b._stock_line("Regular 1 Hari", None, 10)
+      == "◈ Regular 1 Hari: ❌ Habis")
+check("A5 menu: suffix konstanta persis",
+      b.PO_MENU_SUFFIX == " (bisa Pre-Order)")
+
+# ---------- B. tombol PO hanya saat stok habis ----------
+reset_ceiling()
+install_stubs([])
+b.show_gsuite_order(NEW, qty=10, dur="1")
+_btns = buttons_of_last_edit()
+check("B1 layar order stok habis: tombol Pre-Order (bukan Bayar)",
+      any(cb == "po_bayar" for _, cb in _btns)
+      and not any(cb == "bayar" for _, cb in _btns),
+      repr(_btns))
+check("B2 layar order stok habis: label Pre-Order ada harga Rp1.900",
+      any(t.startswith("⏳ Pre-Order") and "Rp1.900" in t for t, _ in _btns),
+      repr(_btns))
+check("B3 ringkasan stok habis: ada peringatan PO persis draf",
+      b.PO_SUMMARY_WARN.split("\n")[1] in edits[-1][1]
+      and "Pre-Order: bayar dulu" in edits[-1][1],
+      edits[-1][1][:400])
+install_stubs([], stock1d=100)
+b.show_gsuite_order(NEW, qty=10, dur="1")
+_btns = buttons_of_last_edit()
+check("B4 layar order stok ada: tombol Bayar biasa (bukan Pre-Order)",
+      any(cb == "bayar" for _, cb in _btns)
+      and not any(cb == "po_bayar" for _, cb in _btns),
+      repr(_btns))
+
+# ---------- C. order PO dibuat tanpa gerbang stok, bayar saldo -> antre ----------
+reset_ceiling()
+install_stubs([])
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "otomatis"}}
+b._credit_balance(NEW, 10000, "topup tes")
+b.create_order_and_show_qris(NEW, "newuser", is_po=True)
+_created = [o for o in orders_now if o.get("buyer_chat_id") == NEW]
+check("C1 PO dibuat tanpa gerbang stok (stok katalog 9 < 10)",
+      len(_created) == 1 and _created[0].get("is_po") is True,
+      repr(_created))
+check("C2 PO baru status awaiting_payment_choice (belum bayar)",
+      _created and _created[0].get("status") == "awaiting_payment_choice")
+check("C3 PO simpan tipe konkret (otomatis -> urut)",
+      _created and _created[0].get("tipe") == "urut")
+check("C4 layar bayar PO ada blok PRE-ORDER",
+      "PRE-ORDER" in sent[-1][1], sent[-1][1][:300])
+_oid = _created[0]["order_id"]
+check("C5 bayar saldo PO -> masuk antrean (preorder_waiting + po_regular)",
+      b.pay_with_balance(NEW, _oid) is True
+      and [o for o in orders_now if o["order_id"] == _oid][0]["status"] == "preorder_waiting"
+      and [o for o in orders_now if o["order_id"] == _oid][0].get("po_regular") is True,
+      repr(orders_now))
+check("C6 bayar saldo PO -> pesan antrean terkirim (bukan 'Saldo terpotong')",
+      any("Pre-Order Diterima" in t for _, t, _ in sent)
+      and not any("Saldo terpotong" in t for _, t, _ in sent),
+      repr([t[:60] for _, t, _ in sent]))
+check("C7 bayar saldo PO -> TIDAK antre ke worker fulfill",
+      queue_calls == [], repr(queue_calls))
+check("C8 bayar saldo PO -> tombol Batalkan + Antri ada di pesan antrean",
+      any(cb.startswith("po_cancel:") for _, cb in all_sent_buttons())
+      and any(cb == "po_queue" for _, cb in all_sent_buttons()),
+      repr(all_sent_buttons()))
+
+# ---------- D. PO jadi order biasa kalau stok ternyata cukup ----------
+reset_ceiling()
+install_stubs([], stock1d=100)
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "otomatis"}}
+b.create_order_and_show_qris(NEW, "newuser", is_po=True)
+_created = [o for o in orders_now if o.get("buyer_chat_id") == NEW]
+check("D1 PO saat stok cukup -> jadi order BIASA (is_po False)",
+      len(_created) == 1 and _created[0].get("is_po") is False,
+      repr(_created))
+check("D2 order biasa: layar bayar tanpa blok PRE-ORDER",
+      "PRE-ORDER" not in sent[-1][1], sent[-1][1][:200])
+
+# ---------- E. sapuan penuhi PO saat stok kembali (FIFO, satu per grup) ----------
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-A", NEW, product="regular_1d", qty=10, tipe="acak",
+             created_at=1000),
+    po_order("GSB-PO-B", NEW, product="regular_1d", qty=10, tipe="acak",
+             created_at=2000),
+    po_order("GSB-PO-C", OLD, product="regular_3d", qty=20, tipe="urut",
+             created_at=1500, modal_total=7000),
+], stock1d=100)
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("E1 sapuan: PO 1d acak paling awal (A) diantrekan ke fulfill",
+      ("GSB-PO-A", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-A"]["status"] == "awaiting_admin",
+      repr((queue_calls, _by_id["GSB-PO-A"])))
+check("E2 sapuan: PO 1d acak kedua (B) TETAP menunggu (satu per grup)",
+      _by_id["GSB-PO-B"]["status"] == "preorder_waiting"
+      and ("GSB-PO-B", "po_sweep") not in queue_calls)
+check("E3 sapuan: PO 3d urut (grup lain) ikut diantrekan",
+      ("GSB-PO-C", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-C"]["status"] == "awaiting_admin")
+check("E4 sapuan: tepat 2 antrean (satu per produk+tipe)",
+      len(queue_calls) == 2, repr(queue_calls))
+
+# ---------- F. sapuan tetap menunggu saat stok kurang ----------
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-D", NEW, product="regular_1d", qty=10, tipe="acak",
+             created_at=1000),
+], stock1d=9)
+b.po_regular_resume_once()
+check("F1 sapuan stok 9 < 10: PO tetap menunggu, tanpa antrean",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [], repr((orders_now, queue_calls)))
+# Saldo reseller terlalu kecil -> stok efektif ikut kecil -> menunggu.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-E", NEW, product="regular_1d", qty=10, tipe="acak",
+             created_at=1000),
+], stock1d=100)
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 100}}}
+b.po_regular_resume_once()
+check("F2 sapuan saldo reseller 100: PO tetap menunggu",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [], repr(orders_now))
+# Sapuan tanpa PO menunggu: tidak error, tidak antre.
+reset_ceiling()
+install_stubs([], stock1d=100)
+b.po_regular_resume_once()
+check("F3 sapuan tanpa PO: diam, tanpa antrean",
+      queue_calls == [] and sent == [])
+
+# ---------- G. PO yang gagal 409 saat fulfill -> kembali antre (bukan kredit) ----------
+reset_ceiling()
+if os.path.exists(TMP_BAL):
+    os.remove(TMP_BAL)
+install_stubs([
+    po_order("GSB-PO-F", NEW, product="regular_1d", qty=10, tipe="acak",
+             status="awaiting_admin", created_at=1000),
+], stock1d=100)
+b.mm_create_order = lambda *a, **k: {
+    "ok": False, "json": {"error": {"code": "out_of_stock",
+                                    "message": "stok regular 1 hari tidak cukup (tersedia 9)"}}}
+b._fulfill_paid_order_inner("GSB-PO-F", "karuhun")
+_o = [o for o in orders_now if o["order_id"] == "GSB-PO-F"][0]
+check("G1 PO gagal 409 out_of_stock -> kembali antre, TANPA kredit",
+      _o["status"] == "preorder_waiting"
+      and b.get_user_balance(NEW) == 0, repr(_o))
+check("G2 PO gagal 409 -> batas belajar tercatat (9)",
+      b.get_stock_ceiling("regular_1d", "acak") == 9)
+
+# ---------- H. pembeli batalkan PO -> uang kembali penuh ----------
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-G", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000, paid_via_balance=True, balance_paid=2005,
+             manual_total=2005, pay_total=2005, karuhun_amount=0),
+], stock1d=9)
+# Saldo mulai dari 0 (file balances tmp dihapus supaya bersih).
+if os.path.exists(TMP_BAL):
+    os.remove(TMP_BAL)
+# Bayar pakai saldo sudah terjadi di dunia nyata: saldo pembeli sudah
+# terpotong 2005 saat PO dibuat; simulasikan dengan kredit lalu debit.
+b._credit_balance(NEW, 2005, "topup tes")
+b._debit_balance_for_order(NEW, "GSB-PO-G", 2005)
+check("H0 pra-syarat: saldo pembeli 0 sesudah bayar PO",
+      b.get_user_balance(NEW) == 0)
+b.handle_callback({"id": "q-cancel", "data": "po_cancel:GSB-PO-G",
+                   "message": {"message_id": 7, "chat": {"id": NEW}},
+                   "from": {"username": "newuser"}})
+check("H1 ketuk Batalkan -> pesan konfirmasi persis draf",
+      any("Yakin batalkan pre-order ini?" in t for _, t, _ in sent)
+      and any("Uang 2005" in t or "Rp2.005" in t for _, t, _ in sent),
+      repr([t[:120] for _, t, _ in sent]))
+check("H2 konfirmasi ada tombol Ya/Tidak",
+      any(cb == "po_cancel_yes:GSB-PO-G" for _, cb in buttons_of_last_sent())
+      and any(cb == "po_cancel_no:GSB-PO-G" for _, cb in buttons_of_last_sent()),
+      repr(buttons_of_last_sent()))
+check("H3 batal belum dikonfirmasi -> status tetap menunggu, saldo 0",
+      orders_now[0]["status"] == "preorder_waiting"
+      and b.get_user_balance(NEW) == 0)
+b.handle_callback({"id": "q-cancel-yes", "data": "po_cancel_yes:GSB-PO-G",
+                   "message": {"message_id": 8, "chat": {"id": NEW}},
+                   "from": {"username": "newuser"}})
+_o = orders_now[0]
+check("H4 konfirmasi Ya -> status refunded + saldo kembali penuh 2005",
+      _o["status"] == "refunded"
+      and b.get_user_balance(NEW) == 2005, repr((_o, b.get_user_balance(NEW))))
+check("H5 konfirmasi Ya -> pesan batal persis draf",
+      any("pre-order kamu sudah dibatalkan" in t for _, t, _ in sent)
+      and any("kembali ke dompet kamu" in t for _, t, _ in sent),
+      repr([t[:100] for _, t, _ in sent]))
+check("H6 batal kedua kalinya -> ditolak (sudah refunded)",
+      b.handle_callback({"id": "q-cancel-2", "data": "po_cancel_yes:GSB-PO-G",
+                         "message": {"message_id": 9, "chat": {"id": NEW}},
+                         "from": {"username": "newuser"}}) is None
+      and any("sudah tidak bisa dibatalkan" in t for _, t, _ in sent),
+      repr([t[:100] for _, t, _ in sent]))
+# Pembeli lain tidak bisa batalkan PO orang lain.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-H", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000),
+], stock1d=9)
+b.handle_callback({"id": "q-cancel-x", "data": "po_cancel:GSB-PO-H",
+                   "message": {"message_id": 7, "chat": {"id": OLD}},
+                   "from": {"username": "olduser"}})
+check("H7 pembeli lain ketuk Batalkan PO orang -> DIAM (tanpa pesan), PO utuh",
+      sent == []
+      and orders_now[0]["status"] == "preorder_waiting",
+      repr([t[:100] for _, t, _ in sent]))
+
+# ---------- I. gerbang saldo memperhitungkan cadangan modal PO ----------
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-I", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000, modal_total=1500),
+], stock1d=100)
+check("I1 po_committed_modal: 1 PO menunggu = Rp1.500",
+      b.po_committed_modal() == 1500)
+check("I2 po_committed_modal exclude_order_id: PO sendiri tidak dihitung",
+      b.po_committed_modal(exclude_order_id="GSB-PO-I") == 0)
+check("I3 po_committed_modal before_created_at: PO sesudah waktu itu tidak dihitung",
+      b.po_committed_modal(before_created_at=1000) == 0
+      and b.po_committed_modal(before_created_at=1001) == 1500)
+check("I4 po_committed_modal: order done/refunded tidak dihitung",
+      b.po_committed_modal() == 1500)
+# Order biasa ditolak kalau saldo bebas (live - cadangan) < modal.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-I2", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000, modal_total=1500),
+], stock1d=100)
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 2000}}}
+state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "otomatis"}}
+b.create_order_and_show_qris(OLD, "olduser")
+check("I5 order biasa ditolak: saldo 2000 - cadangan 1500 < modal 1500",
+      len([o for o in orders_now if o.get("buyer_chat_id") == OLD]) == 0
+      and any("melebihi batas pembelian" in t for _, t, _ in sent),
+      repr((orders_now, [t[:80] for _, t, _ in sent])))
+# Saldo cukup kalau cadangan sudah diperhitungkan.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-I3", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000, modal_total=1500),
+], stock1d=100)
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 5000}}}
+state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "otomatis"}}
+b.create_order_and_show_qris(OLD, "olduser")
+check("I6 order biasa lolos: saldo 5000 - cadangan 1500 >= modal 1500",
+      len([o for o in orders_now if o.get("buyer_chat_id") == OLD]) == 1)
+
+# ---------- J. Daftar Pre-Order (Regular + GXP) ----------
+reset_ceiling()
+install_stubs([], stock1d=9)
+b.show_preorder_list(NEW)
+_txt = edits[-1][1]
+_btns = buttons_of_last_edit()
+check("J1 daftar: judul + penjelasan netral (tidak bilang GXP otomatis)",
+      "⏳ Pre-Order" in _txt
+      and "Pesan dulu, akun dikirim begitu stok kembali" in _txt
+      and "otomatis" not in _txt.lower(),
+      _txt)
+check("J2 daftar: Regular 1 Hari habis -> Pre-Order, 3/7 Hari bisa beli langsung",
+      "Regular 1 Hari: ❌ Habis — Pre-Order" in _txt
+      and "Regular 3 Hari:" in _txt and "bisa dibeli langsung" in _txt
+      and "Regular 7 Hari:" in _txt and "bisa dibeli langsung" in _txt,
+      _txt)
+check("J3 daftar: GXP selalu Pre-Order only (manual supplier)",
+      "GSuite X Payment: Pre-Order only" in _txt
+      and "dikirim admin supplier" in _txt, _txt)
+check("J4 daftar: tombol Regular 1/3/7 + GXP + Antri + Kembali",
+      ("◈ Regular 1 Hari • Pre-Order", "po_list:1") in _btns
+      and ("◈ Regular 3 Hari • Beli", "po_list:3") in _btns
+      and ("◈ Regular 7 Hari • Beli", "po_list:7") in _btns
+      and ("◈ GSuite X Payment • Pre-Order", "order_gxp") in _btns
+      and ("⏳ Antri Pre-Order", "po_queue") in _btns
+      and ("« Kembali", "menu") in _btns,
+      repr(_btns))
+check("J5 daftar: tombol GXP hijau (satu-satunya success di daftar)",
+      [t for t, cb in _btns if cb == "order_gxp"] == ["◈ GSuite X Payment • Pre-Order"])
+# Menekan Regular di daftar -> layar order (dengan tombol Pre-Order kalau habis).
+reset_ceiling()
+install_stubs([], stock1d=9)
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "otomatis"}}
+b.handle_callback({"id": "q-pl1", "data": "po_list:1",
+                   "message": {"message_id": 3, "chat": {"id": NEW}},
+                   "from": {"username": "newuser"}})
+check("J6 ketuk Regular 1 Hari di daftar -> layar order 1 Hari + tombol Pre-Order",
+      any(cb == "po_bayar" for _, cb in buttons_of_last_edit())
+      and "Jumlah: 10 pcs" in edits[-1][1],
+      repr((buttons_of_last_edit(), edits[-1][1][:200])))
+# Menekan GXP di daftar -> alur order GXP yang sudah ada.
+reset_ceiling()
+install_stubs([], stock1d=9)
+b.handle_callback({"id": "q-gxp", "data": "order_gxp",
+                   "message": {"message_id": 3, "chat": {"id": NEW}},
+                   "from": {"username": "newuser"}})
+check("J7 ketuk GXP di daftar -> layar order GXP (alur lama, bukan PO Regular)",
+      "GSUITE X PAYMENT" in edits[-1][1]
+      and "Pre-Order" in edits[-1][1]
+      and not any(cb == "po_bayar" for _, cb in buttons_of_last_edit()),
+      repr((edits[-1][1][:200], buttons_of_last_edit())))
+# Tombol daftar ada di layar Beli GSuite (antara GXP dan Kembali).
+reset_ceiling()
+install_stubs([], stock1d=9)
+b.show_order_menu_with_banner(NEW)
+_menu_btns = []
+for _row in (edits[-1][2] or {}).get("inline_keyboard") or []:
+    for _btn in _row:
+        _menu_btns.append((_btn.get("text"), _btn.get("callback_data")))
+check("J8 layar Beli: tombol 'Pre-Order (Regular + GXP)' ada",
+      ("⏳ Pre-Order (Regular + GXP)", "preorder_list") in _menu_btns,
+      repr(_menu_btns))
+check("J9 layar Beli: tombol GXP (order_gxp) tetap ada, tidak digeser PO",
+      ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp") in _menu_btns
+      and ("⏳ Pre-Order (Regular + GXP)", "preorder_list") in _menu_btns,
+      repr(_menu_btns))
+
+# ---------- K. push GXP TIDAK DIUBAH ----------
+check("K1 STOCK_EMPTY_GXP_LINE persis (tidak diubah)",
+      b.STOCK_EMPTY_GXP_LINE == "Kalau tidak mau menunggu restock, "
+      "GSuite X Payment (Pre-Order) masih bisa dipesan, akun dikirim begitu siap.")
+check("K2 STOCK_EMPTY_GXP_BUTTON persis (tidak diubah)",
+      b.STOCK_EMPTY_GXP_BUTTON == "◈ Lihat GSuite X Payment")
+check("K3 menu /start: GXP 999+ (Pre-Order) tebal-miring tetap ada",
+      "999+" in b.welcome_text(NEW, "newuser", _cat(9))
+      and "Pre-Order" in b.welcome_text(NEW, "newuser", _cat(9)),
+      b.welcome_text(NEW, "newuser", _cat(9))[:600])
+
+# ---------- L. aturan promo di PO (Sendy 6 Des 2026 01:53-01:54 WIB) ----------
+def _po_price_for(chat_id, orders, qty=10):
+    """Harga per akun order PO 10 pcs 1 Hari untuk chat_id ini."""
+    reset_ceiling()
+    install_stubs(orders, stock1d=9)
+    state_store[str(chat_id)] = {"draft": {"product": "regular_1d",
+                                           "quantity": qty, "dur": "1",
+                                           "tipe": "otomatis"}}
+    b.create_order_and_show_qris(chat_id, "u%d" % chat_id, is_po=True)
+    _c = [o for o in orders_now if o.get("buyer_chat_id") == chat_id
+          and o.get("status") == "awaiting_payment_choice"]
+    return _c[0]["sell_each"] if _c else None
+
+
+# (a) pengguna baru yang order promonya GAGAL -> PO 10 pcs = Rp190.
+check("L-a pengguna baru (promo gagal) -> PO 10 pcs 1 Hari Rp190",
+      _po_price_for(NEW, [{"order_id": "GSB-OLD1", "status": "failed_api",
+                           "buyer_chat_id": NEW, "product": "regular_1d",
+                           "quantity": 10}]) == 190)
+# (b) pengguna lama (sudah ada order done) -> PO 10 pcs = Rp200.
+check("L-b pengguna lama (ada done) -> PO 10 pcs 1 Hari Rp200",
+      _po_price_for(OLD, [{"order_id": "GSB-OLD2", "status": "done",
+                           "buyer_chat_id": OLD, "product": "regular_1d",
+                           "quantity": 10}]) == 200)
+# (c) modularbase -> PO 10 pcs selalu Rp190 (walau sudah ada done).
+check("L-c modularbase (ada done) -> PO 10 pcs 1 Hari tetap Rp190",
+      _po_price_for(MOD, [{"order_id": "GSB-OLD3", "status": "done",
+                           "buyer_chat_id": MOD, "product": "regular_1d",
+                           "quantity": 10}]) == 190)
+# (d) setelah PO promo "done", pengguna itu tidak dapat promo kedua.
+check("L-d sesudah PO promo done -> harga kembali Rp200 (bukan promo)",
+      _po_price_for(NEW, [{"order_id": "GSB-PO-DONE", "status": "done",
+                           "buyer_chat_id": NEW, "product": "regular_1d",
+                           "quantity": 10, "sell_each": 190}]) == 200)
+check("L-d2 modularbase sesudah PO promo done -> tetap Rp190",
+      _po_price_for(MOD, [{"order_id": "GSB-PO-DONE2", "status": "done",
+                           "buyer_chat_id": MOD, "product": "regular_1d",
+                           "quantity": 10, "sell_each": 190}]) == 190)
+# Gerbang penolakan promo DILEWATI untuk PO (pengguna lama tidak ditolak,
+# hanya bayar normal) — bandingkan dengan beli langsung yang ditolak.
+reset_ceiling()
+install_stubs([{"order_id": "GSB-OLD4", "status": "done",
+                "buyer_chat_id": OLD, "product": "regular_1d",
+                "quantity": 10}], stock1d=9)
+state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "otomatis"}}
+b.create_order_and_show_qris(OLD, "olduser", is_po=False)
+check("L-e beli langsung pengguna lama 10 pcs -> DITOLAK (gerbang promo)",
+      len([o for o in orders_now if o.get("buyer_chat_id") == OLD
+           and o.get("status") == "awaiting_payment_choice"]) == 0
+      and any("hanya bisa dibeli 1 kali" in t for _, t, _ in sent),
+      repr([t[:80] for _, t, _ in sent]))
+
+# ---------- M. pesan HABIS panjang sudah hilang ----------
+check("M1 _stock_out_message sudah dihapus",
+      not hasattr(b, "_stock_out_message"))
+check("M2 _other_available_text sudah dihapus",
+      not hasattr(b, "_other_available_text"))
+check("M3 _tipe_shortage_text sudah dihapus",
+      not hasattr(b, "_tipe_shortage_text"))
+_SRC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "gsuite_bot.py"), encoding="utf-8").read()
+check("M4 'Coba paket lain' NOL di kode bot",
+      "Coba paket lain" not in _SRC)
+check("M5 'cek /stok' NOL di kode bot",
+      "cek /stok" not in _SRC)
+# Jalur buat order saat kedua tipe habis: tidak ada pesan panjang,
+# hanya layar order (tombol Pre-Order).
+reset_ceiling()
+install_stubs([], stock1d=9)
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "otomatis"}}
+b.create_order_and_show_qris(NEW, "newuser")
+check("M6 buat order stok habis: tanpa order baru, tanpa pesan panjang",
+      len([o for o in orders_now if o.get("buyer_chat_id") == NEW]) == 0
+      and not any("Coba paket lain" in t or "stok live" in t
+                  or "minimum order" in t or "/stok" in t
+                  for _, t, _ in sent)
+      and any(cb == "po_bayar" for _, cb in buttons_of_last_edit()),
+      repr((sent, buttons_of_last_edit())))
+# Baris pindah dikirim SATU kali per order (dedup flag).
+reset_ceiling()
+install_stubs([], stock1d=100)
+_o = {"order_id": "GSB-DEDUP", "buyer_chat_id": NEW, "status": "awaiting_admin",
+      "tipe_switch_noted": False}
+orders_now.append(dict(_o))
+check("M7 _send_tipe_switch_line: panggilan pertama kirim, kedua diam",
+      b._send_tipe_switch_line(NEW, _o, "urut") is True
+      and b._send_tipe_switch_line(NEW, _o, "urut") is False
+      and sum("Akun Berurutan sedang habis" in t for _, t, _ in sent) == 1,
+      repr(sent))
+check("M8 isi pesan pindah persis baris pendek tebal-miring",
+      sent and sent[-1][1] ==
+      "<b><i>Akun Berurutan sedang habis, pindah ke Akun Random.</i></b>",
+      repr(sent))
+
+# ---------- N. order biasa tidak terpengaruh ----------
+reset_ceiling()
+install_stubs([], stock1d=100)
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
+                                   "dur": "1", "tipe": "otomatis"}}
+b.create_order_and_show_qris(NEW, "newuser")
+_created = [o for o in orders_now if o.get("buyer_chat_id") == NEW]
+check("N1 order biasa stok ada: dibuat normal (is_po False)",
+      len(_created) == 1 and _created[0].get("is_po") is False
+      and _created[0].get("status") == "awaiting_payment_choice")
+check("N2 order biasa: tipe hasil resolusi (otomatis -> urut)",
+      _created and _created[0].get("tipe") == "urut")
+
+if os.path.exists(TMP_CEIL):
+    os.remove(TMP_CEIL)
+b.STOCK_CEILING_FILE = _ORIG_CEIL
+b._STOCK_CEILING_CACHE["at"] = 0
+if os.path.exists(TMP_BAL):
+    os.remove(TMP_BAL)
+b.USER_BALANCES_FILE = _ORIG_BAL
+
+print("%d passed, %d failed" % (len(PASS), len(FAIL)))
+if FAIL:
+    print("FAILED:", FAIL)
+    sys.exit(1)
