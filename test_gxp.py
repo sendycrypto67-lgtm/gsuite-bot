@@ -149,13 +149,15 @@ check("GXP promo: Jumat 4 Des promo, Minggu 6 Des promo",
       and b.gxp_promo_day(_SAT + 86400) is True)
 check("GXP promo: Kamis 3 Des bukan promo",
       b.gxp_promo_day(_MON - 4 * 86400) is False)
-check("GXP promo: baris harga hari promo = list dicoret + promo",
+check("GXP promo: baris harga hari promo = list dicoret + promo + satu ⭐ di awal",
       "<s>Rp1.500</s>" in b.gxp_price_line(_SAT)
       and "Rp1.350" in b.gxp_price_line(_SAT)
-      and "(hemat 10%)" in b.gxp_price_line(_SAT))
-check("GXP promo: baris harga hari biasa = list polos",
+      and "(hemat 10%)" in b.gxp_price_line(_SAT)
+      and b.gxp_price_line(_SAT).startswith("◈ 🏷 ⭐ ")
+      and b.gxp_price_line(_SAT).count("⭐") == 1)
+check("GXP promo: baris harga hari biasa = list polos + satu ⭐ di awal",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷️ GSuite X Payment GPY: <b>Rp1.500</b> ⭐⭐⭐ (Pre-Order)")
+      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.500</b> (Pre-Order)")
 check("GXP promo: sell_price_for_user GXP ikut hari WIB",
       b.sell_price_for_user("gxp_gpy", 20, CHAT) == b.gxp_sell_price())
 
