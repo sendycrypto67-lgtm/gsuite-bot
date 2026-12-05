@@ -86,8 +86,8 @@ check("P14 sambutan ringkas: tanpa Username/ID/Total Transaksi/Statistik",
       and "BELI GSUITE PREMIUM" not in text, text)
 check("P15 label stok Regular: Regular 1 HARI, bukan GSUITE REGULAR 1 HARI",
       "◈ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
-check("P16 baris stok GXP: ⭐ di awal kalimat",
-      "◈ ⭐ GSuite X Payment: Pre-Order ✅" in text, text)
+check("P16 baris stok GXP: ⭐ di awal kalimat, 999+ tebal, Pre-Order tebal-miring",
+      "◈ ⭐ GSuite X Payment: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅" in text, text)
 check("P17 Saldo Saya tetap di bawah Halo",
       text.splitlines()[0].startswith("Halo ")
       and text.splitlines()[1].startswith("◈ Saldo Saya:"), text[:200])
