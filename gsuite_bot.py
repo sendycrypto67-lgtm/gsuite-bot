@@ -6599,7 +6599,7 @@ def welcome_text(chat_id, username, products):
         elif not gxp.get("available"):
             lines.append("◈ ⭐ GSuite X Payment: ⏸ <i>Maintenance</i>")
         else:
-            lines.append("◈ ⭐ GSuite X Payment: Pre-Order ✅")
+            lines.append("◈ ⭐ GSuite X Payment: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅")
     # Hotmail PALING BAWAH (Sendy 5 Des 2026), di bawah GXP.
     if hot:
         if is_paused("hotmail"):
