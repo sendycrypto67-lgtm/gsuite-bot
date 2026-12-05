@@ -1,5 +1,6 @@
-"""Tests for the learned stock ceiling (Sendy, 4 Des 2026).
-Mock-based, no network, no Telegram. Run: python3 test_stock_ceiling.py
+"""Tests for the learned stock ceiling (Sendy, 4 Des 2026; aturan baru
+Sendy 5 Des 2026 05:18 WIB). Mock-based, no network, no Telegram.
+Run: python3 test_stock_ceiling.py
 
 Spec:
 - MM's /products catalog can report MORE stock than MM can actually
@@ -7,14 +8,20 @@ Spec:
   failed three times with "tersedia 9"). The number in MM's
   "tersedia N" error is the real ceiling and must gate buyers.
 - _parse_available_count pulls N from the error message.
-- record/get/clear round-trip; NO time expiry (Sendy 4 Des 2026
-  01:32 WIB): an entry lives until an order succeeds or the catalog
-  stock for that product rises above the 'base' recorded with it
-  (proof the supplier restocked).
+- record/get/clear round-trip.
+- 12-JAM EXPIRY (Sendy 5 Des 2026): an entry expires 12 hours after
+  it was learned unless a new failure re-records it. An entry older
+  than 12h is gone; an entry without "at" is stale.
+- Catalog rise NEVER clears an entry (Sendy 5 Des 2026): the catalog
+  is noise, not proof of restock. 'base' is stored for diagnostics
+  only. An entry is cleared only by expiry or by a successful order
+  for that tipe.
 - Per-tipe (Sendy 4 Des 2026, review): the ceiling is recorded per
   (product, tipe) because MM stock is per tipe too (Urut 0 everywhere
-  while Random still has stock); display uses the max across tipes,
-  order gates enforce the buyer's own tipe.
+  while Random still has stock). Menu display (no tipe) uses the max
+  across tipes ONLY if EVERY tipe has a fresh entry; if one tipe has
+  no entry, that tipe is unbounded and the menu is NOT locked by the
+  other tipe (Sendy 5 Des 2026).
 - _stock_out_message names the stock and the minimum order so buyers
   understand why a product with stock 9 is "habis" (min order 10);
   _other_available_text only suggests products at or above their
@@ -82,46 +89,61 @@ b.clear_stock_ceiling("regular_1d")  # clearing absent key is safe
 check("ceiling: clear absent key is safe",
       b.get_stock_ceiling("regular_1d") is None)
 
-# ---------- no time expiry + catalog rise (Sendy 4 Des 2026 01:32 WIB) ----------
-# Batas 30 menit sempat membuat pembeli haranasX bayar lalu gagal lagi
-# (01:29 WIB). Sekarang entri TIDAK kedaluwarsa oleh waktu: hanya hilang
-# kalau order berhasil, atau kalau stok katalog naik di atas 'base'.
+# ---------- 12-hour expiry (Sendy 5 Des 2026 05:18 WIB) ----------
+# Entri kedaluwarsa 12 jam setelah dipelajari tanpa bukti gagal baru.
 reset_cache()
 b._save_stock_ceiling({"regular_1d": {"n": 9,
                                       "at": int(time.time()) - 100000}})
-check("rise: entri lama sekali tanpa base tetap berlaku",
-      b.get_stock_ceiling("regular_1d") == 9)
-check("rise: entri tanpa base tetap berlaku walau katalog naik",
-      b.get_stock_ceiling("regular_1d", catalog_stock=100) == 9)
-b._save_stock_ceiling({"regular_1d": {"n": 9, "base": 27,
-                                      "at": int(time.time()) - 100000}})
-check("rise: katalog sama dengan base -> batas tetap berlaku",
-      b.get_stock_ceiling("regular_1d", catalog_stock=27) == 9)
-check("rise: katalog di bawah base -> batas tetap berlaku",
-      b.get_stock_ceiling("regular_1d", catalog_stock=26) == 9)
-# Aturan baru (analisa harian 4 Des 2026 06:12 WIB): entri baru basi
-# kalau katalog naik LEBIH dari max(n, 10) di atas base; naik 1-2
-# angka hanya fluktuasi biasa, bukan restock.
-check("rise: katalog naik 1 di atas base -> batas tetap (fluktuasi)",
-      b.get_stock_ceiling("regular_1d", catalog_stock=28) == 9)
-check("rise: katalog naik > max(n, 10) di atas base -> batas hilang",
-      b.get_stock_ceiling("regular_1d", catalog_stock=38) is None)
-check("rise: entri yang basi sudah dihapus dari file",
+check("ttl: entri 100000 detik lalu (> 12 jam) sudah basi",
+      b.get_stock_ceiling("regular_1d") is None)
+check("ttl: entri basi sudah dihapus dari file",
       "regular_1d" not in b.load_stock_ceiling())
+b._save_stock_ceiling({"regular_1d": {"n": 9,
+                                      "at": int(time.time()) - 3600}})
+check("ttl: entri 1 jam lalu masih berlaku",
+      b.get_stock_ceiling("regular_1d") == 9)
+b._save_stock_ceiling({"regular_1d": {"n": 9,
+                                      "at": int(time.time()) - 12 * 3600}})
+check("ttl: entri tepat 12 jam lalu masih berlaku",
+      b.get_stock_ceiling("regular_1d") == 9)
+b._save_stock_ceiling({"regular_1d": {"n": 9,
+                                      "at": int(time.time()) - 12 * 3600 - 1}})
+check("ttl: entri 12 jam + 1 detik lalu sudah basi",
+      b.get_stock_ceiling("regular_1d") is None)
+b._save_stock_ceiling({"regular_1d": {"n": 9}})
+check("ttl: entri tanpa 'at' dianggap basi",
+      b.get_stock_ceiling("regular_1d") is None)
+# Re-record (kegagalan baru) memperbarui "at".
+reset_cache()
+b.record_stock_ceiling("regular_1d", 9)
+b._save_stock_ceiling({"regular_1d": {"n": 9,
+                                      "at": int(time.time()) - 13 * 3600}})
+check("ttl: entri basi, record baru menghidupkan lagi",
+      b.record_stock_ceiling("regular_1d", 5) is None
+      and b.get_stock_ceiling("regular_1d") == 5)
+
+# ---------- catalog rise NEVER clears (Sendy 5 Des 2026) ----------
+# Katalog itu noise: naik 1 angka sempat menghapus batas lalu 3
+# pembeli berurutan bayar untuk stok yang tidak ada (4 Des 2026).
+reset_cache()
+b._save_stock_ceiling({"regular_1d": {"n": 9, "base": 27,
+                                      "at": int(time.time())}})
+check("rise: katalog naik 1 di atas base -> batas tetap",
+      b.get_stock_ceiling("regular_1d", catalog_stock=28) == 9)
+check("rise: katalog naik 100 di atas base -> batas tetap",
+      b.get_stock_ceiling("regular_1d", catalog_stock=127) == 9)
+check("rise: katalog naik besar tidak menghapus entri dari file",
+      "regular_1d" in b.load_stock_ceiling())
+check("rise: base tetap disimpan untuk diagnosa",
+      (b.load_stock_ceiling().get("regular_1d") or {}).get("base") == 27)
 reset_cache()
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
 _entry = b.load_stock_ceiling().get("regular_1d:acak") or {}
 check("rise: record menyimpan base katalog",
       _entry.get("n") == 9 and _entry.get("base") == 27,
       "got %r" % (_entry,))
-check("rise: get acak dengan katalog 27 -> 9",
-      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=27) == 9)
-check("rise: get acak dengan katalog 28 -> 9 (fluktuasi)",
-      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=28) == 9)
-check("rise: get acak dengan katalog 38 -> None (restock)",
-      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=38) is None)
-check("rise: sesudah restock, get tanpa katalog juga None",
-      b.get_stock_ceiling("regular_1d", "acak") is None)
+check("rise: get acak dengan katalog 38 -> 9 (bukan None)",
+      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=38) == 9)
 
 # ---------- note_mm_out_of_stock ----------
 reset_cache()
@@ -169,10 +191,12 @@ b.clear_stock_ceiling("gxp_gpy")
 check("eff: ceiling cleared -> catalog value again",
       b.effective_stock(prod, 83000) == 27)
 
-# ---------- per-tipe ceiling (Sendy 4 Des 2026, review) ----------
+# ---------- per-tipe ceiling + menu NOT locked by one tipe ----------
 # Stok MM juga per tipe: Urut 0 di semua domain sementara Random masih
-# ada. Batas belajar dicatat per (produk, tipe) supaya satu kegagalan
-# urut tidak mengunci pembeli acak (dan sebaliknya).
+# ada. Batas belajar dicatat per (produk, tipe). ATURAN BARU (Sendy
+# 5 Des 2026): menu (tanpa tipe) pakai max lintas tipe HANYA kalau
+# SEMUA tipe punya batas segar; satu tipe tanpa batas = tipe itu
+# tidak terbatas, menu tidak ikut terkunci.
 if os.path.exists(TMP):
     os.remove(TMP)
 reset_cache()
@@ -181,10 +205,12 @@ check("tipe: record acak 9, get acak -> 9",
       b.get_stock_ceiling("regular_1d", "acak") == 9)
 check("tipe: get urut masih None (belum ada batas urut)",
       b.get_stock_ceiling("regular_1d", "urut") is None)
+check("tipe: get tanpa tipe -> None, urut tidak terbatas (menu tidak terkunci)",
+      b.get_stock_ceiling("regular_1d") is None)
 b.record_stock_ceiling("regular_1d", 0, "urut")
 check("tipe: record urut 0, get urut -> 0",
       b.get_stock_ceiling("regular_1d", "urut") == 0)
-check("tipe: get tanpa tipe -> max (9, untuk tampilan)",
+check("tipe: kedua tipe ada batas -> get tanpa tipe = max (9)",
       b.get_stock_ceiling("regular_1d") == 9)
 check("tipe: get acak tetap 9 sesudah urut 0 dicatat",
       b.get_stock_ceiling("regular_1d", "acak") == 9)
@@ -192,8 +218,8 @@ b.clear_stock_ceiling("regular_1d", "urut")
 check("tipe: clear urut hapus urut saja, acak tetap 9",
       b.get_stock_ceiling("regular_1d", "urut") is None
       and b.get_stock_ceiling("regular_1d", "acak") == 9)
-check("tipe: get tanpa tipe sesudah clear urut -> 9",
-      b.get_stock_ceiling("regular_1d") == 9)
+check("tipe: sesudah clear urut, get tanpa tipe -> None lagi",
+      b.get_stock_ceiling("regular_1d") is None)
 b.clear_stock_ceiling("regular_1d", "acak")
 check("tipe: clear acak -> semua None",
       b.get_stock_ceiling("regular_1d") is None
@@ -208,19 +234,19 @@ check("tipe: entri lama polos dipakai fallback untuk urut",
       b.get_stock_ceiling("regular_1d", "urut") == 9)
 check("tipe: entri lama polos dipakai untuk tampilan",
       b.get_stock_ceiling("regular_1d") == 9)
-# Entri per tipe dengan base: yang katalognya naik jadi basi,
-# yang tidak naik tetap dipakai.
+# Entri per tipe yang basi (12 jam) tidak dipakai; fallback polos
+# yang segar tetap dipakai.
 reset_cache()
-b._save_stock_ceiling({"regular_1d:acak": {"n": 9, "base": 27,
-                                          "at": int(time.time())},
+_old = int(time.time()) - 13 * 3600
+b._save_stock_ceiling({"regular_1d:acak": {"n": 9, "base": 27, "at": _old},
                        "regular_1d:urut": {"n": 0, "base": 27,
                                           "at": int(time.time())}})
-check("tipe: entri acak basi saat katalog naik > max(n, 10) (ke 38)",
-      b.get_stock_ceiling("regular_1d", "acak", catalog_stock=38) is None)
-check("tipe: entri urut segar tetap dipakai saat katalog 27",
-      b.get_stock_ceiling("regular_1d", "urut", catalog_stock=27) == 0)
-check("tipe: tampilan pakai max dari yang segar saja (0)",
-      b.get_stock_ceiling("regular_1d", catalog_stock=27) == 0)
+check("tipe: entri acak basi (>12 jam) -> None",
+      b.get_stock_ceiling("regular_1d", "acak") is None)
+check("tipe: entri urut segar tetap dipakai",
+      b.get_stock_ceiling("regular_1d", "urut") == 0)
+check("tipe: menu -> None karena acak tidak terbatas",
+      b.get_stock_ceiling("regular_1d") is None)
 # note_mm_out_of_stock meneruskan tipe.
 reset_cache()
 b.note_mm_out_of_stock("regular_1d", "out_of_stock",
@@ -242,30 +268,44 @@ check("eff tipe: acak -> min(27, 15) = 15",
       b.effective_stock(prod, 83000, "acak") == 15)
 check("eff tipe: urut -> min(27, 0) = 0",
       b.effective_stock(prod, 83000, "urut") == 0)
-check("eff tipe: tanpa tipe -> max = 15 (tampilan)",
+check("eff tipe: tanpa tipe -> max = 15 (kedua tipe ada batas)",
       b.effective_stock(prod, 83000) == 15)
 b.clear_stock_ceiling("regular_1d", "urut")
 check("eff tipe: clear urut, urut kembali ke katalog 27",
       b.effective_stock(prod, 83000, "urut") == 27)
-# Naiknya katalog membuka batas (restock), tanpa naik batas tetap.
+check("eff tipe: tanpa tipe sesudah clear urut -> katalog 27 (menu tidak terkunci)",
+      b.effective_stock(prod, 83000) == 27)
+# Naiknya katalog TIDAK membuka batas lagi.
 if os.path.exists(TMP):
     os.remove(TMP)
 reset_cache()
 b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
-check("eff rise: katalog 27 (sama base) -> batas 9 dipakai",
-      b.effective_stock(prod, 83000, "acak") == 9)
-check("eff rise: katalog naik ke 28 -> batas tetap, eff 9 (fluktuasi)",
-      b.effective_stock({"id": "regular_1d", "raw_stock": 28,
-                         "price_per_account": 150}, 83000, "acak") == 9)
-check("eff rise: katalog naik ke 38 -> batas dibuka, eff 38",
+check("eff rise: katalog naik ke 38 -> batas 9 tetap dipakai",
       b.effective_stock({"id": "regular_1d", "raw_stock": 38,
-                         "price_per_account": 150}, 83000, "acak") == 38)
-# (Pemeriksaan naik di atas menghapus entri yang basi; catat lagi
-# untuk pemeriksaan turun.)
-b.record_stock_ceiling("regular_1d", 9, "acak", catalog_stock=27)
+                         "price_per_account": 150}, 83000, "acak") == 9)
 check("eff rise: katalog turun ke 20 -> batas 9 tetap dipakai",
       b.effective_stock({"id": "regular_1d", "raw_stock": 20,
                          "price_per_account": 150}, 83000, "acak") == 9)
+
+# ---------- peringatan tipe (_tipe_shortage_text) ----------
+# Tipe dipilih stoknya kurang, tipe lain cukup -> ada peringatan.
+b.get_products = lambda force=False: [
+    {"id": "regular_1d", "raw_stock": 27, "price_per_account": 150,
+     "available": True}]
+b.load_balance_snapshot = lambda: 83000
+if os.path.exists(TMP):
+    os.remove(TMP)
+reset_cache()
+b.record_stock_ceiling("regular_1d", 0, "urut")
+b.record_stock_ceiling("regular_1d", 27, "acak")
+_warn = b._tipe_shortage_text("regular_1d", 10, "urut")
+check("warn: urut 0, acak 27, qty 10 -> peringatan menyebut Acak",
+      _warn is not None and "Acak" in _warn and "Berurut" in _warn,
+      "got %r" % (_warn,))
+check("warn: tipe cukup -> tidak ada peringatan",
+      b._tipe_shortage_text("regular_1d", 10, "acak") is None)
+check("warn: kedua tipe kurang -> tidak ada peringatan",
+      b._tipe_shortage_text("regular_1d", 30, "urut") is None)
 
 # ---------- pesan stok habis + alternatif (Sendy 4 Des 2026) ----------
 check("msg: stok 9 minimum 10 -> jelas kenapa habis",
