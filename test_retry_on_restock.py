@@ -406,7 +406,10 @@ def wait_dispatch():
     time.sleep(0.5)
 
 
-# C1: restock 0 -> >0 dispatches retry once, ready broadcast still fires.
+# C1: restock 0 -> >0 dispatches retry once; ready broadcast TIDAK
+# lagi menyala untuk restock satu produk (aturan baru Sendy 5 Des 2026
+# 06:30 WIB: satu-satu diam saja, ready hanya kalau SEMUA produk
+# bisa dibeli lagi — di sini 3/7 Hari masih 0).
 reset_c()
 set_prev_c({"regular_1d": 0}, raw_map={"regular_1d": 0})
 set_products_c({"regular_1d": 100}, raw_map={"regular_1d": 500})
@@ -414,8 +417,8 @@ b.sync_stock_once()
 wait_dispatch()
 check("sync: restock dispatches sweep once for regular_1d",
       retry_c == [["regular_1d"]], repr(retry_c))
-check("sync: restock still fires ready broadcast",
-      len(ready_c) == 1, repr(ready_c))
+check("sync: restock satu produk TIDAK memicu ready broadcast (aturan baru)",
+      len(ready_c) == 0, repr(ready_c))
 
 # C2: next sync with no transition does not dispatch again.
 set_prev_c({"regular_1d": 100}, raw_map={"regular_1d": 500})
@@ -440,7 +443,22 @@ set_products_c({"regular_1d": 100}, raw_map={"regular_1d": 500})
 b.sync_stock_once()
 wait_dispatch()
 check("sync: flag off -> no dispatch", retry_c == [], repr(retry_c))
-check("sync: flag off does not break ready broadcast",
+check("sync: flag off tidak memengaruhi aturan ready (satu produk = diam)",
+      len(ready_c) == 0, repr(ready_c))
+
+# C7 (aturan baru Sendy 5 Des 2026): restock yang melengkapi SEMUA
+# produk tetap memicu ready broadcast.
+reset_c()
+set_prev_c({"regular_1d": 0, "regular_3d": 0, "regular_7d": 0, "hotmail": 0},
+           raw_map={"regular_1d": 0, "regular_3d": 0, "regular_7d": 0,
+                    "hotmail": 0})
+set_products_c({"regular_1d": 100, "regular_3d": 100, "regular_7d": 100,
+                "hotmail": 200},
+               raw_map={"regular_1d": 500, "regular_3d": 500,
+                        "regular_7d": 500, "hotmail": 275})
+b.sync_stock_once()
+wait_dispatch()
+check("sync: restock melengkapi semua produk -> ready broadcast menyala",
       len(ready_c) == 1, repr(ready_c))
 
 # C5: restock of another tracked product dispatches for that product.
