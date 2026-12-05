@@ -7787,6 +7787,11 @@ def show_preorder_list(chat_id, message=None):
     lines = ["⏳ Pre-Order",
              "",
              "Pesan dulu, akun dikirim begitu stok kembali. Uang kembali penuh ke dompet kalau kamu batalkan.",
+             "",
+             # Perjelas (Sendy, 6 Des 2026 02:48 WIB): Pre-Order bukan
+             # cuma 1 Hari — berlaku untuk SEMUA durasi (1, 3, 7 Hari)
+             # yang sedang habis. Yang masih ada stok tetap beli langsung.
+             "Pre-Order berlaku untuk semua durasi (1, 3, dan 7 Hari) yang sedang habis. Yang masih ada stok bisa dibeli langsung.",
              ""]
     rows = []
     for pid, dur, label in (("regular_1d", "1", "Regular 1 Hari"),
@@ -7801,7 +7806,10 @@ def show_preorder_list(chat_id, message=None):
             continue
         st = effective_stock(p, balance)
         if st >= MIN_GSUITE_QTY:
-            lines.append("◈ %s: <b>%s</b> ✅ — bisa dibeli langsung" % (label, fmt_n(st)))
+            # Pre-Order juga tertulis di baris yang masih ada stok
+            # (Sendy, 6 Des 2026 02:55 WIB): pembeli harus lihat
+            # "Pre-Order" di SEMUA durasi Regular, bukan cuma yang habis.
+            lines.append("◈ %s: <b>%s</b> ✅ — bisa dibeli langsung / Pre-Order" % (label, fmt_n(st)))
             rows.append([("◈ %s • Beli" % label, "po_list:%s" % dur, "primary")])
         else:
             lines.append("◈ %s: ❌ Habis — Pre-Order" % label)
