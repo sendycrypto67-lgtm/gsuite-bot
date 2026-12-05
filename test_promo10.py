@@ -570,6 +570,60 @@ check("Q10 Hotmail 200pcs new user: normal totals, never promo",
       and o.get("topup_cost") == 11200 and o.get("manual_total") == 221200
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
+# ---------- promo 10 pcs TANPA BATAS untuk @modularbase ----------
+# (Sendy, 6 Des 2026 01:24 WIB): akun keduanya boleh beli 10 pcs
+# 1 Hari harga promo BERULANG KALI. Akun lain tetap 1 kali.
+UNLIMITED = 5310306538  # @modularbase
+
+install_stubs(orders_with("done", who=UNLIMITED))
+check("U1 modularbase ada di daftar pengecualian",
+      b.promo10_unlimited(UNLIMITED) and 5310306538 in b.PROMO10_UNLIMITED_USERS)
+check("U2 akun biasa tidak masuk pengecualian",
+      not b.promo10_unlimited(OLD) and not b.promo10_unlimited(NEW))
+check("U3 modularbase tetap 'baru' untuk promo walau sudah order selesai",
+      b.promo10_is_new(UNLIMITED))
+install_stubs(orders_with("done", who=OLD))
+check("U4 akun biasa dengan order selesai tetap 'lama' untuk promo",
+      not b.promo10_is_new(OLD))
+install_stubs(orders_with("done", who=UNLIMITED))
+check("U5 modularbase dengan order selesai tetap lihat jumlah 10",
+      b.gsuite_quantities_for_user(UNLIMITED, "1") == [10, 20, 50, 100, 200, 300, 500])
+check("U6 modularbase dengan order selesai tetap harga promo Rp190",
+      b.sell_price_for_user("regular_1d", 10, UNLIMITED) == 190)
+check("U7 modularbase harga normal di qty 20 (promo hanya qty 10)",
+      b.sell_price_for_user("regular_1d", 20, UNLIMITED) == 200)
+
+install_stubs(orders_with("done", who=UNLIMITED))
+b.show_gsuite_order(UNLIMITED, qty=20, dur="1")
+btns = buttons_of_last_edit()
+check("U8 modularbase dengan order selesai tetap lihat tombol 🔥 10 PROMO",
+      ("🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
+
+install_stubs(orders_with("done", who=UNLIMITED))
+state_store[str(UNLIMITED)] = {"draft": {"product": "regular_1d", "quantity": 20,
+                                         "dur": "1", "tipe": "urut"}}
+b.handle_callback({"id": "qU", "data": "oq:10",
+                   "message": {"message_id": 5, "chat": {"id": UNLIMITED}},
+                   "from": {"username": "Modularbase"}})
+check("U9 modularbase ketuk 10 tidak ditolak",
+      not any(t == b.PROMO10_REJECT_MSG for _, t in sent))
+btns = buttons_of_last_edit()
+check("U9b modularbase ketuk 10 tampil 10 terpilih",
+      ("✓ 🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
+
+# full create: modularbase dengan order selesai, 10 pcs 1d -> promo
+# totals 190/1900/105/2005 (sama seperti pengguna baru).
+setup_create(orders_with("done", who=UNLIMITED))
+state_store[str(UNLIMITED)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                         "dur": "1", "tipe": "urut"}}
+b.create_order_and_show_qris(UNLIMITED, "Modularbase")
+o = created_order(UNLIMITED)
+exp_pay, _fee = expected_pay(2005)
+check("U10 modularbase order 10pcs 1d kedua dst: promo totals 190/1900/105/2005",
+      o is not None and o.get("sell_each") == 190 and o.get("sell_total") == 1900
+      and o.get("topup_cost") == 105 and o.get("manual_total") == 2005
+      and o.get("pay_total") == exp_pay, "got %s" % (o or None))
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
