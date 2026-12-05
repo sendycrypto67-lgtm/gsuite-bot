@@ -544,6 +544,13 @@ check("J8 menu utama: tombol 'Pre-Order' saja di bawah Order",
       _main_rows[1] == [("◈ Order", "order"), ("◈ History", "riwayat")]
       and _main_rows[2] == [("⏳ Pre-Order", "preorder_list")],
       repr(_main_rows))
+# Pre-Order HIJAU seperti Order (Sendy, 6 Des 2026 02:57 WIB).
+_kb_raw = (b.main_menu_keyboard(NEW) or {}).get("inline_keyboard") or []
+check("J8b menu utama: tombol Pre-Order hijau (success), sama seperti Order",
+      _kb_raw[1][0].get("style") == "success"
+      and _kb_raw[2][0].get("style") == "success"
+      and _kb_raw[2][0].get("callback_data") == "preorder_list",
+      repr([[x.get("style") for x in r] for r in _kb_raw]))
 b.show_order_menu_with_banner(NEW)
 _menu_btns = []
 for _row in (edits[-1][2] or {}).get("inline_keyboard") or []:
