@@ -53,11 +53,11 @@ b.is_paused = lambda pid: False
 # ---------- welcome_text: live numbers ----------
 text = b.welcome_text(12345, "testuser", [dict(p) for p in LIVE])
 check("menu: 1 Hari below min shows Habis, no number",
-      "◈ 1 HARI: ❌ Habis" in text, text)
+      "◈ Regular 1 HARI: ❌ Habis" in text, text)
 check("menu: 3 Hari shows its own 18",
-      "◈ 3 HARI: <b>18</b> ✅" in text, text)
+      "◈ Regular 3 HARI: <b>18</b> ✅" in text, text)
 check("menu: 7 Hari shows its own 18",
-      "◈ 7 HARI: <b>18</b> ✅" in text, text)
+      "◈ Regular 7 HARI: <b>18</b> ✅" in text, text)
 check("menu: Hotmail below min 200 shows Habis",
       "◈ Hotmail: ❌ Habis" in text, text)
 check("menu: no combined Regular total line anymore",
@@ -75,7 +75,7 @@ check("menu: Harga header is blockquote with quote mark",
 # ---------- welcome_text: healthy numbers ----------
 text = b.welcome_text(12345, "testuser", [dict(p) for p in HEALTHY])
 check("menu: healthy 1 Hari shows its own 27",
-      "◈ 1 HARI: <b>27</b> ✅" in text, text)
+      "◈ Regular 1 HARI: <b>27</b> ✅" in text, text)
 check("menu: healthy Hotmail shows 275",
       "◈ Hotmail: <b>275</b> ✅" in text, text)
 
@@ -83,8 +83,10 @@ check("menu: healthy Hotmail shows 275",
 b.is_paused = lambda pid: pid == "regular_1d"
 text = b.welcome_text(12345, "testuser", [dict(p) for p in HEALTHY])
 check("menu: paused 1 Hari shows Dijeda, 3 Hari still shows number",
-      "◈ 1 HARI: ⏸ Dijeda" in text
-      and "◈ 3 HARI: <b>18</b> ✅" in text, text)
+      "◈ Regular 1 HARI: ⏸ Dijeda" in text
+      and "◈ Regular 3 HARI: <b>18</b> ✅" in text, text)
+check("menu: Hotmail is the very bottom stock line, below GXP",
+      text.index("◈ Hotmail:") > text.index("GSuite X Payment"), text)
 b.is_paused = lambda pid: False
 
 # ---------- show_stock ----------
