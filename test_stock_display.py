@@ -53,11 +53,11 @@ b.is_paused = lambda pid: False
 # ---------- welcome_text: live numbers ----------
 text = b.welcome_text(12345, "testuser", [dict(p) for p in LIVE])
 check("menu: 1 Hari below min shows Habis, no number",
-      "◈ GSUITE REGULAR 1 HARI: ❌ Habis" in text, text)
+      "◈ 1 HARI: ❌ Habis" in text, text)
 check("menu: 3 Hari shows its own 18",
-      "◈ GSUITE REGULAR 3 HARI: <b>18</b> ✅" in text, text)
+      "◈ 3 HARI: <b>18</b> ✅" in text, text)
 check("menu: 7 Hari shows its own 18",
-      "◈ GSUITE REGULAR 7 HARI: <b>18</b> ✅" in text, text)
+      "◈ 7 HARI: <b>18</b> ✅" in text, text)
 check("menu: Hotmail below min 200 shows Habis",
       "◈ Hotmail: ❌ Habis" in text, text)
 check("menu: no combined Regular total line anymore",
@@ -70,16 +70,16 @@ check("menu: still under Telegram photo caption limit 1024",
 # ---------- welcome_text: healthy numbers ----------
 text = b.welcome_text(12345, "testuser", [dict(p) for p in HEALTHY])
 check("menu: healthy 1 Hari shows its own 27",
-      "◈ GSUITE REGULAR 1 HARI: <b>27</b> ✅" in text, text)
-check("menu: healthy Hotmail shows 275 akun",
-      "◈ Hotmail: <b>275</b> akun ✅" in text, text)
+      "◈ 1 HARI: <b>27</b> ✅" in text, text)
+check("menu: healthy Hotmail shows 275",
+      "◈ Hotmail: <b>275</b> ✅" in text, text)
 
 # ---------- welcome_text: pause is per product ----------
 b.is_paused = lambda pid: pid == "regular_1d"
 text = b.welcome_text(12345, "testuser", [dict(p) for p in HEALTHY])
 check("menu: paused 1 Hari shows Dijeda, 3 Hari still shows number",
-      "◈ GSUITE REGULAR 1 HARI: ⏸ Dijeda" in text
-      and "◈ GSUITE REGULAR 3 HARI: <b>18</b> ✅" in text, text)
+      "◈ 1 HARI: ⏸ Dijeda" in text
+      and "◈ 3 HARI: <b>18</b> ✅" in text, text)
 b.is_paused = lambda pid: False
 
 # ---------- show_stock ----------
