@@ -1,8 +1,9 @@
-"""Tests for GSuite X Payment GPY pre-order sales (Sendy, 3 Des 2026):
-price Rp1.455/akun (modal Rp1.000, untung 45%), quantities 20/50/100/
-200/500, status "preorder_waiting" (BUKAN failed_api) while the MM
-admin has not sent the accounts yet. Mock-based, no RDP, no network,
-no Telegram. Run: python3 test_gxp.py
+"""Tests for GSuite X Payment GPY pre-order sales (Sendy, 3 Des 2026;
+harga baru Sendy 5 Des 2026: list Rp1.500/akun, promo Rp1.350
+Jumat-Minggu, modal Rp1.000). Quantities 20/50/100/200/500, status
+"preorder_waiting" (BUKAN failed_api) while the MM admin has not sent
+the accounts yet. Mock-based, no RDP, no network, no Telegram.
+Run: python3 test_gxp.py
 """
 import json
 import os
@@ -123,14 +124,40 @@ def buyer_texts():
     return [t for cid, t in sent if cid == CHAT]
 
 
-# ---------- harga + jumlah ----------
-check("G1 harga jual GXP Rp1.455/akun",
-      b.SELL_PRICE_PER_ACCOUNT.get("gxp_gpy") == 1455)
+# ---------- harga + jumlah (Sendy 5 Des 2026: list Rp1.500, promo Rp1.350) ----------
+check("G1 harga list GXP Rp1.500/akun, promo Rp1.350",
+      b.SELL_PRICE_PER_ACCOUNT.get("gxp_gpy") == 1500
+      and b.GXP_LIST_PRICE == 1500 and b.GXP_PROMO_PRICE == 1350)
 check("G2 jumlah GXP 20/50/100/200/500, min 20",
       b.GXP_QUANTITIES == [20, 50, 100, 200, 500]
       and b.MIN_GXP_QTY == 20 and b.DEFAULT_GXP_QTY == 20)
 check("G3 gxp_psc TIDAK dijual (tidak ada harga jual)",
       "gxp_psc" not in b.SELL_PRICE_PER_ACCOUNT)
+
+# ---------- harga promo Jumat-Minggu (Sendy 5 Des 2026) ----------
+# 2026-12-05 = Sabtu (promo), 2026-12-07 = Senin (list). Epoch di
+# 05:00 UTC = 12:00 WIB supaya hari WIB-nya pasti.
+import calendar as _cal
+_SAT = _cal.timegm((2026, 12, 5, 5, 0, 0, 0, 0, 0))  # Sabtu
+_MON = _cal.timegm((2026, 12, 7, 5, 0, 0, 0, 0, 0))  # Senin
+check("GXP promo: Sabtu 5 Des 2026 -> Rp1.350",
+      b.gxp_sell_price(_SAT) == 1350)
+check("GXP promo: Senin 7 Des 2026 -> Rp1.500",
+      b.gxp_sell_price(_MON) == 1500)
+check("GXP promo: Jumat 4 Des promo, Minggu 6 Des promo",
+      b.gxp_promo_day(_SAT - 86400) is True
+      and b.gxp_promo_day(_SAT + 86400) is True)
+check("GXP promo: Kamis 3 Des bukan promo",
+      b.gxp_promo_day(_MON - 4 * 86400) is False)
+check("GXP promo: baris harga hari promo = list dicoret + promo",
+      "<s>Rp1.500</s>" in b.gxp_price_line(_SAT)
+      and "Rp1.350" in b.gxp_price_line(_SAT)
+      and "(hemat 10%)" in b.gxp_price_line(_SAT))
+check("GXP promo: baris harga hari biasa = list polos",
+      b.gxp_price_line(_MON) ==
+      "◈ 🏷️ GSuite X Payment GPY: <b>Rp1.500</b> ⭐⭐⭐ (Pre-Order)")
+check("GXP promo: sell_price_for_user GXP ikut hari WIB",
+      b.sell_price_for_user("gxp_gpy", 20, CHAT) == b.gxp_sell_price())
 
 # ---------- format akun email|password ----------
 check("G4 format_account_line tidak merusak email|password",
@@ -158,22 +185,24 @@ check("G11 STATUS_LABEL + HISTORY_STATUS kenal preorder_waiting",
       "preorder_waiting" in b.STATUS_LABEL
       and "preorder_waiting" in b.HISTORY_STATUS)
 
-# ---------- layar GXP ----------
+# ---------- layar GXP (harga ikut hari WIB) ----------
 install_stubs()
+_today_price = b.rp(b.gxp_sell_price())
 b.show_gxp_intro(CHAT)
-check("G12 intro GXP: pre-order, harga Rp1.455, min 20",
+check("G12 intro GXP: pre-order, harga hari ini %s, min 20" % _today_price,
       "PRE-ORDER" in last_edit_text()
-      and "Rp1.455" in last_edit_text()
+      and _today_price in last_edit_text()
       and "Minimal order: 20 akun" in last_edit_text(), last_edit_text()[:300])
 check("G13 intro GXP: tombol jumlah 20/50/100/200/500",
       all(("ogq:%s" % q) in last_edit_kb() for q in (20, 50, 100, 200, 500)))
 
 install_stubs()
 b.show_gxp_order(CHAT, qty=50)
-check("G14 ringkasan GXP 50 pcs: harga Rp1.455, total Rp72.750",
+_today_total = b.rp(b.gxp_sell_price() * 50)
+check("G14 ringkasan GXP 50 pcs: harga %s, total %s" % (_today_price, _today_total),
       "GSuite X Payment GPY (Pre-Order)" in last_edit_text()
-      and "Harga Satuan: Rp1.455" in last_edit_text()
-      and "Total Produk: Rp72.750" in last_edit_text(), last_edit_text()[:400])
+      and ("Harga Satuan: %s" % _today_price) in last_edit_text()
+      and ("Total Produk: %s" % _today_total) in last_edit_text(), last_edit_text()[:400])
 check("G15 ringkasan GXP: peringatan pre-order (bukan 1-4 menit)",
       "bukan 1-4 menit" in last_edit_text()
       and "uang balik penuh ke dompet" in last_edit_text())
@@ -191,8 +220,8 @@ check("G17 menu order ada tombol GSUITE X PAYMENT GPY",
 install_stubs()
 b.load_balance_snapshot = lambda: 116500
 _text = b.welcome_text(CHAT, "tester", [dict(p) for p in CATALOG])
-check("G18 sambutan: baris harga GXP Rp1.455 + Pre-Order",
-      "GSuite X Payment GPY" in _text and "Rp1.455" in _text
+check("G18 sambutan: baris harga GXP %s + Pre-Order" % _today_price,
+      "GSuite X Payment GPY" in _text and _today_price in _text
       and "Pre-Order" in _text, _text[:600])
 check("G19 sambutan: caption masih di bawah batas Telegram 1024",
       len(_text) <= 1024, "len=%d" % len(_text))
