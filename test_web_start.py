@@ -1,7 +1,8 @@
 """Tests for /start deep links from the Sendy Store website (3 Des 2026):
-t.me/Bahangarapan_bot?start=web_1d / web_3d / web_7d / web_hotmail
-opens the order screen for that product directly, skipping the welcome
-menu. Unknown payload or plain /start shows the normal welcome menu.
+t.me/Bahangarapan_bot?start=web_1d / web_3d / web_7d / web_hotmail /
+web_gxp (GXP, Sendy 5 Des 2026) opens the order screen for that product
+directly, skipping the welcome menu. Unknown payload or plain /start
+shows the normal welcome menu.
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_web_start.py
 """
 import json
@@ -145,6 +146,19 @@ check("W11 web_hotmail masuk layar Hotmail",
 check("W12 web_hotmail harga Rp1.050 dan minimal 200",
       "Rp1.050" in last_edit_text()
       and "Minimal order: 200 akun" in last_edit_text(), last_edit_text()[:300])
+
+# ---------- web_gxp (Sendy 5 Des 2026, push GXP) ----------
+install_stubs()
+b.handle_message(start_msg("/start web_gxp"))
+_today_price = b.rp(b.gxp_sell_price())
+check("W18 web_gxp masuk layar intro GXP",
+      last_edit_text().startswith("◈ GSUITE X PAYMENT GPY (PRE-ORDER)"),
+      last_edit_text()[:200])
+check("W19 web_gxp harga hari ini %s dan minimal 20" % _today_price,
+      _today_price in last_edit_text()
+      and "Minimal order: 20 akun" in last_edit_text(), last_edit_text()[:300])
+check("W20 web_gxp tidak tampil menu sambutan",
+      not menus)
 
 # ---------- payload tidak dikenal -> menu biasa ----------
 install_stubs()
