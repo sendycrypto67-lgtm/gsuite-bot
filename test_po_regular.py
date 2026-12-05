@@ -531,20 +531,28 @@ check("J7 ketuk GXP di daftar -> layar order GXP (alur lama, bukan PO Regular)",
       and "Pre-Order" in edits[-1][1]
       and not any(cb == "po_bayar" for _, cb in buttons_of_last_edit()),
       repr((edits[-1][1][:200], buttons_of_last_edit())))
-# Tombol daftar ada di layar Beli GSuite (antara GXP dan Kembali).
+# Tombol daftar PINDAH ke menu utama, di bawah Order (Sendy, 6 Des 2026
+# 02:42 WIB): pembeli langsung lihat dari /start, tidak perlu masuk
+# layar Order dulu. Layar Order tidak lagi menampilkan tombol ini.
 reset_ceiling()
 install_stubs([], stock1d=9)
+_main_rows = []
+for _row in (b.main_menu_keyboard(NEW) or {}).get("inline_keyboard") or []:
+    _main_rows.append([(_btn.get("text"), _btn.get("callback_data"))
+                       for _btn in _row])
+check("J8 menu utama: tombol 'Pre-Order' saja di bawah Order",
+      _main_rows[1] == [("◈ Order", "order"), ("◈ History", "riwayat")]
+      and _main_rows[2] == [("⏳ Pre-Order", "preorder_list")],
+      repr(_main_rows))
 b.show_order_menu_with_banner(NEW)
 _menu_btns = []
 for _row in (edits[-1][2] or {}).get("inline_keyboard") or []:
     for _btn in _row:
         _menu_btns.append((_btn.get("text"), _btn.get("callback_data")))
-check("J8 layar Beli: tombol 'Pre-Order (Regular + GXP)' ada",
-      ("⏳ Pre-Order (Regular + GXP)", "preorder_list") in _menu_btns,
-      repr(_menu_btns))
-check("J9 layar Beli: tombol GXP (order_gxp) tetap ada, tidak digeser PO",
-      ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp") in _menu_btns
-      and ("⏳ Pre-Order (Regular + GXP)", "preorder_list") in _menu_btns,
+check("J9 layar Beli: tombol Pre-Order SUDAH PINDAH (tidak ada lagi), GXP tetap ada",
+      ("⏳ Pre-Order", "preorder_list") not in _menu_btns
+      and ("⏳ Pre-Order (Regular + GXP)", "preorder_list") not in _menu_btns
+      and ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp") in _menu_btns,
       repr(_menu_btns))
 
 # ---------- K. push GXP TIDAK DIUBAH ----------
