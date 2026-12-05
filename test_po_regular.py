@@ -267,8 +267,10 @@ check("C1 PO dibuat tanpa gerbang stok (stok katalog 9 < 10)",
       repr(_created))
 check("C2 PO baru status awaiting_payment_choice (belum bayar)",
       _created and _created[0].get("status") == "awaiting_payment_choice")
-check("C3 PO simpan tipe konkret (otomatis -> urut)",
-      _created and _created[0].get("tipe") == "urut")
+check("C3 PO simpan tipe pilihan (otomatis tetap otomatis, tidak jatuh ke urut)",
+      _created and _created[0].get("tipe") == "otomatis"
+      and _created[0].get("tipe_selected") == "otomatis",
+      repr(_created))
 check("C4 layar bayar PO ada blok PRE-ORDER",
       "PRE-ORDER" in sent[-1][1], sent[-1][1][:300])
 _oid = _created[0]["order_id"]
@@ -681,6 +683,98 @@ check("N1 order biasa stok ada: dibuat normal (is_po False)",
       and _created[0].get("status") == "awaiting_payment_choice")
 check("N2 order biasa: tipe hasil resolusi (otomatis -> urut)",
       _created and _created[0].get("tipe") == "urut")
+
+# ---------- O. PO Otomatis dikirim tipe mana dulu yang ready (Sendy 6 Des 2026 03:08 WIB) ----------
+# Dulu PO Otomatis dicatat "urut" dan sapuan cuma cek stok Urut — kalau
+# yang kembali cuma Random, PO stuck. Sekarang PO dicatat "otomatis"
+# dan sapuan selesaikan per putaran (Urut dulu, kalau belum cukup Random).
+reset_ceiling()
+install_stubs([], stock1d=9)
+state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
+                                   "dur": "1", "tipe": "acak"}}
+b.create_order_and_show_qris(NEW, "newuser", is_po=True)
+_created = [o for o in orders_now if o.get("buyer_chat_id") == NEW]
+check("O1 PO pilihan Acak tetap Acak (pilihan konkret tidak diubah)",
+      _created and _created[0].get("tipe") == "acak"
+      and _created[0].get("tipe_selected") == "acak", repr(_created))
+
+# O2: hanya Urut yang kembali -> PO Otomatis dikirim Urut.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-O2", NEW, product="regular_1d", qty=10, tipe="otomatis",
+             tipe_selected="otomatis", created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="acak")
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("O2 sapuan: PO Otomatis + Urut ready -> dikirim Urut (tipe dikunci urut)",
+      ("GSB-PO-O2", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-O2"]["status"] == "awaiting_admin"
+      and _by_id["GSB-PO-O2"]["tipe"] == "urut",
+      repr((queue_calls, _by_id["GSB-PO-O2"])))
+
+# O3: hanya Random yang kembali -> PO Otomatis dikirim Random (BUKAN stuck di Urut).
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-O3", NEW, product="regular_1d", qty=10, tipe="otomatis",
+             tipe_selected="otomatis", created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("O3 sapuan: PO Otomatis + cuma Random ready -> dikirim Random",
+      ("GSB-PO-O3", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-O3"]["status"] == "awaiting_admin"
+      and _by_id["GSB-PO-O3"]["tipe"] == "acak",
+      repr((queue_calls, _by_id["GSB-PO-O3"])))
+
+# O4: keduanya belum kembali -> PO Otomatis tetap menunggu.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-O4", NEW, product="regular_1d", qty=10, tipe="otomatis",
+             tipe_selected="otomatis", created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.record_stock_ceiling("regular_1d", 0, tipe="acak")
+b.po_regular_resume_once()
+check("O4 sapuan: PO Otomatis + dua-duanya habis -> tetap menunggu",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [], repr((orders_now, queue_calls)))
+
+# O5: PO Urut konkret + cuma Random ready -> tetap menunggu (tidak pindah tipe).
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-O5", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.po_regular_resume_once()
+check("O5 sapuan: PO Urut + cuma Random ready -> tetap menunggu Urut",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [], repr((orders_now, queue_calls)))
+
+# O6: PO hasil konversi dari order Otomatis (tipe urut + tipe_selected
+# otomatis) + cuma Random ready -> dikirim Random.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-O6", NEW, product="regular_1d", qty=10, tipe="urut",
+             tipe_selected="otomatis", created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("O6 sapuan: PO konversi dari Otomatis + cuma Random ready -> dikirim Random",
+      ("GSB-PO-O6", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-O6"]["tipe"] == "acak",
+      repr((queue_calls, _by_id["GSB-PO-O6"])))
+
+# O7: label PO Otomatis tampil "Otomatis" (bukan Urut/Random).
+_label = b._po_product_label(po_order("GSB-PO-O7", NEW, product="regular_1d",
+                                     qty=10, tipe="otomatis",
+                                     tipe_selected="otomatis"))
+check("O7 label PO Otomatis tampil '(Otomatis)'",
+      "Otomatis" in _label and "Urut" not in _label and "Random" not in _label,
+      repr(_label))
 
 if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
