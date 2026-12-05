@@ -1537,8 +1537,12 @@ def get_products(force=False):
     # pembeli tidak boleh lihat stok besar padahal saldo kecil.
     # Saldo diambil dari snapshot (di-refresh tiap 3 menit oleh sync stok);
     # kalau belum ada snapshot, tampilkan stok MM apa adanya.
+    # Sejak 6 Des 2026 (PO Regular): saldo dikurangi dulu cadangan modal
+    # PO yang menunggu, supaya stok yang sudah dipesan PO tidak tampil
+    # bisa dibeli order biasa.
     balance = load_balance_snapshot()
     if balance is not None:
+        balance = max(0, int(balance) - po_committed_modal())
         for p in products:
             p["stock"] = effective_stock(p, balance)
     # Peringatan harga jual vs modal live (audit 2 Des 2026, S22):
@@ -3907,8 +3911,21 @@ def _refund_balance_order_terminal(order, reason):
     # beda — bukan "stok supplier lagi habis", karena PO batal bukan
     # soal stok. Teks biasa (yang sudah disetujui) tidak berubah.
     _po_cancel = "pre-order dibatalkan" in str(reason)
+    # Pre-Order Regular (Sendy, 6 Des 2026): teks gagal terminal PO
+    # Regular — JANGAN pakai teks GXP di bawah (itu menyebut
+    # "GSuite X Payment"). PO Regular yang gagal terminal (bukan
+    # karena stok — stok kembali menunggu, bukan dikredit) dikredit
+    # penuh seperti order biasa, dengan teksnya sendiri.
+    _po_regular = bool(order.get("po_regular"))
+    _po_label = order.get("product_name") or "Regular"
     if order.get("paid_via_balance"):
-        if _po_cancel:
+        if _po_regular:
+            _buyer_text = ("Hai %s, maaf banget ya, pre-order %s kamu "
+                           "gagal dibuat supplier. %s sudah kembali ke saldo kamu. "
+                           "Saldo sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
+                           "Terima kasih sudah sabar menunggu 🙏" % (
+                               _hello, _po_label, rp(amount), rp(bal)))
+        elif _po_cancel:
             _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
                            "dibatalkan admin supplier. %s sudah kembali ke saldo kamu. "
                            "Saldo sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
@@ -3922,7 +3939,13 @@ def _refund_balance_order_terminal(order, reason):
                                _hello, rp(amount), rp(bal)))
         _via = "bayar pakai saldo"
     else:
-        if _po_cancel:
+        if _po_regular:
+            _buyer_text = ("Hai %s, maaf banget ya, pre-order %s kamu "
+                           "gagal dibuat supplier. %s sudah masuk ke dompet kamu sebagai "
+                           "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
+                           "Terima kasih sudah sabar menunggu 🙏" % (
+                               _hello, _po_label, rp(amount), rp(bal)))
+        elif _po_cancel:
             _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
                            "dibatalkan admin supplier. %s sudah masuk ke dompet kamu sebagai "
                            "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
@@ -4083,6 +4106,10 @@ def _settle_mm_success(order, data):
     order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
                                    if _ok.get("ok") else None)
     save_one_order(order)
+    if order.get("po_regular"):
+        # PO Regular: pesan pembuka "Pre-order kamu sudah jadi!"
+        # SEBELUM daftar akun standar.
+        _send_po_done_opener(order)
     if not deliver_accounts(order):
         order["status"] = "delivery_failed"
         save_one_order(order)
@@ -4140,11 +4167,27 @@ def _resolve_failed_paid_order(order):
             if st == "failed":
                 if (d.get("accounts") or []):
                     return _settle_mm_success(fresh, d)
+                # Pengaman Maintenance (Sendy, 6 Des 2026 01:57 WIB):
+                # order berbayar Regular yang trx-nya gagal karena
+                # stok — otomatis jadi Pre-Order, bukan dikredit.
+                _derr = d.get("error") or {}
+                if (not fresh.get("po_regular")
+                        and fresh.get("product") in PO_REGULAR_PRODUCTS
+                        and _is_mm_out_of_stock(_derr.get("code"),
+                                                _derr.get("message"))):
+                    return bool(_convert_paid_to_po(fresh))
                 return bool(_refund_balance_order_terminal(
                     fresh, fresh.get("api_error") or "gagal supplier"))
             time.sleep(20)
         log("sapuan %s: MM %s masih processing, tunggu berikut" % (fresh["order_id"], trx))
         return False
+    # Pengaman Maintenance (Sendy, 6 Des 2026 01:57 WIB): order
+    # berbayar Regular yang gagal karena stok (tidak pernah ada trx
+    # MM) — otomatis jadi Pre-Order, bukan dikredit.
+    if (not fresh.get("po_regular")
+            and fresh.get("product") in PO_REGULAR_PRODUCTS
+            and _is_mm_out_of_stock("", fresh.get("api_error") or "")):
+        return bool(_convert_paid_to_po(fresh))
     if _refund_balance_order_terminal(
             fresh, fresh.get("api_error") or "gagal supplier"):
         return True
@@ -4199,27 +4242,63 @@ def pay_with_balance(chat_id, order_id):
         if _product is None:
             send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
             return False
-        if not _product.get("pre_order"):
-            _eff = effective_stock(_product, None, order.get("tipe"))
-            if _eff < _qty:
-                _min = _product.get("min_quantity") or MIN_GSUITE_QTY
-                _alt = _other_available_text(_products, order.get("product"))
-                _alt_txt = (" " + _alt) if _alt else ""
-                send_message(chat_id, _stock_out_message(
-                    _product.get("name") or order.get("product_name"),
-                    _eff, _min, _alt_txt, order.get("tipe")))
+        # Gerbang stok SEBELUM potong saldo pembeli (Sendy 4 Des 2026
+        # 01:32 WIB + review 4 Des 2026). Pesan HABIS panjang DIHAPUS
+        # 6 Des 2026 (Tipe Otomatis + PO Regular). Pengaman
+        # Maintenance (Sendy, 6 Des 2026 01:57 WIB):
+        # - Pre-Order (is_po): gerbang stok dilewati.
+        # - Satu tipe habis: pindah otomatis ke satunya + SATU baris
+        #   pendek (sekali per order), lanjut bayar.
+        # - Kedua tipe / produk habis (Regular): popup alert ala MM
+        #   + order dibatalkan + layar order tampil ulang (Habis +
+        #   tombol Pre-Order). Saldo TIDAK terpotong. Hotmail (tanpa
+        #   PO): pesan pendek, order dibatalkan.
+        _is_po_pay = bool(order.get("is_po"))
+        if not _is_po_pay and not _product.get("available"):
+            send_message(chat_id, "⚠️ %s sedang maintenance, tidak bisa dibeli." % (
+                _product.get("name") or order.get("product_name")))
+            order["status"] = "cancelled"
+            save_one_order(order)
+            if order.get("product") in PO_REGULAR_PRODUCTS:
+                _show_order_screen_for_order(chat_id, order)
+            return False
+        if not _is_po_pay and not _product.get("pre_order"):
+            _resolved, _switched = _resolve_tipe(
+                _product, _qty, order.get("tipe") or "urut", None)
+            if _resolved is not None:
+                if _switched:
+                    order["tipe"] = _resolved
+                    save_one_order(order)
+                    _send_tipe_switch_line(chat_id, order, _switched)
+            elif order.get("product") in PO_REGULAR_PRODUCTS:
+                _answer_maintenance_popup(
+                    _product.get("name") or order.get("product_name"))
+                order["status"] = "cancelled"
+                save_one_order(order)
+                _show_order_screen_for_order(chat_id, order)
+                return False
+            else:
+                send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % (
+                    _product.get("name") or order.get("product_name")))
                 order["status"] = "cancelled"
                 save_one_order(order)
                 return False
         _modal = (_product.get("price_per_account") or 0) * _qty
-        _acc = mm_get_account()
-        if not _acc.get("ok"):
-            send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi, jangan transfer dulu.")
-            return False
-        _mm_bal = ((_acc.get("json") or {}).get("data") or {}).get("balance") or 0
-        if _mm_bal < _modal:
-            send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya")
-            return False
+        # Gerbang saldo reseller: PO dilewati (bayar dulu, dipenuhi
+        # belakangan saat saldo cukup); order biasa pakai saldo bebas
+        # = saldo live - cadangan modal PO yang dibayar lebih dulu
+        # dari order ini (supaya PO tidak kehabisan modal).
+        if _is_po_pay:
+            pass  # PO: lanjut tanpa cek saldo reseller
+        else:
+            _acc = mm_get_account()
+            if not _acc.get("ok"):
+                send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi, jangan transfer dulu.")
+                return False
+            _mm_bal = (((_acc.get("json") or {}).get("data") or {}).get("balance") or 0)
+            if _mm_bal - po_committed_modal(before_created_at=order.get("created_at")) < _modal:
+                send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya")
+                return False
         # Tagihan saldo = target bersih (harga jual + 7% modal, promo
         # sudah termasuk di manual_total). Sama dengan pay_total saat
         # Karuhun dipakai (tanpa gross-up fee); saldo tidak kena fee
@@ -4259,6 +4338,13 @@ def pay_with_balance(chat_id, order_id):
         fresh["auto_paid"] = True
         fresh["paid_source"] = "balance"
         save_one_order(fresh)
+        # Pre-Order Regular (Sendy, 6 Des 2026): bayar pakai saldo
+        # untuk PO langsung masuk antrean (pesan antrean PO), BUKAN
+        # pesan "Saldo terpotong..." + fulfill biasa — stoknya belum
+        # ada, sapuan PO yang penuhi begitu stok kembali.
+        if fresh.get("is_po") and fresh.get("product") in PO_REGULAR_PRODUCTS:
+            _set_po_regular_waiting(fresh)
+            return True
         send_message(chat_id,
                      "Saldo %s terpotong untuk pesanan %s. Bot sedang buatkan akun "
                      "ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % (
@@ -4950,9 +5036,35 @@ def clear_stock_ceiling(product_id, tipe=None):
         _save_stock_ceiling(data)
 
 
+def _is_mm_out_of_stock(code, msg):
+    """True kalau error MM berarti stok tidak cukup (Pengaman
+    Maintenance, Sendy 6 Des 2026 01:57 WIB). Pengenalan
+    case-insensitive: kode/pesan mengandung 'out_of_stock' (huruf
+    apa pun — contoh varian huruf kecil dari MM: 'out_of_stock stok
+    regular 1 hari tidak cukup (tersedia 9)'), ATAU pola 'tersedia N'
+    di pesan saat tidak ada kode non-stok yang dikenal. 'tersedia N'
+    pada insufficient_balance berarti saldo hanya cukup untuk N akun
+    (bukan stok), jadi error itu TIDAK dihitung stok habis — dan
+    api_error menyimpan kode di dalam stringnya, jadi kode non-stok
+    dicek di seluruh gabungan kode+pesan, bukan hanya di kolom kode.
+    Dipakai semua jalur yang memutuskan stok-habis vs gagal lain:
+    konversi otomatis ke PO hanya untuk error ini, gagal lain tetap
+    dikredit (aturan tanpa-retry)."""
+    import re as _re
+    s = "%s %s" % (code or "", msg or "")
+    low = s.lower()
+    if "out_of_stock" in low:
+        return True
+    if ("insufficient_balance" in low or "invalid_api_key" in low
+            or "no_api_key" in low or "still_processing" in low
+            or _re.search(r"\bhttp_\d+", low)):
+        return False
+    return _re.search(r"tersedia\s*\d+", s, _re.IGNORECASE) is not None
+
+
 def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
     """Catat batas stok dari error MM (dipakai fulfill saat create gagal)."""
-    if str(code or "").strip().lower() != "out_of_stock":
+    if not _is_mm_out_of_stock(code, msg):
         return
     n = _parse_available_count(msg)
     if n is not None:
@@ -6109,6 +6221,11 @@ def _resolve_preorder_waiting(order):
             save_one_order(fresh)
         return True
     trx = fresh.get("trx_id")
+    if fresh.get("po_regular") and not trx:
+        # PO Regular tanpa trx: TIDAK adopsi order MM — PO yang belum
+        # punya trx dipenuhi sapuan PO (po_regular_resume_once),
+        # bukan resolver ini. Biarkan menunggu.
+        return False
     if not trx:
         # Trx belum ketahuan (MM bilang processing tanpa trx_id):
         # adopsi order MM lewat idempotency_key, seperti resolver
@@ -6133,6 +6250,18 @@ def _resolve_preorder_waiting(order):
         if d.get("accounts"):
             return _settle_mm_success(fresh, d)
         _err = (d.get("error") or {}).get("code") or "po_cancelled"
+        _emsg = (d.get("error") or {}).get("message") or ""
+        if fresh.get("po_regular") and _is_mm_out_of_stock(_err, _emsg):
+            # PO Regular: trx gagal karena stok — hapus trx, kembali
+            # antre (bukan dikredit). Sapuan PO coba lagi begitu stok
+            # kembali.
+            fresh["trx_id"] = None
+            save_one_order(fresh)
+            _po_back_to_waiting(fresh, "out_of_stock")
+            return True
+        if fresh.get("po_regular"):
+            return bool(_refund_balance_order_terminal(
+                fresh, "pre-order Regular gagal supplier (%s)" % _err))
         return bool(_refund_balance_order_terminal(
             fresh, "pre-order dibatalkan supplier (%s)" % _err))
     log("sapuan preorder %s: MM %s masih processing, tunggu berikut" % (fresh["order_id"], trx))
@@ -6161,6 +6290,11 @@ def failed_order_credit_loop():
                     if not _is_wallet_paid_order(order):
                         continue
                     _resolve_preorder_waiting(order)
+            # Sapuan PO Regular (Sendy, 6 Des 2026): jalan juga di
+            # loop ini (selalu jalan, walau QRIS dinamis mati) supaya
+            # PO tetap terpenuhi — sekali per putaran, dijaga kunci
+            # in-progress supaya tidak bentrok dengan loop 60 detik.
+            po_regular_resume_once()
         except Exception as e:
             log("sapuan order gagal error %s" % e)
         time.sleep(CREDIT_SWEEP_INTERVAL)
@@ -6207,6 +6341,95 @@ def paid_waiting_resume_once():
         _resolve_failed_paid_order(o)
 
 
+_PO_SWEEP_IN_PROGRESS = [False]
+_PO_SWEEP_LOCK = threading.Lock()
+
+
+def po_regular_resume_once():
+    """Satu putaran sapuan PO Regular (Sendy, 6 Des 2026): ambil order
+    preorder_waiting + po_regular=True (tanpa trx — yang ber-trx
+    dipoll _resolve_preorder_waiting), urut FIFO per (produk, tipe),
+    SATU order per produk+tipe per putaran. Kalau stok efektif live
+    + saldo reseller cukup untuk order paling awal, antrekan ke
+    fulfill biasa (_queue_fulfill, sumber po_sweep). Kalau stok
+    kurang, tetap menunggu. Kalau saldo kurang, tetap menunggu +
+    kabari admin sekali. Idempoten: kunci in-progress supaya dua
+    loop (60 detik + sapuan kredit) tidak menjalankan sapuan yang
+    sama bersamaan."""
+    with _PO_SWEEP_LOCK:
+        if _PO_SWEEP_IN_PROGRESS[0]:
+            return
+        _PO_SWEEP_IN_PROGRESS[0] = True
+    try:
+        orders = load_orders()
+        waiting = [o for o in orders
+                   if o.get("status") == "preorder_waiting"
+                   and o.get("po_regular") and not o.get("trx_id")]
+        if not waiting:
+            return
+        # FIFO per (produk, tipe): urutkan per kelompok, ambil yang
+        # paling awal di tiap kelompok (satu per produk+tipe).
+        groups = {}
+        for o in waiting:
+            key = (o.get("product"), o.get("tipe") or "urut")
+            groups.setdefault(key, []).append(o)
+        firsts = []
+        for key in sorted(groups):
+            grp = sorted(groups[key],
+                         key=lambda x: (x.get("created_at") or 0,
+                                        x.get("order_id") or ""))
+            firsts.append(grp[0])
+        # Saldo live sekali per putaran.
+        acc = mm_get_account()
+        if not acc.get("ok"):
+            return
+        live_balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
+        products = get_products(force=True)
+        if products is None:
+            return
+        for o in firsts:
+            product = find_product(products, o.get("product"))
+            if product is None:
+                continue
+            qty = int(o.get("quantity") or 0)
+            # Stok efektif pakai saldo bebas (live - cadangan PO yang
+            # dibayar lebih dulu; PO sendiri tidak dihitung).
+            _free = live_balance - po_committed_modal(
+                exclude_order_id=o.get("order_id"),
+                before_created_at=o.get("created_at"))
+            _free = max(0, _free)
+            _eff = effective_stock(product, _free, o.get("tipe"))
+            if _eff < qty:
+                continue
+            _need = int(o.get("modal_total") or 0)
+            if _free < _need:
+                _po_alert_balance_once(o)
+                continue
+            # Giliran tiba: antrekan ke fulfill biasa.
+            fresh = find_order(load_orders(), o.get("order_id"))
+            if not fresh or fresh.get("status") != "preorder_waiting":
+                continue
+            fresh["status"] = "awaiting_admin"
+            fresh["auto_paid"] = True
+            fresh["po_balance_warned"] = False
+            if not fresh.get("paid_source"):
+                fresh["paid_source"] = "po_sweep"
+            save_one_order(fresh)
+            if not _queue_fulfill(fresh["order_id"], "po_sweep"):
+                # Fulfill tidak jadi diantrekan: kembalikan ke
+                # antrean, KECUALI order sudah diantrekan/diproses
+                # thread lain (jangan rebut gilirannya).
+                _back = find_order(load_orders(), fresh["order_id"])
+                if (_back and _back.get("status") == "awaiting_admin"
+                        and not _back.get("fulfill_queued")
+                        and _back.get("order_id") not in FULFILL_IN_PROGRESS):
+                    _back["status"] = "preorder_waiting"
+                    save_one_order(_back)
+    finally:
+        with _PO_SWEEP_LOCK:
+            _PO_SWEEP_IN_PROGRESS[0] = False
+
+
 def paid_waiting_resume_loop():
     """Thread latar: cek tiap 60 detik order sudah dibayar tapi
     menunggu saldo. Jalan hanya kalau ada QRIS dinamis (Karuhun atau
@@ -6217,12 +6440,16 @@ def paid_waiting_resume_loop():
         try:
             time.sleep(PAID_WAITING_RESUME_INTERVAL)
             paid_waiting_resume_once()
+            # Sapuan PO Regular (Sendy, 6 Des 2026): jalan di loop
+            # 60 detik yang sama — begitu stok kembali, PO paling
+            # awal diantrekan ke fulfill.
+            po_regular_resume_once()
         except Exception as e:
             log("paid waiting resume error %s" % e)
 
 
 DEFAULT_PREFS = {"workspace": "regular_1d",
-                 "domain": "otomatis", "password": "", "tipe": "urut"}
+                 "domain": "otomatis", "password": "", "tipe": "otomatis"}
 
 
 def load_prefs():
@@ -6563,13 +6790,19 @@ def _stock_line(label, product, min_qty):
     jangan digabung, tiap produk tampil dengan stok aslinya. Kalau stok
     efektif di bawah minimum order, produk itu tidak bisa dibeli —
     tampil Habis saja, bukan angka, supaya pembeli tidak merasa dibohongi
-    (total gabungan pernah membuat 1 Hari terbaca punya stok 45)."""
+    (total gabungan pernah membuat 1 Hari terbaca punya stok 45).
+    Sejak 6 Des 2026 (PO Regular, keputusan Sendy no. 5): baris Regular
+    yang Habis ditambah "(bisa Pre-Order)" — HANYA kalau produknya ada
+    dan tersedia (bukan maintenance/dijeda), supaya pembeli tahu ada
+    jalan lain. _stock_line hanya dipakai baris Regular di /start."""
     if product is None:
         return "◈ %s: ❌ Habis" % label
     if is_paused(product.get("id")):
         return "◈ %s: ⏸ Dijeda" % label
     stock = product.get("stock") or 0
     if not product.get("available") or stock < min_qty:
+        if product.get("available"):
+            return "◈ %s: ❌ Habis%s" % (label, PO_MENU_SUFFIX)
         return "◈ %s: ❌ Habis" % label
     return "◈ %s: <b>%s</b> ✅" % (label, fmt_n(stock))
 
@@ -6987,9 +7220,12 @@ def show_admin_panel(chat_id):
     ytb = find_product(products, "youtube_b_35d")
     hot = find_product(products, "hotmail")
     orders = load_orders()
+    # Pre-Order Regular + GXP (Sendy, 6 Des 2026): preorder_waiting
+    # ikut tampil di Pesanan Pending supaya admin melihat PO yang
+    # menunggu giliran / admin supplier.
     pending = [o for o in orders if o.get("status") in (
         "awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun", "awaiting_2328", "awaiting_admin", "placing_order",
-        "awaiting_payment_choice")]
+        "awaiting_payment_choice", "preorder_waiting")]
     n_users = len(load_users())
     paused = load_paused()
     # Kalau dinamis mati, pembeli langsung ke QRIS statis tanpa lewat
@@ -7126,9 +7362,11 @@ def admin_status(chat_id):
     else:
         bal = "gagal cek"
     orders = load_orders()
+    # Pre-Order (Sendy, 6 Des 2026): preorder_waiting ikut terhitung
+    # pesanan pending, sama seperti di panel admin dan daftar pending.
     pending = [o for o in orders if o.get("status") in (
         "awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun", "awaiting_2328", "awaiting_admin", "placing_order",
-        "awaiting_payment_choice")]
+        "awaiting_payment_choice", "preorder_waiting")]
     send_message(chat_id, "📊 Status Bot\n"
                  "\n"
                  "Uptime: %s\n"
@@ -7192,7 +7430,13 @@ def wallet_reserve_summary():
                for cid, rec in bals.items()]
     entries = [(cid, bal) for cid, bal in entries if bal > 0]
     total = sum(bal for _, bal in entries)
-    required = _wallet_reserve_required(total)
+    # Cadangan modal PO (Sendy, 6 Des 2026): saldo wajib reseller
+    # = 75% total dompet + modal semua PO Regular yang menunggu —
+    # saldo reseller harus cukup untuk keduanya, supaya giliran PO
+    # tidak kehabisan modal. Tanpa PO yang menunggu, nilainya sama
+    # seperti sebelum fitur PO.
+    po_committed = po_committed_modal()
+    required = _wallet_reserve_required(total) + po_committed
     reseller = None
     try:
         res = mm_get_account()
@@ -7208,6 +7452,7 @@ def wallet_reserve_summary():
     if reseller is not None:
         reseller = int(reseller)
     return {"n_users": len(entries), "entries": entries, "total": total,
+            "po_committed": po_committed,
             "required": required, "reseller": reseller,
             "sufficient": (reseller is None or reseller >= required),
             "shortfall": (required - reseller)
@@ -7234,12 +7479,15 @@ def show_wallet_reserve(chat_id):
             "Pengguna bersaldo: %s orang\n"
             "Total saldo dompet: %s\n"
             "Saldo wajib reseller: %s\n"
+            "Cadangan Pre-Order: %s\n"
             "%s\n"
             "%s\n"
             "\n"
-            "Saldo wajib = 75%% dari total dompet (cadangan modal supaya "
-            "semua order pakai saldo bisa dibuat)." % (
+            "Saldo wajib = 75%% dari total dompet + cadangan Pre-Order "
+            "(modal PO yang sudah dibayar, supaya giliran PO tidak "
+            "kehabisan saldo)." % (
                 s["n_users"], rp(s["total"]), rp(s["required"]),
+                rp(s.get("po_committed") or 0),
                 res_line, status))
     if not s["entries"]:
         send_message(chat_id, head + "\n\nBelum ada pengguna yang punya saldo dompet.",
@@ -7286,7 +7534,9 @@ def _check_wallet_reserve_warn():
                     for rec in bals.values())
         if total <= 0:
             return
-        required = _wallet_reserve_required(total)
+        # Cadangan modal PO ikut dihitung (Sendy, 6 Des 2026): saldo
+        # wajib = 75% total dompet + modal PO yang menunggu.
+        required = _wallet_reserve_required(total) + po_committed_modal()
         bal = load_balance_snapshot()
         if bal is None or bal >= required:
             return
@@ -7318,9 +7568,12 @@ def admin_pending(chat_id):
     untuk mengecek order yang belum selesai (misal pembeli berhenti di
     tengah jalan sebelum bayar)."""
     orders = load_orders()
+    # Pre-Order Regular + GXP (Sendy, 6 Des 2026): preorder_waiting
+    # ikut tampil di Pesanan Pending supaya admin melihat PO yang
+    # menunggu giliran / admin supplier.
     pending = [o for o in orders if o.get("status") in (
         "awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun", "awaiting_2328", "awaiting_admin", "placing_order",
-        "awaiting_payment_choice")]
+        "awaiting_payment_choice", "preorder_waiting")]
     if not pending:
         send_message(chat_id, "📋 Pesanan Pending\n\nTidak ada pesanan pending.")
         return
@@ -7345,6 +7598,15 @@ def admin_pending(chat_id):
             total = "Crypto %s" % _fmt_crypto(
                 o.get("pay2328_payer_amount") or "?",
                 o.get("pay2328_currency") or "")
+        elif st == "preorder_waiting":
+            # PO Regular: jumlah yang sudah dibayar pembeli; GXP:
+            # jumlah QRIS / manual yang dibayar.
+            if o.get("po_regular"):
+                total = "Pre-Order %s" % rp(_po_paid_amount(o))
+            else:
+                total = "Pre-Order %s" % rp(
+                    o.get("karuhun_amount") or o.get("manual_total")
+                    or o.get("pay_total") or 0)
         else:
             total = "Diproses"
         lines.append("\n%s\n%s - %s akun\n%s\n%s | %s\n%s" % (
@@ -7452,6 +7714,12 @@ def _order_menu_keyboard(products):
         [("◈ GSuite", "order_gsuite", "primary")],
         [(hot_label, "order_hotmail", "primary")],
         [("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp", "success")],
+        # Daftar Pre-Order (Sendy, 6 Des 2026): satu tempat untuk semua
+        # produk pre-order — Regular 1/3/7 Hari (PO antrean bot; stok
+        # ada = beli langsung, stok habis = Pre-Order) + GSuite X
+        # Payment GPY (selalu pre-order only, alur GXP tidak diubah).
+        # Biru (primary), bukan hijau: GXP tetap satu-satunya hijau.
+        [("⏳ Pre-Order (Regular + GXP)", "preorder_list", "primary")],
         [("« Kembali", "menu", "primary")],
     ])
 
@@ -7488,6 +7756,224 @@ def show_order_menu_with_banner(chat_id, message=None):
     return {"ok": False, "description": "fallback teks"}
 
 
+def show_preorder_list(chat_id, message=None):
+    """Daftar Pre-Order (Sendy, 6 Des 2026): satu tempat untuk semua
+    produk yang bisa di-pre-order — Regular 1/3/7 Hari (PO antrean
+    bot) + GSuite X Payment GPY (pre-order manual supplier).
+    Perilaku (klarifikasi Sendy 6 Des 2026 01:30 WIB):
+    - Regular DUA mode: stok ada = beli LANGSUNG seperti biasa (tombol
+      "Beli", masuk layar order normal); stok habis = Pre-Order
+      (tombol "Pre-Order", layar order menampilkan tombol Pre-Order).
+    - GXP SELALU pre-order only: tidak pernah ada mode beli langsung,
+      menekannya masuk alur order GXP yang sudah berjalan (order_gxp).
+    Produk dijeda/maintenance tampil tanpa tombol."""
+    products = get_products(force=True)
+    balance = _available_reseller_balance()
+    lines = ["⏳ Pre-Order",
+             "",
+             "Pesan dulu, akun dikirim begitu stok kembali. Uang kembali penuh ke dompet kalau kamu batalkan.",
+             ""]
+    rows = []
+    for pid, dur, label in (("regular_1d", "1", "Regular 1 Hari"),
+                            ("regular_3d", "3", "Regular 3 Hari"),
+                            ("regular_7d", "7", "Regular 7 Hari")):
+        p = find_product(products, pid) if products else None
+        if not p or not p.get("available"):
+            lines.append("◈ %s: ⏸ Maintenance" % label)
+            continue
+        if is_paused(pid):
+            lines.append("◈ %s: ⏸ Dijeda" % label)
+            continue
+        st = effective_stock(p, balance)
+        if st >= MIN_GSUITE_QTY:
+            lines.append("◈ %s: <b>%s</b> ✅ — bisa dibeli langsung" % (label, fmt_n(st)))
+            rows.append([("◈ %s • Beli" % label, "po_list:%s" % dur, "primary")])
+        else:
+            lines.append("◈ %s: ❌ Habis — Pre-Order" % label)
+            rows.append([("◈ %s • Pre-Order" % label, "po_list:%s" % dur, "primary")])
+    gxp = find_product(products, "gxp_gpy") if products else None
+    if gxp and gxp.get("available") and not is_paused("gxp_gpy"):
+        lines.append("◈ GSuite X Payment: Pre-Order only — akun dikirim admin supplier begitu siap")
+        rows.append([("◈ GSuite X Payment • Pre-Order", "order_gxp", "success")])
+    elif gxp and is_paused("gxp_gpy"):
+        lines.append("◈ GSuite X Payment: ⏸ Dijeda")
+    elif gxp:
+        lines.append("◈ GSuite X Payment: ⏸ Maintenance")
+    # Layar Antrian Pre-Order (Sendy, 6 Des 2026 02:00 WIB): pintu
+    # masuk untuk melihat jumlah + detail antrean PO.
+    rows.append([("⏳ Antri Pre-Order", "po_queue", "primary")])
+    rows.append([("« Kembali", "menu", "primary")])
+    edit_nav(chat_id, message, "\n".join(lines),
+             reply_markup=inline_keyboard(rows), parse_mode="HTML")
+
+
+def _po_queue_counts():
+    """Jumlah antrean PO live per kategori (Sendy, 6 Des 2026 02:00
+    WIB): Regular = preorder_waiting + po_regular; GXP = GXP
+    preorder_waiting. Dihitung live dari orders.json saat layar
+    dibuka, bukan angka tetap. Balik (n_regular, n_gxp)."""
+    n_reg = 0
+    n_gxp = 0
+    try:
+        for o in load_orders():
+            if o.get("status") != "preorder_waiting":
+                continue
+            if o.get("po_regular"):
+                n_reg += 1
+            elif o.get("product") == "gxp_gpy":
+                n_gxp += 1
+    except Exception:
+        pass
+    return n_reg, n_gxp
+
+
+def _po_wait_text(created_at):
+    """Lama menunggu sejak created_at, dibaca manusia ('baru saja',
+    '45 mnt', '2 jam 15 mnt', '1 hari 3 jam')."""
+    try:
+        secs = max(0, int(time.time()) - int(created_at or 0))
+    except Exception:
+        return "-"
+    if secs < 60:
+        return "baru saja"
+    mins = secs // 60
+    if mins < 60:
+        return "%s mnt" % mins
+    hours = mins // 60
+    if hours < 24:
+        rem = mins % 60
+        return "%s jam %s mnt" % (hours, rem) if rem else "%s jam" % hours
+    days = hours // 24
+    rem_h = hours % 24
+    return "%s hari %s jam" % (days, rem_h) if rem_h else "%s hari" % days
+
+
+def _po_gxp_position(order):
+    """Posisi FIFO order GXP di antrean preorder_waiting GXP (urut
+    created_at, lalu order_id). Balik (posisi, total)."""
+    waiting = [o for o in load_orders()
+               if o.get("status") == "preorder_waiting"
+               and o.get("product") == "gxp_gpy"
+               and not o.get("po_regular")]
+    waiting.sort(key=lambda x: (x.get("created_at") or 0,
+                                x.get("order_id") or ""))
+    total = len(waiting)
+    for i, o in enumerate(waiting, 1):
+        if o.get("order_id") == order.get("order_id"):
+            return i, total
+    return total + 1, total + 1
+
+
+def show_po_queue(chat_id, message=None):
+    """Layar Antrian Pre-Order (Sendy, 6 Des 2026 02:00 WIB, meniru
+    layar MM 'ANTRIAN PRE-ORDER'): jumlah antrean LIVE per kategori
+    + tombol cek tiap antrean. Angka dihitung live dari orders.json
+    saat layar dibuka (angka 7/0 di preview hanya contoh). Tombol
+    Kembali balik ke menu Daftar Pre-Order."""
+    n_reg, n_gxp = _po_queue_counts()
+    lines = ["ANTRIAN PO",
+             "PO GSuite: %s antrian" % n_reg,
+             "PO GSuite X Pay: %s antrian" % n_gxp,
+             "",
+             "Pilih antrian yang mau dicek"]
+    rows = [
+        [("⏳ Antrian PO GSuite (%s)" % n_reg, "po_queue:regular", "primary")],
+        [("⏳ Antrian PO GSuite X Pay (%s)" % n_gxp, "po_queue:gxp", "primary")],
+        [("<< Kembali", "preorder_list", "primary")],
+    ]
+    edit_nav(chat_id, message, "\n".join(lines),
+             reply_markup=inline_keyboard(rows), parse_mode="HTML")
+
+
+def show_po_queue_detail(chat_id, category, message=None):
+    """Detail antrean satu kategori (Sendy, 6 Des 2026 02:00 WIB).
+    category: 'regular' (PO Regular) atau 'gxp' (PO GXP).
+    PRIVASI: pembeli hanya melihat PO MILIKNYA SENDIRI (tanpa nama/
+    ID/jumlah orang lain). Admin (Sendy) melihat SEMUA PO menunggu
+    di kategori itu (pembeli sebagai tautan tg://user). Urutan FIFO
+    per produk+tipe (Regular) / per produk (GXP). Kalau panjang,
+    dipecah per ~3500 karakter (pola yang sama seperti daftar
+    dompet admin)."""
+    is_admin = (chat_id == ADMIN_CHAT_ID)
+    if category == "regular":
+        title = "Antri PO GSuite"
+        waiting = [o for o in load_orders()
+                   if o.get("status") == "preorder_waiting"
+                   and o.get("po_regular")]
+    else:
+        title = "Antri PO GSuite X Pay"
+        waiting = [o for o in load_orders()
+                   if o.get("status") == "preorder_waiting"
+                   and o.get("product") == "gxp_gpy"
+                   and not o.get("po_regular")]
+    waiting.sort(key=lambda x: (x.get("created_at") or 0,
+                                x.get("order_id") or ""))
+    if not is_admin:
+        waiting = [o for o in waiting
+                   if o.get("buyer_chat_id") == chat_id]
+    if not waiting:
+        if is_admin:
+            text = "%s\n\nTidak ada antrian di sini." % title
+        else:
+            text = ("%s\n\nKamu tidak punya antrian di sini." % title)
+        rows = []
+        if not is_admin:
+            rows.append([("⏳ Pre-Order (Regular + GXP)", "preorder_list", "primary")])
+        rows.append([("<< Kembali", "po_queue", "primary")])
+        edit_nav(chat_id, message, text,
+                 reply_markup=inline_keyboard(rows), parse_mode="HTML")
+        return
+    # Satu blok per PO: produk/jumlah + posisi FIFO + lama menunggu.
+    blocks = []
+    for o in waiting:
+        if category == "regular":
+            pos, total = po_regular_queue_position(o)
+            label = _po_product_label(o)
+        else:
+            pos, total = _po_gxp_position(o)
+            label = "%s - %s akun" % (
+                o.get("product_name") or "GSuite X Payment",
+                o.get("quantity") or 0)
+        wait = _po_wait_text(o.get("created_at"))
+        if is_admin:
+            buyer = o.get("buyer_username")
+            if buyer:
+                buyer_link = "<a href=\"tg://user?id=%s\">@%s</a>" % (
+                    o.get("buyer_chat_id"), buyer)
+            else:
+                buyer_link = "<a href=\"tg://user?id=%s\">chat %s</a>" % (
+                    o.get("buyer_chat_id"), o.get("buyer_chat_id"))
+            blocks.append("%s\n%s • Antrian ke-%s dari %s • menunggu %s" % (
+                buyer_link, label, pos, total, wait))
+        else:
+            blocks.append("◈ %s\nAntrian ke-%s dari %s • menunggu %s" % (
+                label, pos, total, wait))
+    head = "%s (%s antrian)" % (title, len(waiting))
+    # Pecah jadi beberapa pesan supaya tidak melebihi batas Telegram
+    # (pola daftar dompet admin); tombol Kembali di pesan terakhir.
+    msgs = []
+    cur = head
+    for blk in blocks:
+        if len(cur) + 2 + len(blk) > 3500 and cur != head:
+            msgs.append(cur)
+            cur = head + "\n\n" + blk
+        else:
+            cur = cur + "\n\n" + blk
+    if cur:
+        msgs.append(cur)
+    back_kb = inline_keyboard([[("<< Kembali", "po_queue", "primary")]])
+    for idx, m in enumerate(msgs):
+        if idx == 0:
+            edit_nav(chat_id, message, m,
+                     reply_markup=back_kb if len(msgs) == 1 else None,
+                     parse_mode="HTML")
+        elif idx == len(msgs) - 1:
+            send_message(chat_id, m, reply_markup=back_kb,
+                         parse_mode="HTML")
+        else:
+            send_message(chat_id, m, parse_mode="HTML")
+
+
 DUR_TO_PRODUCT = {"1": "regular_1d", "3": "regular_3d",
                   "7": "regular_7d", "35": "youtube_b_35d"}
 
@@ -7497,10 +7983,266 @@ DUR_TO_PRODUCT = {"1": "regular_1d", "3": "regular_3d",
 WEB_START_TO_DUR = {"web_1d": "1", "web_3d": "3", "web_7d": "7"}
 
 
-def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
+# ---------------- Pre-Order Regular (Sendy, 6 Des 2026) ----------------
+# Antrean PO di bot sendiri (API MM tidak punya PO Regular — hanya
+# gxp_gpy yang punya flag pre_order; POST /orders Regular sinkron,
+# stok habis = 409 out_of_stock, saldo tidak terpotong). Pembeli bayar
+# dulu saat stok habis, bot buatkan akun begitu stok kembali (sapuan
+# tiap 60 detik, FIFO per produk+tipe). Dipakai ulang: status
+# preorder_waiting + mesin fulfill biasa (_queue_fulfill).
+# GXP TIDAK disentuh: push/upsell GXP (STOCK_EMPTY_GXP_LINE/BUTTON,
+# tombol GXP di /start dan layar Order, harga dinamis, alur GXP) tetap
+# seperti semula — PO Regular hanya tambahan di sampingnya.
+PO_REGULAR_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d")
+PO_MENU_SUFFIX = " (bisa Pre-Order)"
+# Teks persis dari draf desain yang disetujui Sendy (bagian 5).
+PO_SUMMARY_WARN = (
+    "⚠️ Stok %s saat ini habis, kurang dari %s akun.\n"
+    "Pre-Order: bayar dulu, akun dikirim begitu stok kembali.\n"
+    "Uang kembali penuh ke dompet kalau kamu batalkan.")
+PO_SUMMARY_NOTE = (
+    "Pre-Order: bayar dulu, akun dikirim begitu stok kembali.\n"
+    "Uang kembali penuh ke dompet kalau kamu batalkan.")
+
+
+def _po_product_label(order):
+    """'Regular 7 Hari - 50 akun (Random)' untuk pesan PO."""
+    return "%s - %s akun (%s)" % (
+        order.get("product_name") or "GSuite",
+        order.get("quantity") or 0,
+        "Random" if (order.get("tipe") or "urut") == "acak" else "Urut")
+
+
+def _po_paid_amount(order):
+    """Jumlah yang dibayar pembeli untuk order PO (dipakai pesan antrean
+    + batal): saldo yang dipotong kalau bayar pakai saldo, kalau tidak
+    yang dibayar QRIS (karuhun_amount, termasuk kode unik) atau
+    manual_total."""
+    if order.get("paid_via_balance"):
+        return int(order.get("balance_paid") or order.get("manual_total") or 0)
+    return int(order.get("karuhun_amount") or order.get("manual_total") or 0)
+
+
+def po_committed_modal(exclude_order_id=None, before_created_at=None):
+    """Total modal (Rp) semua PO Regular yang menunggu (status
+    preorder_waiting + po_regular). Cadangan modal PO (Sendy, 6 Des
+    2026): saldo reseller yang bebas dipakai order baru = saldo live
+    - cadangan ini, supaya saldo yang dibutuhkan PO yang sudah dibayar
+    tidak dipakai order biasa yang masuk belakangan. exclude_order_id:
+    jangan hitung order ini. before_created_at: hanya hitung PO yang
+    dibuat SEBELUM waktu itu — order biasa hanya kalah prioritas dari
+    PO yang dibayar lebih dulu darinya, bukan dari PO yang datang
+    belakangan."""
+    total = 0
+    try:
+        for o in load_orders():
+            if o.get("status") != "preorder_waiting" or not o.get("po_regular"):
+                continue
+            if exclude_order_id and o.get("order_id") == exclude_order_id:
+                continue
+            if (before_created_at is not None
+                    and (o.get("created_at") or 0) >= before_created_at):
+                continue
+            total += int(o.get("modal_total") or 0)
+    except Exception:
+        return 0
+    return total
+
+
+def _available_reseller_balance():
+    """Saldo reseller yang bebas dipakai order baru: snapshot - cadangan
+    modal PO. None kalau snapshot belum diketahui (pemanggil pakai stok
+    MM apa adanya, seperti biasa)."""
+    bal = load_balance_snapshot()
+    if bal is None:
+        return None
+    return max(0, int(bal) - po_committed_modal())
+
+
+def po_regular_queue_position(order):
+    """(posisi, total) antrean PO Regular untuk produk+tipe order ini,
+    FIFO dari yang paling awal (created_at, lalu order_id)."""
+    try:
+        same = [o for o in load_orders()
+                if o.get("status") == "preorder_waiting" and o.get("po_regular")
+                and o.get("product") == order.get("product")
+                and (o.get("tipe") or "urut") == (order.get("tipe") or "urut")]
+        same.sort(key=lambda o: (o.get("created_at") or 0, o.get("order_id") or ""))
+        for i, o in enumerate(same, 1):
+            if o.get("order_id") == order.get("order_id"):
+                return i, len(same)
+    except Exception:
+        pass
+    return 1, 1
+
+
+def _set_po_regular_waiting(order):
+    """Tandai order PO Regular yang sudah dibayar dan masuk antrean:
+    status preorder_waiting + po_regular=True, kirim pesan antrean ke
+    pembeli (dengan tombol batalkan) + kabari admin. Idempoten: kalau
+    order sudah preorder_waiting, jangan kirim pesan dua kali. Balik
+    True kalau order sekarang di antrean."""
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh:
+        return False
+    if fresh.get("status") == "preorder_waiting" and fresh.get("po_regular"):
+        return True
+    if fresh.get("status") not in ("awaiting_payment_choice", "awaiting_admin",
+                                   "awaiting_ipaymu", "awaiting_karuhun",
+                                   "awaiting_2328"):
+        return False
+    fresh["status"] = "preorder_waiting"
+    fresh["po_regular"] = True
+    fresh["preorder_since"] = int(time.time())
+    fresh["api_error"] = ""
+    save_one_order(fresh)
+    pos, total = po_regular_queue_position(fresh)
+    label = _po_product_label(fresh)
+    send_message(fresh["buyer_chat_id"],
+                 "⏳ Pre-Order Diterima\n"
+                 "\n"
+                 "ID Pesanan: %s\n"
+                 "Produk: %s\n"
+                 "Total dibayar: %s\n"
+                 "\n"
+                 "Posisi antrean: %s dari %s untuk produk ini.\n"
+                 "Bot mengecek stok setiap beberapa menit. Begitu stok kembali,\n"
+                 "akun langsung dibuat dan dikirim ke sini.\n"
+                 "\n"
+                 "Kalau tidak mau menunggu, kamu bisa batalkan dan uang kembali\n"
+                 "penuh ke dompet." % (
+                     fresh["order_id"], label, rp(_po_paid_amount(fresh)),
+                     pos, total),
+                 reply_markup=inline_keyboard([
+                     [("❌ Batalkan Pre-Order",
+                       "po_cancel:%s" % fresh["order_id"], "danger")],
+                     [("⏳ Antri Pre-Order", "po_queue", "primary")],
+                 ]))
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "⏳ Order %s PRE-ORDER (%s, trx belum dibuat): menunggu stok kembali.\n"
+                     "Bot pantau otomatis, posisi antrean %s dari %s." % (
+                         fresh["order_id"], label, pos, total))
+    return True
+
+
+def _convert_paid_to_po(order):
+    """Ubah order yang SUDAH DIBAYAR jadi Pre-Order Regular karena
+    gagal di MM dengan out_of_stock (Pengaman Maintenance, Sendy
+    6 Des 2026 01:57 WIB): uang pembeli TIDAK dikredit ke dompet —
+    tetap dipegang untuk antrean, sapuan 60 detik yang sama akan
+    buatkan order MM begitu stok ready, akun langsung dikirim.
+    Kirim SATU pesan ke pembeli (teks konversi persis desain +
+    detail antrean + tombol Batalkan Pre-Order + tombol Antri
+    Pre-Order) + kabari admin. HANYA untuk out_of_stock; gagal
+    terminal lain tetap dikredit (aturan tanpa-retry). Balik True
+    kalau order sekarang di antrean."""
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh:
+        return False
+    if fresh.get("status") == "preorder_waiting" and fresh.get("po_regular"):
+        return True
+    if fresh.get("status") in ("done", "refunded", "cancelled",
+                               "delivery_failed"):
+        return False
+    fresh["status"] = "preorder_waiting"
+    fresh["po_regular"] = True
+    fresh["is_po"] = True
+    fresh["trx_id"] = None
+    fresh["preorder_since"] = int(time.time())
+    fresh["api_error"] = ""
+    save_one_order(fresh)
+    pos, total = po_regular_queue_position(fresh)
+    label = _po_product_label(fresh)
+    send_message(fresh["buyer_chat_id"],
+                 "Stok sedang habis, pesananmu otomatis jadi Pre-Order. "
+                 "Begitu stok ready, akun langsung dikirim. Batalkan kapan "
+                 "saja, uang kembali penuh ke dompet.\n"
+                 "\n"
+                 "ID Pesanan: %s\n"
+                 "Produk: %s\n"
+                 "Total dibayar: %s\n"
+                 "\n"
+                 "Posisi antrean: %s dari %s untuk produk ini." % (
+                     fresh["order_id"], label, rp(_po_paid_amount(fresh)),
+                     pos, total),
+                 reply_markup=inline_keyboard([
+                     [("❌ Batalkan Pre-Order",
+                       "po_cancel:%s" % fresh["order_id"], "danger")],
+                     [("⏳ Antri Pre-Order", "po_queue", "primary")],
+                 ]))
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "⏳ Order %s OTOMATIS JADI PRE-ORDER (%s): gagal di supplier karena stok habis, uang pembeli tetap dipegang untuk antrean.\n"
+                     "Bot pantau otomatis, posisi antrean %s dari %s." % (
+                         fresh["order_id"], label, pos, total))
+    return True
+
+
+def _po_back_to_waiting(order, reason=""):
+    """Kembalikan order PO ke antrean (preorder_waiting) setelah upaya
+    fulfill gagal karena stok/saldo — JANGAN dikredit (uang pembeli
+    tetap menunggu giliran, sama seperti aturan GXP: tidak pernah
+    kredit selagi masih processing). Balik True kalau order sekarang
+    di antrean."""
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh:
+        return False
+    if fresh.get("status") == "preorder_waiting":
+        return True
+    fresh["status"] = "preorder_waiting"
+    fresh["api_error"] = str(reason)[:200] if reason else ""
+    save_one_order(fresh)
+    return True
+
+
+def _po_alert_balance_once(order):
+    """Kabari admin SEKALI kalau PO sudah giliran tapi saldo reseller
+    kurang (draf desain bagian 5). Flag po_balance_warned di order
+    menjaga supaya tidak spam tiap sapuan; dibersihkan saat PO
+    berhasil diantrekan ke fulfill."""
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh or fresh.get("po_balance_warned"):
+        return False
+    fresh["po_balance_warned"] = True
+    save_one_order(fresh)
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "PO %s sudah giliran tapi saldo reseller kurang. "
+                     "PO tetap menunggu, topup dulu supaya bisa dibuatkan." % (
+                         order.get("order_id")))
+    return True
+
+
+def _send_po_done_opener(order):
+    """Pesan pembuka 'Pre-order kamu sudah jadi!' (draf desain bagian
+    5) — dikirim SEBELUM daftar akun standar, saat PO terpenuhi."""
+    send_message(order["buyer_chat_id"],
+                 "✅ Pre-order kamu sudah jadi!\n"
+                 "\n"
+                 "ID Pesanan: %s\n"
+                 "Produk: %s\n"
+                 "\n"
+                 "Akun kamu:" % (
+                     order.get("order_id"), _po_product_label(order)))
+
+
+def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False,
+                        tipe_label=None, tipe_switch_line=None,
+                        show_otomatis_note=False):
     """Teks ringkasan pesanan GSuite ala supplier. Total dihitung live
     (jumlah x harga jual). Domain Otomatis, Password acak otomatis,
-    gaya email Berurut/Acak ikut pengaturan pembeli."""
+    gaya email Berurut/Acak ikut pengaturan pembeli.
+    po_mode (Pre-Order Regular, Sendy 6 Des 2026): pilihan pembeli
+    habis, jadi ringkasan menampilkan peringatan PO (teks persis draf
+    desain) dan tombolnya Pre-Order, bukan Bayar.
+    tipe_label: label baris Tipe (misal "Random (otomatis)" kalau
+    Tipe Otomatis yang memilih). tipe_switch_line: baris pendek
+    pindah otomatis tebal-miring (kalimat persis Sendy) — tampil
+    setelah baris promo, dipisah SATU baris kosong kalau baris promo
+    ikut tampil (Sendy 6 Des 2026 01:43 WIB). show_otomatis_note:
+    sisipkan "Otomatis: bot pakai tipe yang stoknya ready." setelah
+    baris Tipe."""
     products = get_products(force=True)
     product_id = DUR_TO_PRODUCT.get(dur, "regular_1d")
     product = find_product(products, product_id)
@@ -7523,14 +8265,24 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
              "├ Jumlah: %s pcs" % qty,
              "├ ◈ Bonus: otomatis (tertera di struk)",
              "├ Durasi: %s hari" % dur,
-             "├ Tipe: %s" % ("Urut" if tipe == "urut" else "Random"),
+             "├ Tipe: %s" % (tipe_label or ("Urut" if tipe == "urut" else "Random")),
              "├ Domain: %s" % (html.escape(domain) if domain != "otomatis" else "Otomatis"),
              "└ Password: %s" % ("••••••••••" if password else "Acak (otomatis)"),
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
              "✦ Total Produk: %s" % rp(sell_total),
-             "<i>◈ Akun %s aktif %s hari. Tekan Bayar untuk membuat QRIS.</i>" % (paket, dur),
+             "<i>◈ Akun %s aktif %s hari. Tekan %s untuk %s.</i>" % (
+                 paket, dur, "Pre-Order" if po_mode else "Bayar",
+                 "lanjut ke pembayaran" if po_mode else "membuat QRIS"),
              "<i>* Fee payment akan ditampilkan di langkah berikutnya.</i>"]
+    if show_otomatis_note:
+        # Baris miring di bawah baris Tipe (preview 1): jelaskan
+        # Otomatis sekali saja, tanpa penjelasan tambahan lain.
+        for _i, _ln in enumerate(lines):
+            if _ln.startswith("├ Tipe:"):
+                lines.insert(_i + 1,
+                             "<i>Otomatis: bot pakai tipe yang stoknya ready.</i>")
+                break
     if is_new_user is None:
         is_new_user = promo10_is_new(chat_id)
     # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026;
@@ -7538,17 +8290,37 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None):
     # promo benar-benar berlaku untuk order ini — gerbang yang sama
     # seperti sell_price_for_user (Regular 1 Hari + 10 pcs + pengguna
     # baru). Pengguna baru di 1 Hari x 20 tidak lagi melihatnya.
+    _promo_shown = False
     if (product_id in PROMO10_PRODUCTS and qty == PROMO10_QTY
             and is_new_user):
         lines.append(PROMO10_LINE)
+        _promo_shown = True
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if product_id == "youtube_b_35d" or not avail:
         lines.append("⚠️ %s sedang maintenance, tidak bisa dibeli." % (
             html.escape(product.get("name")) if product else paket))
     elif (stock or 0) < qty:
-        lines.append("⚠️ Stok %s saat ini %s, kurang dari %s." % (
-            html.escape(product.get("name")) if product else "-", fmt_n(stock), qty))
+        if po_mode:
+            # Pre-Order Regular (Sendy, 6 Des 2026): teks persis draf desain.
+            lines.append(PO_SUMMARY_WARN % (
+                html.escape(product.get("name")) if product else paket, qty))
+        else:
+            lines.append("⚠️ Stok %s saat ini %s, kurang dari %s." % (
+                html.escape(product.get("name")) if product else "-", fmt_n(stock), qty))
+    elif po_mode:
+        # Stok katalog cukup, tapi KEDUA tipe kurang (batas belajar /
+        # saldo): PO tetap ditawarkan. Satu tipe kurang saja bukan PO
+        # lagi — Tipe Otomatis memindahkannya ke tipe satunya.
+        lines.append(PO_SUMMARY_NOTE)
+    if tipe_switch_line:
+        # Baris pindah otomatis (Sendy, 6 Des 2026 01:43 WIB): kalau
+        # baris promo ikut tampil, sisipkan SATU baris kosong di
+        # antara keduanya; kalau hanya baris pindah yang tampil,
+        # tidak perlu baris kosong tambahan.
+        if _promo_shown:
+            lines.append("")
+        lines.append(tipe_switch_line)
     return "\n".join(lines), product_id
 
 
@@ -7597,32 +8369,183 @@ def _default_order_dur(prefs):
     return "7"
 
 
-def _tipe_shortage_text(product_id, qty, tipe):
-    """Peringatan kalau tipe yang dipilih stoknya kurang untuk jumlah
-    yang diminta, sementara tipe lainnya cukup (Sendy 5 Des 2026).
-    Balik teks peringatan atau None. Tipe yang pendek tetap bisa
-    dipilih tapi gerbang bayar menolaknya; teks ini mengarahkan
-    pembeli ke tipe lain SEBELUM bayar."""
-    other = "acak" if tipe == "urut" else "urut"
+# ---------------- Tipe Otomatis (Sendy, 6 Des 2026) ----------------
+# TIPE di layar order Regular: Otomatis (default, paling atas),
+# Urut, Random. Otomatis = bot pilih tipe yang stoknya ready,
+# utamakan Urut, kalau habis pindah sendiri ke Random (dan
+# sebaliknya). Aturan yang sama berlaku kalau pembeli pilih manual
+# Urut/Random dan tipe itu habis: langsung pindah ke satunya.
+# Kalau tipe yang dipakai habis, order tetap jalan pakai tipe
+# satunya, cuma SATU baris pendek tebal-miring (kalimat persis
+# Sendy) — di ringkasan order DAN sebagai isi pesan bawah yang
+# terpisah. Peringatan panjang lama (_tipe_shortage_text) dan
+# pesan HABIS panjang (_stock_out_message + _other_available_text)
+# DIHAPUS 6 Des 2026: tidak ada lagi angka stok, sebutan durasi
+# lain, atau suruhan cek stok di pesan itu. Kalau KEDUA tipe habis:
+# tampil Habis + Pre-Order (PO Regular, bukan pesan panjang).
+TIPE_SWITCH_LINES = {
+    "urut": "<b><i>Akun Berurutan sedang habis, pindah ke Akun Random.</i></b>",
+    "acak": "<b><i>Akun Random sedang habis, pindah ke Akun Berurutan.</i></b>",
+}
+# CATATAN (Pengaman Maintenance, Sendy 6 Des 2026 01:57 WIB):
+# konversi order BELUM dibayar jadi PO di gerbang bayar DIHAPUS —
+# gerbang sekarang membatalkan order + tampilkan layar order (Habis
+# + tombol Pre-Order), pembeli yang menekan Pre-Order sendiri.
+# Konversi hanya untuk order SUDAH DIBAYAR yang gagal stok di MM:
+# _convert_paid_to_po (di bawah, bagian PO Regular).
+
+
+def _resolve_tipe(product, qty, selected, balance=None):
+    """Pilih tipe konkret untuk order Regular (Tipe Otomatis, Sendy
+    6 Des 2026). selected: 'otomatis' | 'urut' | 'acak' (pilihan
+    pembeli). Balik (tipe, switched_from): tipe = 'urut'/'acak'
+    yang stok efektifnya cukup, atau None kalau KEDUA tipe habis;
+    switched_from = tipe asal yang habis ('urut'/'acak') kalau
+    terjadi pindah, None kalau tidak pindah. Otomatis dan manual
+    Urut sama-sama utamakan Urut, kalau habis pindah ke Random;
+    manual Random utamakan Random, kalau habis pindah ke Urut.
+    Stok diukur dengan effective_stock per tipe (katalog + batas
+    belajar + saldo - cadangan PO). product None (katalog gagal
+    dimuat) -> tipe pilihan apa adanya, tanpa pindah."""
+    if product is None:
+        if selected == "acak":
+            return "acak", None
+        return "urut", None
+
+    def _enough(t):
+        try:
+            return effective_stock(product, balance, t) >= qty
+        except Exception:
+            return False
+
+    if selected == "acak":
+        first, second = "acak", "urut"
+    else:
+        first, second = "urut", "acak"
+    if _enough(first):
+        return first, None
+    if _enough(second):
+        return second, first
+    return None, None
+
+
+def _tipe_switch_line(switched_from):
+    """Satu baris pendek tebal-miring (kalimat persis Sendy, 6 Des
+    2026) untuk tipe yang habis. switched_from = tipe yang habis
+    ('urut'/'acak'), None kalau tidak ada pindah."""
+    return TIPE_SWITCH_LINES.get(switched_from or "")
+
+
+def _send_tipe_switch_line(chat_id, order, switched_from):
+    """Kirim baris pendek pindah otomatis sebagai pesan terpisah
+    (pesan bawah, preview 3). Hanya SATU kali per order: flag
+    tipe_switch_noted di order menjaga supaya gerbang bayar yang
+    lain (buat order + QRIS) tidak mengirim pesan yang sama dua
+    kali. Balik True kalau pesan dikirim."""
+    line = _tipe_switch_line(switched_from)
+    if not line or not order:
+        return False
+    if order.get("tipe_switch_noted"):
+        return False
+    order["tipe_switch_noted"] = True
     try:
-        product = find_product(get_products(), product_id)
-        if not product:
-            return None
-        balance = load_balance_snapshot()
-        if effective_stock(product, balance, tipe) >= qty:
-            return None
-        theirs = effective_stock(product, balance, other)
-        if theirs < qty:
-            return None
-        # Teks disetujui Sendy 5 Des 2026 12:38 WIB: nama tipe KAPITAL,
-        # miring + tanda petik, dua spasi setelah nama tipe pertama.
-        return ("⚠️ Stok <i>\"%s\"</i>  kurang untuk %s akun, coba tipe "
-                "<i>\"%s\"</i> (stok %s akun). Sama bagusnya" % (
-                    "URUT" if tipe == "urut" else "RANDOM", fmt_n(qty),
-                    "RANDOM" if other == "acak" else "URUT", fmt_n(theirs)))
-    except Exception as e:
-        log("tipe shortage check gagal: %s" % e)
-        return None
+        save_one_order(order)
+    except Exception:
+        pass
+    send_message(chat_id, line)
+    return True
+
+
+# ---------------- Pengaman Maintenance ala MM (Sendy, 6 Des 2026) ----------------
+# Pembeli TIDAK BOLEH bisa bayar kalau stok kosong (contoh bot MM:
+# tekan beli saat stok habis -> popup "Regular B sedang maintenance!"
+# dan tidak bisa bayar). Di semua gerbang bayar, kalau produk
+# maintenance (stok habis untuk jumlah yang diminta), jawab callback
+# dengan popup ALERT (answerCallbackQuery show_alert=True, harus
+# ditekan OK) + tampilkan layar order (Habis + tombol Pre-Order).
+# Callback query yang sedang diproses disimpan per thread, karena
+# gerbang dipanggil dari handle_callback di thread yang sama.
+MAINTENANCE_POPUP_TEXT = (
+    "Stok %s sedang habis. Silakan Pre-Order, akun dikirim begitu stok ready.")
+_CURRENT_CALLBACK_QUERY = threading.local()
+
+
+def _set_current_callback_query_id(qid):
+    """Simpan id callback query yang sedang diproses di thread ini.
+    Mengikat query baru otomatis menandai BELUM dijawab — jawaban
+    tepat satu kali berlaku per callback query, bukan per thread."""
+    _CURRENT_CALLBACK_QUERY.query_id = qid
+    _CURRENT_CALLBACK_QUERY.answered = False
+
+
+def _current_callback_query_id():
+    return getattr(_CURRENT_CALLBACK_QUERY, "query_id", None)
+
+
+def _reset_callback_answered():
+    """Tandai callback query aktif sebagai BELUM dijawab (awal tiap
+    handle_callback)."""
+    _CURRENT_CALLBACK_QUERY.answered = False
+
+
+def _callback_answered():
+    return bool(getattr(_CURRENT_CALLBACK_QUERY, "answered", False))
+
+
+def _answer_callback_once(text=None, show_alert=False):
+    """Jawab callback query aktif TEPAT SATU KALI. Telegram hanya
+    menerima satu jawaban per callback_query_id; jawaban kedua gagal
+    400 'query is too old...'. Mana pun yang terpanggil duluan (popup
+    alert maintenance atau jawaban polos) menang, yang lain diam.
+    Balik True kalau Telegram menerima jawaban."""
+    if _callback_answered():
+        return False
+    qid = _current_callback_query_id()
+    if not qid:
+        return False
+    _CURRENT_CALLBACK_QUERY.answered = True
+    payload = {"callback_query_id": qid}
+    if text is not None:
+        payload["text"] = text
+    if show_alert:
+        payload["show_alert"] = True
+    try:
+        res = tg_call("answerCallbackQuery", payload)
+    except Exception:
+        return False
+    return bool((res or {}).get("ok"))
+
+
+def _answer_callback_plain_once():
+    """Jawaban polos sekali (tutup spinner) — dipakai sebagai jaring
+    pengaman di akhir cabang bayar, kalau popup maintenance belum
+    menjawab callback ini."""
+    return _answer_callback_once()
+
+
+def _answer_maintenance_popup(product_name):
+    """Jawab callback aktif dengan popup alert maintenance ala MM.
+    Balik True kalau popup terkirim, False kalau tidak ada callback
+    aktif atau callback sudah dijawab (pemanggil tampilkan layar
+    Habis + Pre-Order saja, tanpa popup). Kegagalan jawab diabaikan
+    — layar tetap tampil sebagai fallback, pembeli tidak pernah
+    dibiarkan tanpa opsi Pre-Order."""
+    text = MAINTENANCE_POPUP_TEXT % (product_name or "Produk")
+    return _answer_callback_once(text, show_alert=True)
+
+
+def _show_order_screen_for_order(chat_id, order):
+    """Tampilkan layar order (Habis + tombol Pre-Order) untuk order
+    yang dibatalkan gerbang karena stok habis. Durasi + tipe diambil
+    dari order (draft sudah dibersihkan saat order dibuat, jadi tidak
+    bisa dibaca dari state). show_gsuite_order menyimpan draft lagi,
+    jadi tombol Pre-Order di layar itu langsung berfungsi."""
+    _dur_map = {"regular_1d": "1", "regular_3d": "3", "regular_7d": "7"}
+    dur = _dur_map.get(order.get("product") or "")
+    if not dur:
+        return
+    show_gsuite_order(chat_id, qty=int(order.get("quantity") or 0),
+                      dur=dur, tipe=order.get("tipe") or "otomatis")
 
 
 def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
@@ -7634,15 +8557,20 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         if draft.get("product") in DUR_TO_PRODUCT.values():
             qty = draft.get("quantity") or DEFAULT_GSUITE_QTY
             dur = dur or draft.get("dur") or _default_order_dur(prefs)
-            tipe = tipe or draft.get("tipe") or prefs.get("tipe") or "urut"
+            tipe = tipe or draft.get("tipe") or prefs.get("tipe") or "otomatis"
         else:
             qty = DEFAULT_GSUITE_QTY
             dur = dur or _default_order_dur(prefs)
-            tipe = tipe or prefs.get("tipe") or "urut"
+            tipe = tipe or prefs.get("tipe") or "otomatis"
     if dur is None:
         dur = _default_order_dur(prefs)
     if tipe is None:
-        tipe = prefs.get("tipe") or "urut"
+        tipe = prefs.get("tipe") or "otomatis"
+    # Tipe Otomatis (Sendy, 6 Des 2026): YouTube B (dur 35) tidak
+    # punya pilihan tipe — normalkan Otomatis ke Urut (default lama)
+    # supaya alurnya persis seperti sebelum fitur ini.
+    if dur == "35" and tipe == "otomatis":
+        tipe = "urut"
     # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026):
     # 10 pcs TIDAK ADA di 3/7 Hari: draft berisi 10 di durasi 3/7
     # PINDAH ke 1 Hari dengan jumlah tetap 10 (promo untuk pengguna
@@ -7655,14 +8583,44 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         dur = "1"
     if qty == PROMO10_QTY and dur in PROMO10_DURS and not is_new_user:
         qty = PROMO10_FALLBACK_QTY
-    text, product_id = gsuite_summary_text(chat_id, qty, dur, tipe,
-                                           is_new_user=is_new_user)
-    # Peringatan tipe (Sendy 5 Des 2026): batas belajar satu tipe
-    # tidak lagi mengunci menu — tipe yang pendek diblokir di sini,
-    # SEBELUM bayar, dengan teks yang mengarahkan ke tipe lain.
-    _tipe_warn = _tipe_shortage_text(product_id, qty, tipe)
-    if _tipe_warn:
-        text += "\n" + _tipe_warn
+    # Pre-Order Regular (Sendy, 6 Des 2026) + Tipe Otomatis: kalau
+    # pilihan pembeli habis — stok katalog kurang dari jumlah, ATAU
+    # KEDUA tipe kurang (satu tipe kurang saja PINDAH ke satunya,
+    # bukan Pre-Order) — tombol Bayar diganti tombol Pre-Order.
+    # Hanya Regular 1/3/7 Hari; produk dijeda / maintenance tidak
+    # ikut (ordernya ditolak di create).
+    # selected = pilihan pembeli (otomatis/urut/acak, disimpan di
+    # draft); resolved = tipe konkret yang dipakai order.
+    _po_mode = False
+    _po_pid = DUR_TO_PRODUCT.get(dur)
+    _selected_tipe = tipe
+    _resolved_tipe = tipe if tipe in ("urut", "acak") else "urut"
+    _switch_line = None
+    if _po_pid in PO_REGULAR_PRODUCTS:
+        _po_prod = find_product(get_products(), _po_pid)
+        if (_po_prod and _po_prod.get("available")
+                and not is_paused(_po_pid)):
+            _po_bal = _available_reseller_balance()
+            _resolved_tipe, _switched_from = _resolve_tipe(
+                _po_prod, qty, _selected_tipe, _po_bal)
+            if _switched_from:
+                _switch_line = _tipe_switch_line(_switched_from)
+            if ((_po_prod.get("stock") or 0) < qty
+                    or _resolved_tipe is None):
+                _po_mode = True
+    _display_tipe = (_resolved_tipe if _resolved_tipe is not None
+                     else (_selected_tipe if _selected_tipe in ("urut", "acak")
+                           else "urut"))
+    if _selected_tipe == "otomatis":
+        _tipe_label = "%s (otomatis)" % (
+            "Urut" if _display_tipe == "urut" else "Random")
+    else:
+        _tipe_label = "Urut" if _display_tipe == "urut" else "Random"
+    text, product_id = gsuite_summary_text(
+        chat_id, qty, dur, _display_tipe, is_new_user=is_new_user,
+        po_mode=_po_mode, tipe_label=_tipe_label,
+        tipe_switch_line=_switch_line,
+        show_otomatis_note=(_selected_tipe == "otomatis"))
     # Promo 10 pcs is live on this screen exactly when the promo price
     # applies (regular_1d + 10 pcs + new user, same gate as
     # sell_price_for_user). Baris upsell 7 Hari (💡) DIHAPUS dari layar
@@ -7699,16 +8657,31 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # SATU BARIS PENUH transparan di bawah Bayar. Merah TIDAK dipakai
     # di layar ini (khusus Batalkan saja).
     pay_total = sell_price_for_user(product_id, qty, chat_id) * qty
-    tipe_row = [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut",
-                 "success" if tipe == "urut" else "primary"),
-                ("✓ Random" if tipe == "acak" else "Random", "otipe:acak",
-                 "success" if tipe == "acak" else "primary")]
+    # TIPE (Sendy, 6 Des 2026): Otomatis paling atas (default, hijau
+    # terpilih), Urut + Random di bawahnya (preview 1). Pilihan yang
+    # tampil hijau = pilihan pembeli (selected), bukan tipe hasil
+    # resolusi. YouTube B tetap dua tombol lama (tanpa Otomatis).
+    _urut_btn = (("✓ Urut" if _selected_tipe == "urut" else "Urut"),
+                 "otipe:urut",
+                 "success" if _selected_tipe == "urut" else "primary")
+    _acak_btn = (("✓ Random" if _selected_tipe == "acak" else "Random"),
+                 "otipe:acak",
+                 "success" if _selected_tipe == "acak" else "primary")
+    if _po_pid in PO_REGULAR_PRODUCTS:
+        tipe_rows = [[("✓ Otomatis" if _selected_tipe == "otomatis" else "Otomatis",
+                       "otipe:otomatis",
+                       "success" if _selected_tipe == "otomatis" else "primary")],
+                     [_urut_btn, _acak_btn]]
+    else:
+        tipe_rows = [[_urut_btn, _acak_btn]]
     rows = [[("📦 ── JUMLAH ──", "noop")],
             qrow[:3], qrow[3:],
             [("⏱ ── DURASI ──", "noop")],
             dur_row,
             [("🔀 ── TIPE ──", "noop")],
-            tipe_row,
+            *tipe_rows,
+            [("⏳ Pre-Order • %s" % rp(pay_total), "po_bayar", "success")]
+            if _po_mode else
             [("✦ Bayar • %s" % rp(pay_total), "bayar", "success")],
             [("« Kembali", "order")]]
     # Baris 35 Hari hanya untuk workspace YouTube B; supplier tidak
@@ -7942,13 +8915,18 @@ def show_payment_choice(chat_id, order, orders):
     if _bal >= _charge and _charge > 0:
         balance_block += ("\n💰 Bayar pakai Saldo — %s (langsung diproses, tanpa QRIS)" % rp(_charge))
         balance_row = [("💰 Bayar pakai Saldo — %s" % rp(_charge), "pay:balance:%s" % order_id, "success")]
+    # Pre-Order Regular (Sendy, 6 Des 2026): teks persis draf desain.
+    _po_block = ""
+    if order.get("is_po"):
+        _po_block = ("\n\nPRE-ORDER: akun belum ada, bot antrekan dulu.\n"
+                     "Begitu stok kembali, akun langsung dibuat dan dikirim ke sini.")
     text = ("✦ Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
-            "Produk: %s - %s akun\n"
+            "Produk: %s - %s akun%s\n"
             "\n"
             "%s%s%s%s" % (
-                order_id, order.get("product_name"), order.get("quantity"),
+                order_id, order.get("product_name"), order.get("quantity"), _po_block,
                 auto_block, manual_block, crypto_line, balance_block))
     rows = [auto_row]
     if balance_row:
@@ -7965,56 +8943,11 @@ def show_payment_choice(chat_id, order, orders):
         save_orders(orders)
 
 
-def _other_available_text(products, exclude_pid):
-    """Teks produk lain yang masih tersedia (stok efektif > 0, sudah
-    dibatasi saldo) untuk pesan HABIS (review 2 Des 2026): pembeli
-    yang mau produk habis langsung tahu alternatifnya, misal
-    'Tapi 1 Hari masih ada 917 akun.' Kosong kalau tidak ada alternatif."""
-    if not products:
-        return ""
-    try:
-        balance = load_balance_snapshot()
-    except Exception:
-        balance = None
-    # Minimum order per produk (Sendy 4 Des 2026): jangan sarankan
-    # produk yang stoknya di atas 0 tapi di bawah minimum order
-    # (misal Hotmail 103 akun padahal minimum 200) — pembeli tidak
-    # bisa membelinya.
-    _MIN_QTY = {"regular_1d": MIN_GSUITE_QTY, "regular_3d": MIN_GSUITE_QTY,
-                "regular_7d": MIN_GSUITE_QTY, "hotmail": MIN_HOTMAIL_QTY}
-    parts = []
-    for pid, label in (("regular_1d", "1 Hari"), ("regular_3d", "3 Hari"),
-                       ("regular_7d", "7 Hari"), ("hotmail", "Hotmail")):
-        if pid == exclude_pid:
-            continue
-        p = find_product(products, pid)
-        if p is None or not p.get("available"):
-            continue
-        try:
-            st = effective_stock(p, balance)
-        except Exception:
-            st = 0
-        if st and st >= _MIN_QTY.get(pid, 0):
-            parts.append("%s masih ada %s akun" % (label, fmt_n(st)))
-    if not parts:
-        return ""
-    return "Tapi " + ", ".join(parts) + "."
-
-
-def _stock_out_message(product_name, stock, min_qty, alt_txt, tipe=None):
-    """Pesan stok habis untuk pembeli (Sendy 4 Des 2026): sebut angka
-    stok DAN minimum order supaya pembeli paham kenapa 'habis' padahal
-    angkanya bukan 0 (misal stok 9 < minimum order 10). Kalau tipenya
-    diketahui dan itu yang habis, sebut tipenya supaya pembeli tahu
-    dia bisa coba tipe yang lain."""
-    _tipe_txt = ""
-    if tipe == "urut":
-        _tipe_txt = " (tipe Berurut)"
-    elif tipe == "acak":
-        _tipe_txt = " (tipe Acak)"
-    return ("%s%s sedang HABIS (stok %s, minimum order %s).%s\n"
-            "Coba paket lain atau cek /stok lagi nanti." % (
-                product_name, _tipe_txt, fmt_n(stock), fmt_n(min_qty), alt_txt))
+# _other_available_text dan _stock_out_message DIHAPUS 6 Des 2026
+# (Tipe Otomatis + PO Regular, Sendy): pesan HABIS panjang yang
+# mereka hasilkan diganti baris pendek pindah otomatis (satu tipe
+# habis) dan Habis + Pre-Order (produk habis). Tidak ada pemakai
+# tersisa di kode.
 
 
 def show_dynamic_qris(chat_id, order, orders):
@@ -8042,34 +8975,70 @@ def show_dynamic_qris(chat_id, order, orders):
         return False
     # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
     # gerbang stok dilewati (saldo sudah dicek saat tekan Bayar).
-    _min_qty = MIN_HOTMAIL_QTY if product_id == "hotmail" else MIN_GSUITE_QTY
-    if not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < quantity):
-        _alt = _other_available_text(products, product_id)
-        _alt_txt = (" " + _alt) if _alt else ""
-        send_message(chat_id, _stock_out_message(
-            product.get("name") or product_name, product.get("stock") or 0,
-            _min_qty, _alt_txt))
+    # Pre-Order Regular (Sendy, 6 Des 2026): gerbang stok JUGA dilewati
+    # — PO memang dibuat untuk bayar saat stok habis.
+    # Pesan HABIS panjang DIHAPUS 6 Des 2026. Pengaman Maintenance
+    # (Sendy, 6 Des 2026 01:57 WIB): kalau stok habis mendadak setelah
+    # layar bayar, order TIDAK dibuatkan QRIS dan TIDAK diubah jadi
+    # PO otomatis — order dibatalkan, popup alert ala MM, layar order
+    # tampil ulang (Habis + tombol Pre-Order). Pembeli yang mau PO
+    # menekan tombol Pre-Order sendiri. Pemanggil (pay:auto: /
+    # karuhun:regen:) melihat status cancelled dan diam (tidak kirim
+    # pesan generik), jadi layar order adalah satu-satunya yang tampil.
+    _is_po = bool(order.get("is_po"))
+    if not _is_po and not product.get("available"):
+        send_message(chat_id, "⚠️ %s sedang maintenance, tidak bisa dibeli." % (
+            product.get("name") or product_name))
+        order["status"] = "cancelled"
+        save_orders(orders)
+        if product_id in PO_REGULAR_PRODUCTS:
+            _show_order_screen_for_order(chat_id, order)
+        return False
+    if not _is_po and not product.get("pre_order") and (product.get("stock") or 0) < quantity:
+        if product_id in PO_REGULAR_PRODUCTS:
+            _answer_maintenance_popup(product.get("name") or product_name)
+            order["status"] = "cancelled"
+            save_orders(orders)
+            _show_order_screen_for_order(chat_id, order)
+            return False
+        send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % (
+            product.get("name") or product_name))
         order["status"] = "cancelled"
         save_orders(orders)
         return False
     # Batas stok belajar per tipe (Sendy 4 Des 2026): katalog bisa
     # menampilkan stok yang cukup, tapi tipe yang dipilih pembeli
     # (Berurut/Acak) stoknya lebih kecil dari jumlah yang diminta.
-    # Gerbang ini yang melindungi pembeli itu — tampilan menu memakai
-    # batas paling besar supaya tipe yang masih bisa order tidak
-    # tertahan.
-    if not product.get("pre_order"):
+    # Pre-Order Regular: dilewati juga (alasan di atas).
+    # Tipe Otomatis (Sendy, 6 Des 2026): kalau tipe yang dipilih
+    # habis, PINDAH ke satunya + SATU baris pendek (sekali per
+    # order), lanjut buat QRIS. Kalau kedua tipe habis (Regular):
+    # ubah jadi Pre-Order, bukan batalkan.
+    if not _is_po and not product.get("pre_order"):
         _ceiling = get_stock_ceiling(product_id, order.get("tipe"),
                                      catalog_stock=product.get("raw_stock"))
         if _ceiling is not None and _ceiling < quantity:
-            _alt = _other_available_text(products, product_id)
-            _alt_txt = (" " + _alt) if _alt else ""
-            send_message(chat_id, _stock_out_message(
-                product.get("name") or product_name, _ceiling,
-                _min_qty, _alt_txt, order.get("tipe")))
-            order["status"] = "cancelled"
-            save_orders(orders)
-            return False
+            _resolved, _switched = _resolve_tipe(
+                product, quantity, order.get("tipe") or "urut", None)
+            if _resolved is not None:
+                if _switched:
+                    order["tipe"] = _resolved
+                    save_one_order(order)
+                    _send_tipe_switch_line(chat_id, order, _switched)
+            elif product_id in PO_REGULAR_PRODUCTS:
+                # Pengaman Maintenance: kedua tipe habis — popup +
+                # batalkan + layar order (Habis + Pre-Order).
+                _answer_maintenance_popup(product.get("name") or product_name)
+                order["status"] = "cancelled"
+                save_orders(orders)
+                _show_order_screen_for_order(chat_id, order)
+                return False
+            else:
+                send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % (
+                    product.get("name") or product_name))
+                order["status"] = "cancelled"
+                save_orders(orders)
+                return False
     if KARUHUN_ENABLED:
         return show_karuhun_qris(chat_id, order, orders)
     pay_total = order.get("pay_total") or order.get("sell_total") or 0
@@ -8516,13 +9485,19 @@ def crypto_qr_image_local(address, order_id):
         return None
 
 
-def _crypto_stock_gate(chat_id, order):
+def _crypto_stock_gate(chat_id, order, orders=None):
     """Gerbang stok live untuk crypto (audit 2 Des 2026, T13): sama
     seperti show_dynamic_qris — get_products(force=True) + available +
-    stock (dibatasi saldo) >= quantity. Gagal -> order dibatalkan,
-    pembeli dikabari HABIS, balik False. Tanpa gerbang ini pembeli
+    stock (dibatasi saldo) >= quantity. Tanpa gerbang ini pembeli
     crypto bisa bayar untuk stok yang sudah habis (modal hangus di
-    2328, refund manual)."""
+    2328, refund manual). Pesan HABIS panjang DIHAPUS 6 Des 2026
+    (Tipe Otomatis + PO Regular). Pengaman Maintenance (Sendy,
+    6 Des 2026 01:57 WIB): Regular yang stoknya habis — popup alert
+    ala MM + order dibatalkan + layar order tampil ulang (Habis +
+    tombol Pre-Order). Maintenance / produk tanpa PO: pesan pendek +
+    order dibatalkan. Pre-Order (is_po): gerbang dilewati."""
+    if order.get("is_po"):
+        return True
     products = get_products(force=True)
     if products is None:
         send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
@@ -8530,17 +9505,26 @@ def _crypto_stock_gate(chat_id, order):
     product = find_product(products, order.get("product"))
     if product is not None:
         product["stock"] = effective_stock(product, load_balance_snapshot())
-    if not product or not product.get("available") \
-            or (product.get("stock") or 0) < (order.get("quantity") or 0):
+    if not product or not product.get("available"):
         order["status"] = "cancelled"
         save_one_order(order)
-        _alt = _other_available_text(products, order.get("product"))
-        _alt_txt = (" " + _alt) if _alt else ""
-        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s "
-                     "Coba paket lain atau cek /stok lagi nanti." % (
-                         order.get("product_name") or "Produk",
-                         (product or {}).get("stock") or 0,
-                         order.get("quantity") or 0, _alt_txt))
+        send_message(chat_id, "⚠️ %s sedang maintenance, tidak bisa dibeli." % (
+            (product or {}).get("name") or order.get("product_name") or "Produk"))
+        if order.get("product") in PO_REGULAR_PRODUCTS:
+            _show_order_screen_for_order(chat_id, order)
+        return False
+    if (product.get("stock") or 0) < (order.get("quantity") or 0):
+        if order.get("product") in PO_REGULAR_PRODUCTS:
+            _answer_maintenance_popup(
+                product.get("name") or order.get("product_name") or "Produk")
+            order["status"] = "cancelled"
+            save_one_order(order)
+            _show_order_screen_for_order(chat_id, order)
+            return False
+        order["status"] = "cancelled"
+        save_one_order(order)
+        send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % (
+            order.get("product_name") or "Produk"))
         return False
     return True
 
@@ -8553,7 +9537,10 @@ def show_crypto_choices(chat_id, order, orders):
     cara bayar)."""
     order_id = order["order_id"]
     # Gerbang stok live (T13): jangan tawarkan crypto kalau stok habis.
-    if not _crypto_stock_gate(chat_id, order):
+    # Kalau gerbang membatalkan order (Pengaman Maintenance: popup +
+    # layar order Habis + Pre-Order), cukup berhenti, tanpa pesan
+    # tambahan.
+    if not _crypto_stock_gate(chat_id, order, orders):
         return False
     choice_id = order.get("qris_buttons_message_id")
     if choice_id:
@@ -8610,8 +9597,11 @@ def show_crypto_payment(chat_id, order, orders, choice_key):
     order_id = order["order_id"]
     product_name = order.get("product_name") or "GSuite"
     quantity = order.get("quantity") or 0
-    # Gerbang stok live (T13).
-    if not _crypto_stock_gate(chat_id, order):
+    # Gerbang stok live (T13). Kalau gerbang membatalkan order
+    # (Pengaman Maintenance: popup + layar order Habis + Pre-Order),
+    # balik False — pemanggil melihat status cancelled dan diam
+    # (tidak kirim pesan fallback crypto).
+    if not _crypto_stock_gate(chat_id, order, orders):
         return False
     # Jangan ganti jaringan kalau invoice live sudah ada (T14):
     # tampilkan ulang invoice yang sudah ada.
@@ -8747,7 +9737,12 @@ _BALANCE_STALE_ALERT_AT = [0]
 BALANCE_STALE_SECONDS = 600
 
 
-def create_order_and_show_qris(chat_id, username):
+def create_order_and_show_qris(chat_id, username, is_po=False):
+    """Buat order lalu tampilkan pilihan cara bayar. is_po=True kalau
+    pembeli menekan tombol Pre-Order (PO Regular, Sendy 6 Des 2026):
+    gerbang stok + saldo dilewati, order masuk antrean PO setelah
+    bayar. Kalau stok ternyata cukup, PO berubah jadi order biasa
+    (beli langsung kalau stok ada, PO kalau habis)."""
     draft = get_state(chat_id).get("draft") or {}
     product_id = draft.get("product")
     quantity = draft.get("quantity")
@@ -8795,57 +9790,126 @@ def create_order_and_show_qris(chat_id, username):
         send_message(chat_id, QTY10_ONLY_1D_MSG)
         show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
                           dur=draft.get("dur") or "7",
-                          tipe=draft.get("tipe") or "urut")
+                          tipe=draft.get("tipe") or "otomatis")
         return
     # Promo 10 pcs (Sendy, 2 Des 2026): pertahanan terakhir. 10 pcs
     # hanya untuk pengguna baru; kalau pembeli yang sudah pernah order
     # selesai lolos sampai sini (mis. keyboard lama), tolak dan
     # tampilkan lagi layar jumlah tanpa 10, JANGAN buat order.
+    # Pre-Order (Sendy, 6 Des 2026 01:53 WIB): gerbang penolakan ini
+    # TIDAK berlaku untuk PO — pengguna lama BOLEH Pre-Order 10 pcs,
+    # harganya NORMAL Rp200/akun (bukan promo); harga promo Rp190
+    # hanya untuk pengguna baru / modularbase, dihitung helper yang
+    # sama (sell_price_for_user). Jadi PO tidak pernah ditolak di
+    # sini, hanya harganya yang ikut gerbang promo.
     if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
-            and not promo10_is_new(chat_id)):
+            and not promo10_is_new(chat_id) and not is_po):
         send_message(chat_id, PROMO10_REJECT_MSG)
         show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
                           dur=draft.get("dur") or "7",
-                          tipe=draft.get("tipe") or "urut")
+                          tipe=draft.get("tipe") or "otomatis")
         return
     if is_paused(product_id):
         send_message(chat_id, "⏸ %s sedang dijeda oleh admin, belum bisa dibeli.\n"
                      "Coba lagi nanti atau cek paket lain." % product.get("name"))
         return
-    # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
-    # gerbang stok dilewati; saldo live dicek di bawah (modal x jumlah).
-    if not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < quantity):
-        _alt = _other_available_text(products, product_id)
-        _alt_txt = (" " + _alt) if _alt else ""
-        send_message(chat_id, "%s sedang HABIS (stok live %s, kamu minta %s).%s\n"
-                     "Coba paket lain atau cek /stok lagi nanti." % (
-                         product.get("name"), product.get("stock"), quantity, _alt_txt))
-        return
-    # Gerbang per tipe (review 4 Des 2026): stok di atas adalah max
-    # lintas tipe, jadi order Berurut bisa lolos padahal tipe Urut
-    # stoknya kurang. Cek tipe pembeli sendiri SEBELUM order dibuat —
-    # jangan sampai pembeli sampai ke layar bayar untuk stok yang
-    # tidak ada. (Gerbang yang sama ada di show_dynamic_qris dan
-    # pay_with_balance sebagai pertahanan kedua dan ketiga.)
     prefs = get_prefs(chat_id)
-    if not product.get("pre_order"):
-        _tipe = draft.get("tipe") or prefs.get("tipe") or "urut"
-        _eff_tipe = effective_stock(product, None, _tipe)
-        if _eff_tipe < quantity:
-            _alt = _other_available_text(products, product_id)
-            _alt_txt = (" " + _alt) if _alt else ""
-            send_message(chat_id, _stock_out_message(
-                product.get("name") or product_id, _eff_tipe, min_qty,
-                _alt_txt, _tipe))
+    # Tipe Otomatis + Pre-Order Regular (Sendy, 6 Des 2026): pesan
+    # HABIS panjang DIHAPUS — tidak ada lagi angka stok, "minimum
+    # order", sebutan durasi lain, atau suruhan cek stok.
+    # - Produk maintenance: tolak dengan pesan pendek.
+    # - Produk habis (stok katalog < jumlah): kalau PO, lanjut
+    #   (gerbang dilewati, PO memang bayar dulu); kalau bukan PO,
+    #   tampilkan lagi layar order (tombolnya sudah Pre-Order),
+    #   TANPA pesan baru. Hotmail (tanpa PO): pesan pendek.
+    # - Satu tipe habis: pindah otomatis ke satunya + SATU baris
+    #   pendek tebal-miring sebagai pesan bawah (sekali per order).
+    # - Kedua tipe habis: sama seperti produk habis (PO / layar order).
+    _is_po_regular = bool(is_po) and product_id in PO_REGULAR_PRODUCTS
+    if not product.get("available"):
+        send_message(chat_id, "⚠️ %s sedang maintenance, tidak bisa dibeli." % (
+            product.get("name") or product_id))
+        return
+    if not product.get("pre_order") and (product.get("stock") or 0) < quantity:
+        if _is_po_regular:
+            pass  # PO: gerbang stok dilewati
+        elif product_id in PO_REGULAR_PRODUCTS:
+            # Pengaman Maintenance (Sendy, 6 Des 2026 01:57 WIB):
+            # popup alert ala MM + layar order tampil ulang (Habis +
+            # tombol Pre-Order). Order TIDAK dibuat, pembeli tidak
+            # bisa bayar untuk stok yang tidak ada.
+            _answer_maintenance_popup(product.get("name") or product_id)
+            show_gsuite_order(chat_id, qty=quantity,
+                              dur=draft.get("dur") or "7",
+                              tipe=draft.get("tipe") or "otomatis")
             return
+        else:
+            send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % (
+                product.get("name") or product_id))
+            return
+    # Gerbang per tipe: stok katalog adalah max lintas tipe, jadi
+    # order Berurut bisa lolos padahal tipe Urut stoknya kurang.
+    # Sekarang bukan ditolak — Tipe Otomatis memindahkan ke tipe
+    # satunya (gerbang yang sama ada di show_dynamic_qris dan
+    # pay_with_balance sebagai pertahanan kedua dan ketiga).
+    _selected_tipe = draft.get("tipe") or prefs.get("tipe") or "otomatis"
+    _resolved_tipe = _selected_tipe
+    _switched_from = None
+    if not product.get("pre_order"):
+        _resolved_tipe, _switched_from = _resolve_tipe(
+            product, quantity, _selected_tipe, _available_reseller_balance())
+        if _resolved_tipe is None:
+            if _is_po_regular:
+                pass  # PO: kedua tipe habis, tetap antre
+            elif product_id in PO_REGULAR_PRODUCTS:
+                # Pengaman Maintenance (Sendy, 6 Des 2026 01:57 WIB):
+                # kedua tipe habis = produk maintenance untuk jumlah
+                # ini. Popup alert ala MM + layar order tampil ulang
+                # (Habis + tombol Pre-Order). Order TIDAK dibuat.
+                _answer_maintenance_popup(product.get("name") or product_id)
+                show_gsuite_order(chat_id, qty=quantity,
+                                  dur=draft.get("dur") or "7",
+                                  tipe=draft.get("tipe") or "otomatis")
+                return
+            else:
+                send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % (
+                    product.get("name") or product_id))
+                return
+        elif _switched_from:
+            # Pindah otomatis: kirim baris pendek sekali (pesan
+            # bawah); order yang dibuat menandai sudah dikabari
+            # supaya gerbang QRIS tidak mengirimnya dua kali.
+            send_message(chat_id, _tipe_switch_line(_switched_from))
+    # PO jadi order biasa kalau stok ternyata cukup (Sendy, 6 Des
+    # 2026 01:30 WIB): Regular = beli langsung kalau stok ada, PO
+    # kalau habis. Jadi is_po final hanya True kalau stok
+    # benar-benar tidak cukup untuk order ini.
+    _final_is_po = bool(_is_po_regular) and _resolved_tipe is None
+    # Tipe yang disimpan di order: tipe konkret yang dipakai (hasil
+    # resolusi); kalau PO (kedua tipe habis), tipe pilihan pembeli
+    # — antrean PO dipisah per tipe, jadi PO menunggu tipe itu.
+    _order_tipe = (_resolved_tipe if _resolved_tipe is not None
+                   else (_selected_tipe if _selected_tipe in ("urut", "acak")
+                         else "urut"))
     # Cek saldo reseller DULU sebelum QRIS tampil: kalau saldo kurang,
     # pembeli tidak boleh sampai bayar. Dulu cek ini hanya ada saat admin
     # konfirmasi, sesudah pembeli transfer, jadi uang pembeli bisa nyangkut.
+    # Pre-Order Regular (Sendy, 6 Des 2026): gerbang saldo DILEWATI —
+    # PO memang bayar dulu, dipenuhi belakangan saat saldo cukup;
+    # sapuan yang kabari admin kalau saldo kurang saat giliran tiba.
+    # Order biasa: saldo yang bebas dipakai = saldo live - cadangan
+    # modal PO, supaya saldo yang dibutuhkan PO yang sudah dibayar
+    # tidak dipakai order biasa yang masuk belakangan.
     modal_total = (product.get("price_per_account") or 0) * quantity
-    acc = mm_get_account()
-    if acc.get("ok"):
+    if _final_is_po:
+        acc = None
+    else:
+        acc = mm_get_account()
+    if acc is None:
+        pass  # PO: lanjut tanpa cek saldo reseller
+    elif acc.get("ok"):
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
-        if balance < modal_total:
+        if balance - po_committed_modal() < modal_total:
             # Sendy 1 Des 2026: jangan sebut angka (tidak konsisten
             # dengan saldo live MM); cukup kalimat ini.
             send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya",
@@ -8912,7 +9976,9 @@ def create_order_and_show_qris(chat_id, username):
         "pay_total": pay_total, "pay_fee": pay_fee,
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
-        "tipe": draft.get("tipe") or prefs.get("tipe") or "urut",
+        "tipe": _order_tipe,
+        "is_po": _final_is_po,
+        "tipe_switch_noted": bool(_switched_from),
         "nama": "Gsuite (Default)",
         "status": "awaiting_payment_choice", "created_at": int(time.time()),
         "proof_file_id": None, "trx_id": None, "accounts": [],
@@ -9389,29 +10455,50 @@ _FULFILL_WORKER_STARTED = [False]
 def _queue_fulfill(order_id, source):
     """Antrekan fulfill satu order ke worker. Balik True kalau
     berhasil diantrekan, False kalau order sudah tidak menunggu bayar
-    atau sudah diantrekan/diproses."""
+    atau sudah diantrekan/diproses.
+    Pre-Order Regular (Sendy, 6 Des 2026): order PO yang sudah dibayar
+    TIDAK diantrekan ke worker fulfill (stoknya belum ada) — langsung
+    masuk antrean PO (preorder_waiting) lewat _set_po_regular_waiting
+    (dipanggil di luar lock supaya kirim pesan tidak menahan lock).
+    Ini satu-satunya pintu masuk PO ke antrean, jadi semua sumber
+    pembayaran (Karuhun, iPaymu, 2328, saldo, admin) lewat sini."""
+    _is_po = False
     try:
         with DATA_LOCK:
             orders = load_orders()
             order = find_order(orders, order_id)
             if not order:
                 return False
-            if order.get("status") not in ("awaiting_admin", "awaiting_ipaymu",
-                                           "awaiting_karuhun", "awaiting_2328"):
-                return False
-            # Order yang diparkir karena akun gagal terkirim (T3) TIDAK
-            # boleh di-fulfill ulang: akunnya sudah dibuat di supplier.
-            # Fulfill ulang akan membuat order MM BARU (modal dobel).
-            # Admin yang kirim manual lewat admin_confirm.
-            if order.get("delivery_parked"):
-                return False
-            if order.get("fulfill_queued") or order_id in FULFILL_IN_PROGRESS:
-                return False
-            order["fulfill_queued"] = True
-            save_one_order(order)
+            # Sapuan PO (source "po_sweep") sengaja TIDAK dirutekan
+            # ke antrean PO: order itu SUDAH di antrean, dan sapuan
+            # baru saja memutuskan gilirannya tiba — antrekan ke
+            # worker fulfill biasa supaya akun dibuat. Tanpa
+            # pengecualian ini PO tidak pernah terpenuhi (rute PO
+            # mengembalikannya ke preorder_waiting + pesan dobel).
+            _is_po = (bool(order.get("is_po"))
+                      and order.get("product") in PO_REGULAR_PRODUCTS
+                      and source != "po_sweep")
+            if _is_po:
+                pass  # antrean PO ditangani di bawah, di luar lock
+            else:
+                if order.get("status") not in ("awaiting_admin", "awaiting_ipaymu",
+                                               "awaiting_karuhun", "awaiting_2328"):
+                    return False
+                # Order yang diparkir karena akun gagal terkirim (T3) TIDAK
+                # boleh di-fulfill ulang: akunnya sudah dibuat di supplier.
+                # Fulfill ulang akan membuat order MM BARU (modal dobel).
+                # Admin yang kirim manual lewat admin_confirm.
+                if order.get("delivery_parked"):
+                    return False
+                if order.get("fulfill_queued") or order_id in FULFILL_IN_PROGRESS:
+                    return False
+                order["fulfill_queued"] = True
+                save_one_order(order)
     except Exception as e:
         log("queue fulfill %s gagal: %s" % (order_id, e))
         return False
+    if _is_po:
+        return _set_po_regular_waiting(order)
     _FULFILL_QUEUE.put((order_id, source))
     return True
 
@@ -9533,10 +10620,17 @@ def _fulfill_paid_order_inner(order_id, source):
             send_message(ADMIN_CHAT_ID, "Order %s sudah %s, tidak bisa diproses lagi." % (
                 order_id, order["status"]))
         return False
+    # Pre-Order Regular (Sendy, 6 Des 2026): order PO yang sedang
+    # dipenuhi — kalau stok/saldo belum cukup, order KEMBALI ke
+    # antrean (preorder_waiting), BUKAN dikredit. Hanya gagal terminal
+    # non-stok yang dikredit (aturan tanpa-retry).
+    _is_po = bool(order.get("po_regular"))
     if not MM_API_KEY:
         # (audit 2 Des 2026, S10): alert sekali lalu throttle 1x/jam —
         # jangan spam admin tiap fulfill/poll gagal karena key kosong.
         _alert_mm_key_missing()
+        if _is_po:
+            _po_back_to_waiting(order, "kunci supplier belum ada")
         return
     # Notifikasi ORDER BARU (persisten, tidak dihapus) saat pembayaran
     # terdeteksi, supaya admin punya riwayat order. Sendy 1 Des 2026
@@ -9580,7 +10674,20 @@ def _fulfill_paid_order_inner(order_id, source):
     if acc.get("ok"):
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
         need = order.get("modal_total") or 0
-        if balance < need:
+        # Cadangan modal PO (Sendy, 6 Des 2026): saldo yang bebas
+        # dipakai order ini = saldo live - modal PO yang dibayar
+        # lebih dulu (PO sendiri tidak dihitung). PO yang dipenuhi
+        # hanya kalah dari PO yang lebih dulu.
+        _bal_avail = max(0, balance - po_committed_modal(
+            exclude_order_id=(order_id if _is_po else None),
+            before_created_at=order.get("created_at")))
+        if _bal_avail < need:
+            if _is_po:
+                # PO: saldo belum cukup — kembali antre + kabari admin
+                # sekali (bukan dikredit, bukan spam tiap sapuan).
+                _po_back_to_waiting(order, "saldo reseller kurang")
+                _po_alert_balance_once(order)
+                return
             if source in ("ipaymu", "karuhun", "balance"):
                 # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) —
                 # saldo reseller kurang = order gagal terminal: uang
@@ -9590,22 +10697,26 @@ def _fulfill_paid_order_inner(order_id, source):
                 order["paid_source"] = source
                 save_one_order(order)
                 _refund_balance_order_terminal(
-                    order, "saldo reseller kurang (%s, butuh %s)" % (rp(balance), rp(need)))
+                    order, "saldo reseller kurang (%s, butuh %s)" % (rp(_bal_avail), rp(need)))
                 send_message(ADMIN_CHAT_ID,
                              "Topup MM dulu ya: saldo reseller %s, order %s butuh %s. "
                              "Order sudah dikredit ke dompet pembeli. "
                              "Topup di portal (min Rp10.000, biaya 6%% + Rp1.000) supaya order berikutnya bisa jalan." % (
-                                 rp(balance), order_id, rp(need)))
+                                 rp(_bal_avail), order_id, rp(need)))
                 fade_order_admin_msgs(order)
                 return
             else:
                 send_message(ADMIN_CHAT_ID, "⛔ Saldo reseller kurang: %s, butuh %s untuk order %s.\n"
                              "Topup dulu di portal, lalu konfirmasi ulang. Pesanan TIDAK diproses, saldo tidak terpotong." % (
-                                 rp(balance), rp(need), order_id))
+                                 rp(_bal_avail), rp(need), order_id))
                 send_message(order["buyer_chat_id"], "Pesanan %s tetap diproses, saldo supplier sedang kurang. Admin akan topup, kamu akan dikabari." % order_id)
             return
     else:
         err = ((acc.get("json") or {}).get("error") or {})
+        if _is_po:
+            # PO: gagal baca saldo — kembali antre, coba sapuan berikut.
+            _po_back_to_waiting(order, "gagal cek saldo reseller")
+            return
         if source in ("ipaymu", "karuhun"):
             # Poller coba lagi 30 detik lagi tanpa spam pembeli/admin.
             log("fulfill %s: gagal cek saldo (%s %s), coba lagi nanti" % (
@@ -9628,6 +10739,9 @@ def _fulfill_paid_order_inner(order_id, source):
     products = get_products(force=True)
     if products is None:
         log("fulfill %s: katalog tidak bisa dibaca, tunggu pemenuhan berikut" % order_id)
+        if _is_po:
+            _po_back_to_waiting(order, "katalog tidak bisa dibaca")
+            return
         order["status"] = "awaiting_admin"
         order["auto_paid"] = True
         if not order.get("paid_source"):
@@ -9636,10 +10750,33 @@ def _fulfill_paid_order_inner(order_id, source):
         return
     product = find_product(products, order["product"])
     if product is not None:
-        product["stock"] = effective_stock(product, balance, order.get("tipe"))
+        # Stok efektif pakai saldo bebas (live - cadangan PO), supaya
+        # order biasa tidak memakai modal yang dicadangkan untuk PO.
+        product["stock"] = effective_stock(product, _bal_avail, order.get("tipe"))
     # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
     # gerbang stok dilewati (saldo live sudah dicek di atas).
     if not product or not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < order["quantity"]):
+        if _is_po:
+            # PO: stok belum kembali — kembali antre, bukan dikredit.
+            _po_back_to_waiting(order, "stok habis")
+            return
+        # Pengaman Maintenance (Sendy, 6 Des 2026 01:57 WIB): order
+        # SUDAH DIBAYAR tapi stok habis saat diproses (produk ada,
+        # tersedia, bukan pre-order, stok efektif < jumlah) — JANGAN
+        # dikredit; otomatis jadi Pre-Order, uang tetap dipegang
+        # untuk antrean, sapuan buatkan begitu stok kembali. Produk
+        # tidak ketemu / tidak tersedia (maintenance) tetap dikredit
+        # seperti dulu (bukan kekurangan stok).
+        if (product and product.get("available")
+                and not product.get("pre_order")
+                and (product.get("stock") or 0) < order["quantity"]
+                and order.get("product") in PO_REGULAR_PRODUCTS):
+            if not order.get("paid_source"):
+                order["paid_source"] = source
+            save_one_order(order)
+            _convert_paid_to_po(order)
+            fade_order_admin_msgs(order)
+            return
         # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — stok habis
         # saat order diproses = gagal terminal: uang pembeli langsung
         # masuk dompet (kredit toko), order ditutup, jangan parkir
@@ -9660,6 +10797,9 @@ def _fulfill_paid_order_inner(order_id, source):
         # Pre-order (GXP GPY): JANGAN janji 1-4 menit — akun dikirim
         # admin supplier manual, bisa makan waktu.
         send_message(order["buyer_chat_id"], "Pembayaran %s terdeteksi. Bot sedang buatkan pre-order ke supplier, tunggu sebentar." % order_id)
+    elif _is_po:
+        # PO Regular: sudah giliran, bot buatkan akun ke supplier.
+        send_message(order["buyer_chat_id"], "Pre-order %s sudah giliran, bot sedang buatkan akun ke supplier. Tunggu sebentar." % order_id)
     elif source in ("ipaymu", "karuhun"):
         send_message(order["buyer_chat_id"], "Pembayaran QRIS %s terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru." % order_id)
     elif source == "balance":
@@ -9698,10 +10838,21 @@ def _fulfill_paid_order_inner(order_id, source):
         if code == "insufficient_balance":
             # Saldo habis SETELAH cek saldo lolos (saldo berubah di
             # antara cek dan create, atau order lain memakai saldo).
+            # PO: saldo belum cukup — kembali antre + kabari admin
+            # sekali, bukan dikredit (uang PO tetap menunggu giliran).
+            if _is_po:
+                _po_back_to_waiting(order, "saldo reseller kurang (402)")
+                _po_alert_balance_once(order)
+                save_one_order(order)
+                return
             # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — gagal
             # terminal: uang pembeli langsung masuk dompet (kredit
             # toko), order ditutup. Admin tetap dikabari supaya topup
-            # MM untuk order berikutnya.
+            # MM untuk order berikutnya. (Perbaikan 6 Des 2026: JANGAN
+            # save_one_order(order) di sini — _refund_balance_order_
+            # terminal sudah menyimpan status "refunded" lewat salinan
+            # segar; menyimpan `order` yang basi (placing_order)
+            # menimpa refunded kembali jadi placing_order.)
             _refund_balance_order_terminal(
                 order, "saldo reseller kurang (402)")
             send_message(ADMIN_CHAT_ID,
@@ -9709,7 +10860,6 @@ def _fulfill_paid_order_inner(order_id, source):
                          "Order sudah dikredit ke dompet pembeli. "
                          "Topup di portal (min Rp10.000, biaya 6%% + Rp1.000) supaya order berikutnya bisa jalan." % order_id)
             fade_order_admin_msgs(order)
-            save_one_order(order)
             return
         if is_preorder and order.get("trx_id"):
             # Pre-order (GXP GPY): MM sudah terima order-nya (trx
@@ -9720,6 +10870,15 @@ def _fulfill_paid_order_inner(order_id, source):
             _set_preorder_waiting(order, order["trx_id"])
             fade_order_admin_msgs(order)
             save_one_order(order)
+            return
+        if _is_po and str(code or "").strip().lower() == "out_of_stock":
+            # PO Regular: MM bilang stok tidak cukup (409) — catat
+            # batas belajar, order kembali antre, bukan gagal. Sapuan
+            # berikut coba lagi begitu stok kembali.
+            note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"),
+                                 product.get("raw_stock") if product else None)
+            _po_back_to_waiting(order, "%s %s" % (code, msg))
+            fade_order_admin_msgs(order)
             return
         order["status"] = "failed_api"
         order["api_error"] = "%s %s" % (code, msg)
@@ -9752,6 +10911,11 @@ def _fulfill_paid_order_inner(order_id, source):
                 res = {"ok": True, "json": {"data": _d}}
             else:
                 log("fulfill %s: MM %s masih processing, serahkan ke sapuan berikut" % (order_id, _trx))
+                if _is_po:
+                    # PO: trx masih diproses — kembali antre (trx
+                    # tetap tersimpan), sapuan preorder yang mem-poll.
+                    _po_back_to_waiting(order, "trx masih diproses")
+                    return
                 send_message(ADMIN_CHAT_ID,
                              "Order %s: status ke supplier masih dicek (trx %s masih diproses). "
                              "Kalau terbukti gagal, uang masuk dompet pembeli." % (order_id, _trx))
@@ -9764,7 +10928,14 @@ def _fulfill_paid_order_inner(order_id, source):
         elif not _is_temporary_failure(order):
             # Penolakan jelas (stok habis, validasi, maintenance,
             # kunci salah, dsb): gagal terminal -> kredit dompet
-            # langsung, jangan tunggu sapuan.
+            # langsung, jangan tunggu sapuan. KECUALI out_of_stock
+            # untuk Regular berbayar: otomatis jadi Pre-Order
+            # (Pengaman Maintenance, Sendy 6 Des 2026 01:57 WIB).
+            if (not _is_po and order.get("product") in PO_REGULAR_PRODUCTS
+                    and _is_mm_out_of_stock(code, msg)):
+                _convert_paid_to_po(order)
+                fade_order_admin_msgs(order)
+                return
             _refund_balance_order_terminal(order, "%s %s" % (code, msg))
             fade_order_admin_msgs(order)
             return
@@ -9772,6 +10943,20 @@ def _fulfill_paid_order_inner(order_id, source):
             # Error sementara (5xx, timeout, dsb): belum jelas order
             # masuk atau tidak. Biarkan failed_api; sapuan berikut
             # adopsi + poll dulu, baru kredit kalau terbukti gagal.
+            # PO: jangan jadikan failed_api (sapuan kredit akan
+            # mengkreditnya) — kembali antre. Kalau order MM sudah
+            # terbuat, adopsi trx-nya supaya sapuan preorder yang
+            # mem-poll, bukan membuat order baru.
+            if _is_po:
+                try:
+                    _existing = _find_unclaimed_mm_order(order, load_orders())
+                except Exception:
+                    _existing = None
+                if _existing and _existing.get("trx_id"):
+                    order["trx_id"] = _existing["trx_id"]
+                    save_one_order(order)
+                _po_back_to_waiting(order, "%s %s" % (code, msg))
+                return
             log("fulfill %s: create gagal (%s), serahkan ke sapuan berikut" % (order_id, code))
             send_message(ADMIN_CHAT_ID,
                          "Order %s gagal: %s %s. Status ke supplier sedang dicek; "
@@ -9821,6 +11006,11 @@ def _fulfill_paid_order_inner(order_id, source):
             # processing / unknown: tunggu, jangan buang trx.
             time.sleep(20)
         if _resolved is None:
+            if _is_po:
+                # PO: trx masih diproses — kembali antre (trx tetap
+                # tersimpan), sapuan preorder yang mem-poll.
+                _po_back_to_waiting(order, "trx masih diproses")
+                return
             order["status"] = "failed_api"
             order["api_error"] = "still_processing: order %s masih diproses MM, sapuan berikut poll lagi" % _tid
             save_one_order(order)
@@ -9858,19 +11048,43 @@ def _fulfill_paid_order_inner(order_id, source):
         # "PESANAN API BERHASIL" (audit 2 Des 2026, K2). Gagal terminal
         # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) -> uang
         # pembeli langsung masuk dompet (kredit toko), order ditutup.
+        # KECUALI out_of_stock (Pengaman Maintenance, Sendy 6 Des
+        # 2026 01:57 WIB): PO kembali antre, order berbayar Regular
+        # otomatis jadi Pre-Order — bukan dikredit.
         _merr = data.get("error") or {}
+        _mcode = _merr.get("code", status or "failed")
+        _mmsg = _merr.get("message", "")
+        if _is_mm_out_of_stock(_mcode, _mmsg):
+            note_mm_out_of_stock(order.get("product"), _mcode, _mmsg,
+                                 order.get("tipe"),
+                                 product.get("raw_stock") if product else None)
+            if _is_po:
+                # PO: order MM gagal karena stok — hapus trx (order
+                # gagal, bukan yang bisa dipoll), kembali antre.
+                order["trx_id"] = None
+                save_one_order(order)
+                _po_back_to_waiting(order, "out_of_stock")
+                fade_order_admin_msgs(order)
+                return
+            if order.get("product") in PO_REGULAR_PRODUCTS:
+                order["trx_id"] = None
+                save_one_order(order)
+                _convert_paid_to_po(order)
+                fade_order_admin_msgs(order)
+                return
         order["trx_id"] = data.get("trx_id") or order.get("trx_id")
         order["status"] = "failed_api"
-        order["api_error"] = "%s %s" % (_merr.get("code", status or "failed"),
-                                        _merr.get("message", ""))
+        order["api_error"] = "%s %s" % (_mcode, _mmsg)
         save_one_order(order)
         note_mm_out_of_stock(order.get("product"),
-                             _merr.get("code", status or "failed"),
-                             _merr.get("message", ""), order.get("tipe"),
+                             _mcode, _mmsg, order.get("tipe"),
                              product.get("raw_stock") if product else None)
         if _refund_balance_order_terminal(order, order["api_error"]):
             fade_order_admin_msgs(order)
-            save_one_order(order)
+            # (Perbaikan 6 Des 2026: JANGAN save_one_order(order) di
+            # sini — terminal sudah menyimpan status "refunded" lewat
+            # salinan segar; menyimpan `order` yang basi (failed_api)
+            # menimpa refunded kembali jadi failed_api.)
             return
         # Kredit tidak jalan (misal sudah dikredit sebelumnya): pastikan
         # statusnya tertutup sebagai refunded, jangan biarkan nyangkut
@@ -9934,6 +11148,10 @@ def _fulfill_paid_order_inner(order_id, source):
     order["success_message_id"] = ((_ok.get("result") or {}).get("message_id")
                                    if _ok.get("ok") else None)
     save_one_order(order)
+    if _is_po:
+        # PO Regular: pesan pembuka "Pre-order kamu sudah jadi!"
+        # SEBELUM daftar akun standar.
+        _send_po_done_opener(order)
     if not deliver_accounts(order):
         order["status"] = "delivery_failed"
         save_one_order(order)
@@ -10070,7 +11288,7 @@ def handle_input_state(chat_id, username, text):
             clear_state(chat_id)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
                               dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "urut")
+                              tipe=draft.get("tipe") or "otomatis")
             return True
         # Promo 10 pcs (Sendy, 2 Des 2026): 10 yang diketik manual
         # oleh pembeli lama ditolak juga, bukan diam-diam diubah.
@@ -10081,14 +11299,14 @@ def handle_input_state(chat_id, username, text):
             clear_state(chat_id)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
                               dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "urut")
+                              tipe=draft.get("tipe") or "otomatis")
             return True
         clear_state(chat_id)
         if is_hotmail:
             show_hotmail_order(chat_id, qty=qty)
         else:
             show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "urut")
+                              tipe=draft.get("tipe") or "otomatis")
         return True
     return False
 
@@ -10325,7 +11543,29 @@ def handle_callback(query):
     username = from_user.get("username") or ""
     first_name = from_user.get("first_name") or ""
     message_id = msg.get("message_id")
-    tg_call("answerCallbackQuery", {"callback_query_id": query.get("id")})
+    # Pengaman Maintenance (Sendy, 6 Des 2026): simpan id callback
+    # query di thread ini, supaya gerbang bayar bisa menjawabnya
+    # dengan popup alert kalau produk maintenance.
+    _set_current_callback_query_id(query.get("id"))
+    _reset_callback_answered()
+    # Cabang bayar yang bisa kena gerbang maintenance JANGAN dijawab
+    # polos di sini: Telegram hanya menerima SATU jawaban per
+    # callback_query_id, jadi jawaban polos di sini akan membuat
+    # popup alert gerbang gagal 400 'query is too old...'. Cabang
+    # itu menjawab sendiri tepat satu kali (popup kalau maintenance,
+    # polos kalau tidak) lewat finally di tiap cabangnya. Cabang
+    # "reorder:" tidak masuk daftar — cabangnya hanya menampilkan
+    # layar order, tidak mencapai gerbang (cabang reorder kedua yang
+    # memanggil handle_reorder tidak terjangkau).
+    _defer_answer = (
+        data == "bayar" or data == "po_bayar"
+        or data.startswith("pay:balance:")
+        or data.startswith("pay:auto:")
+        or data.startswith("karuhun:regen:")
+        or data.startswith("pay:crypto:")
+        or data.startswith("pay:2328:"))
+    if not _defer_answer:
+        _answer_callback_once()
     if not chat_id:
         return
     track_user(chat_id, username, first_name)
@@ -10509,7 +11749,7 @@ def handle_callback(query):
         return
     if data == "order_youtube":
         show_gsuite_order(chat_id, qty=DEFAULT_GSUITE_QTY, dur="35",
-                          tipe=get_prefs(chat_id).get("tipe") or "urut",
+                          tipe=get_prefs(chat_id).get("tipe") or "otomatis",
                           message=msg)
         return
     if data == "order_hotmail":
@@ -10549,7 +11789,7 @@ def handle_callback(query):
             send_message(chat_id, PROMO10_REJECT_MSG)
             show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
                               dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "urut", message=msg)
+                              tipe=draft.get("tipe") or "otomatis", message=msg)
             return
         # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026 08:18 WIB):
         # tombol 10 yang diketuk saat durasi 3/7 memindahkan durasi
@@ -10557,12 +11797,12 @@ def handle_callback(query):
         # baru), bukan ditolak.
         if qty == PROMO10_QTY and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS:
             show_gsuite_order(chat_id, qty=PROMO10_QTY, dur="1",
-                              tipe=draft.get("tipe") or "urut", message=msg)
+                              tipe=draft.get("tipe") or "otomatis", message=msg)
             return
         if qty == draft.get("quantity"):
             return
         show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
-                          tipe=draft.get("tipe") or "urut", message=msg)
+                          tipe=draft.get("tipe") or "otomatis", message=msg)
         return
     if data.startswith("odur:"):
         dur = data.split(":", 1)[1]
@@ -10570,7 +11810,7 @@ def handle_callback(query):
         if dur == draft.get("dur"):
             return
         show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
-                          dur=dur, tipe=draft.get("tipe") or "urut",
+                          dur=dur, tipe=draft.get("tipe") or "otomatis",
                           message=msg)
         return
     if data.startswith("oview7:"):
@@ -10582,7 +11822,7 @@ def handle_callback(query):
         except ValueError:
             qty = DEFAULT_GSUITE_QTY
         show_gsuite_order(chat_id, qty=qty, dur="7",
-                          tipe=get_prefs(chat_id).get("tipe") or "urut",
+                          tipe=get_prefs(chat_id).get("tipe") or "otomatis",
                           message=msg)
         return
     if data.startswith("otipe:"):
@@ -10629,15 +11869,121 @@ def handle_callback(query):
         create_topup(chat_id, username, _amt)
         return
     if data.startswith("pay:balance:"):
-        order_id = data.split(":", 2)[2]
-        pay_with_balance(chat_id, order_id)
+        try:
+            order_id = data.split(":", 2)[2]
+            pay_with_balance(chat_id, order_id)
+        finally:
+            _answer_callback_plain_once()
         return
     if data.startswith("reorder:"):
         order_id = data.split(":", 1)[1]
         handle_reorder(chat_id, username, order_id, message=msg)
         return
     if data == "bayar":
-        create_order_and_show_qris(chat_id, username)
+        try:
+            create_order_and_show_qris(chat_id, username)
+        finally:
+            _answer_callback_plain_once()
+        return
+    if data == "po_bayar":
+        # Pre-Order Regular (Sendy, 6 Des 2026): tombol Pre-Order di
+        # layar order saat stok habis — buat order PO (gerbang stok +
+        # saldo dilewati, jadi order biasa kalau stok ternyata cukup).
+        try:
+            create_order_and_show_qris(chat_id, username, is_po=True)
+        finally:
+            _answer_callback_plain_once()
+        return
+    if data == "preorder_list":
+        show_preorder_list(chat_id, message=msg)
+        return
+    if data.startswith("po_list:"):
+        dur = data.split(":", 1)[1]
+        if dur not in ("1", "3", "7"):
+            return
+        draft = get_state(chat_id).get("draft") or {}
+        show_gsuite_order(chat_id, qty=draft.get("quantity") or DEFAULT_GSUITE_QTY,
+                          dur=dur, tipe=draft.get("tipe") or "otomatis",
+                          message=msg)
+        return
+    if data == "po_queue":
+        show_po_queue(chat_id, message=msg)
+        return
+    if data == "po_queue:regular":
+        show_po_queue_detail(chat_id, "regular", message=msg)
+        return
+    if data == "po_queue:gxp":
+        show_po_queue_detail(chat_id, "gxp", message=msg)
+        return
+    if data.startswith("po_cancel:"):
+        order_id = data.split(":", 1)[1]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "preorder_waiting" or not order.get("po_regular"):
+            send_message(chat_id, "Pre-order ini sudah tidak bisa dibatalkan (status: %s)." % (
+                STATUS_LABEL.get(order.get("status"), order.get("status"))))
+            return
+        # Konfirmasi batal (teks persis draf desain bagian 5).
+        send_message(chat_id,
+                     "Yakin batalkan pre-order ini?\n\n"
+                     "ID Pesanan: %s\n"
+                     "Produk: %s\n"
+                     "Uang %s kembali penuh ke dompet kamu." % (
+                         order_id, _po_product_label(order),
+                         rp(_po_paid_amount(order))),
+                     reply_markup=inline_keyboard([
+                         [("Ya, batalkan", "po_cancel_yes:%s" % order_id, "danger")],
+                         [("Tidak, tetap antre", "po_cancel_no:%s" % order_id, "primary")],
+                     ]))
+        return
+    if data.startswith("po_cancel_yes:"):
+        order_id = data.split(":", 1)[1]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "preorder_waiting" or not order.get("po_regular"):
+            send_message(chat_id, "Pre-order ini sudah tidak bisa dibatalkan (status: %s)." % (
+                STATUS_LABEL.get(order.get("status"), order.get("status"))))
+            return
+        amount = _po_paid_amount(order)
+        # Kredit penuh via low-level _refund_balance_order (bukan
+        # _refund_balance_order_terminal — fungsi itu mengirim pesan
+        # generiknya sendiri; teks batal PO di sini memakai draf
+        # desain persis).
+        if not _refund_balance_order(
+                order, amount, "pre-order Regular dibatalkan pembeli"):
+            send_message(chat_id, "Pre-order ini tidak bisa dibatalkan sekarang, coba lagi sebentar lagi.")
+            return
+        fresh = find_order(load_orders(), order_id)
+        if fresh:
+            fresh["status"] = "refunded"
+            save_one_order(fresh)
+        bal = get_user_balance(chat_id)
+        hello = ("@" + username) if username else (first_name or "kamu")
+        send_message(chat_id,
+                     "Hai %s, pre-order kamu sudah dibatalkan.\n"
+                     "%s sudah kembali ke dompet kamu. Saldo dompet sekarang:\n"
+                     "%s. Bisa dipakai order lagi: order seperti biasa, lalu "
+                     "pilih 💰 Bayar pakai Saldo di layar bayar.\n"
+                     "Terima kasih sudah sabar menunggu 🙏" % (
+                         hello, rp(amount), rp(bal)))
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⏳ Pre-order %s dibatalkan pembeli (%s), %s kembali ke dompet." % (
+                             order_id, _po_product_label(order), rp(amount)))
+        # Hapus pesan konfirmasi (tombol Ya/Tidak) supaya tidak
+        # ditekan dua kali.
+        if message_id:
+            delete_message(chat_id, message_id)
+        return
+    if data.startswith("po_cancel_no:"):
+        # Batalkan niat batal: hapus pesan konfirmasi, PO tetap antre.
+        if message_id:
+            delete_message(chat_id, message_id)
+        send_message(chat_id, "Oke, pre-order kamu tetap antre. Begitu stok kembali, akun langsung dikirim.")
         return
     if data.startswith("pay:auto_paused:"):
         # Sendy 1 Des 2026: tombol QRIS Otomatis tetap tampil walau
@@ -10655,13 +12001,15 @@ def handle_callback(query):
         return
     if data.startswith("pay:auto:"):
         order_id = data.split(":", 2)[2]
-        # (audit 2 Des 2026, S11): ketukan ganda. Callback query sudah
-        # dijawab di awal handle_callback; di sini abaikan ketukan
-        # kedua yang datang sebelum transaksi pertama selesai dibuat,
-        # supaya tidak tercipta dua transaksi Karuhun/iPaymu untuk
-        # satu order. Cek fresh status dulu, lalu kunci per order.
+        # (audit 2 Des 2026, S11): ketukan ganda. Jawaban callback
+        # ditunda untuk cabang bayar (lihat awal handle_callback);
+        # di sini abaikan ketukan kedua yang datang sebelum transaksi
+        # pertama selesai dibuat, supaya tidak tercipta dua transaksi
+        # Karuhun/iPaymu untuk satu order. Cek fresh status dulu,
+        # lalu kunci per order.
         with _PAY_AUTO_LOCK:
             if order_id in _PAY_AUTO_IN_PROGRESS:
+                _answer_callback_plain_once()
                 return
             _PAY_AUTO_IN_PROGRESS.add(order_id)
         try:
@@ -10680,9 +12028,10 @@ def handle_callback(query):
                 return
             if show_dynamic_qris(chat_id, order, orders):
                 return
-            # Kalau order dibatalkan karena stok habis (cek live di
-            # show_dynamic_qris), pembeli sudah dikabari HABIS di sana;
-            # jangan kirim pesan generik lagi supaya tidak membingungkan.
+            # Kalau order dibatalkan karena stok habis (Pengaman
+            # Maintenance di show_dynamic_qris: popup + layar order
+            # Habis + Pre-Order), jangan kirim pesan generik lagi
+            # supaya tidak membingungkan.
             if order.get("status") == "cancelled":
                 return
             if not MANUAL_QRIS_ENABLED:
@@ -10702,44 +12051,52 @@ def handle_callback(query):
                 ])
                 send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan pakai QRIS Manual, atau batalkan.", reply_markup=kb)
         finally:
+            # Jaring pengaman jawaban callback (Pengaman Maintenance):
+            # cabang bayar menjawab tepat satu kali — popup kalau
+            # gerbang maintenance, polos kalau tidak.
+            _answer_callback_plain_once()
             with _PAY_AUTO_LOCK:
                 _PAY_AUTO_IN_PROGRESS.discard(order_id)
         return
     if data.startswith("karuhun:regen:"):
-        order_id = data.split(":", 2)[2]
-        orders = load_orders()
-        order = find_order(orders, order_id)
-        if not order or order.get("buyer_chat_id") != chat_id:
+        try:
+            order_id = data.split(":", 2)[2]
+            orders = load_orders()
+            order = find_order(orders, order_id)
+            if not order or order.get("buyer_chat_id") != chat_id:
+                return
+            if order.get("status") != "expired_karuhun":
+                send_message(chat_id, "Pesanan ini sudah tidak bisa dibuat QRIS baru.")
+                return
+            if not KARUHUN_ENABLED:
+                send_message(chat_id, "QRIS Otomatis sedang tidak bisa dipakai.")
+                return
+            order["status"] = "awaiting_payment_choice"
+            # Simpan token/nominal lama sebelum diganti QRIS baru, supaya
+            # pembayaran ke QRIS lama tetap bisa terdeteksi (audit, S3).
+            # Naikkan penghitung regen untuk Idempotency-Key (audit, S4).
+            # (T10): sertakan stempel waktu "at" supaya _karuhun_order_tokens
+            # bisa membuang token yang QR-nya sudah kedaluwarsa di server,
+            # dan batasi daftar ke 3 terakhir.
+            if order.get("karuhun_token"):
+                old_list = order.get("karuhun_old_tokens") or []
+                old_list.append({"token": order.get("karuhun_token"),
+                                 "amount": order.get("karuhun_amount"),
+                                 "at": int(time.time())})
+                order["karuhun_old_tokens"] = old_list[-3:]
+            order["karuhun_regen_count"] = int(order.get("karuhun_regen_count") or 0) + 1
+            save_orders(orders)
+            if show_dynamic_qris(chat_id, order, orders):
+                return
+            # Kalau order dibatalkan karena stok habis (Pengaman
+            # Maintenance di show_dynamic_qris: popup + layar order
+            # Habis + Pre-Order), jangan kirim pesan generik lagi.
+            if order.get("status") == "cancelled":
+                return
+            send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan coba lagi nanti atau batalkan.")
             return
-        if order.get("status") != "expired_karuhun":
-            send_message(chat_id, "Pesanan ini sudah tidak bisa dibuat QRIS baru.")
-            return
-        if not KARUHUN_ENABLED:
-            send_message(chat_id, "QRIS Otomatis sedang tidak bisa dipakai.")
-            return
-        order["status"] = "awaiting_payment_choice"
-        # Simpan token/nominal lama sebelum diganti QRIS baru, supaya
-        # pembayaran ke QRIS lama tetap bisa terdeteksi (audit, S3).
-        # Naikkan penghitung regen untuk Idempotency-Key (audit, S4).
-        # (T10): sertakan stempel waktu "at" supaya _karuhun_order_tokens
-        # bisa membuang token yang QR-nya sudah kedaluwarsa di server,
-        # dan batasi daftar ke 3 terakhir.
-        if order.get("karuhun_token"):
-            old_list = order.get("karuhun_old_tokens") or []
-            old_list.append({"token": order.get("karuhun_token"),
-                             "amount": order.get("karuhun_amount"),
-                             "at": int(time.time())})
-            order["karuhun_old_tokens"] = old_list[-3:]
-        order["karuhun_regen_count"] = int(order.get("karuhun_regen_count") or 0) + 1
-        save_orders(orders)
-        if show_dynamic_qris(chat_id, order, orders):
-            return
-        # Kalau order dibatalkan karena stok habis, pembeli sudah
-        # dikabari HABIS di show_dynamic_qris; jangan kirim pesan
-        # generik lagi.
-        if order.get("status") == "cancelled":
-            return
-        send_message(chat_id, "⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan coba lagi nanti atau batalkan.")
+        finally:
+            _answer_callback_plain_once()
         return
     if data.startswith("pay:manual:"):
         order_id = data.split(":", 2)[2]
@@ -10759,45 +12116,54 @@ def handle_callback(query):
         show_static_qris(chat_id, order, orders)
         return
     if data.startswith("pay:crypto:"):
-        order_id = data.split(":", 2)[2]
-        orders = load_orders()
-        order = find_order(orders, order_id)
-        if not order or order.get("buyer_chat_id") != chat_id:
+        try:
+            order_id = data.split(":", 2)[2]
+            orders = load_orders()
+            order = find_order(orders, order_id)
+            if not order or order.get("buyer_chat_id") != chat_id:
+                return
+            if order.get("status") != "awaiting_payment_choice":
+                send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+                return
+            if not PAY2328_ENABLED:
+                send_message(chat_id, "Pembayaran crypto belum aktif.")
+                return
+            show_crypto_choices(chat_id, order, orders)
             return
-        if order.get("status") != "awaiting_payment_choice":
-            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
-            return
-        if not PAY2328_ENABLED:
-            send_message(chat_id, "Pembayaran crypto belum aktif.")
-            return
-        show_crypto_choices(chat_id, order, orders)
+        finally:
+            _answer_callback_plain_once()
         return
     if data.startswith("pay:2328:"):
-        parts = data.split(":")
-        if len(parts) != 4:
+        try:
+            parts = data.split(":")
+            if len(parts) != 4:
+                return
+            order_id, choice_key = parts[2], parts[3]
+            orders = load_orders()
+            order = find_order(orders, order_id)
+            if not order or order.get("buyer_chat_id") != chat_id:
+                return
+            if order.get("status") != "awaiting_payment_choice":
+                send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+                return
+            if show_crypto_payment(chat_id, order, orders, choice_key):
+                return
+            # Kalau order dibatalkan karena stok habis (Pengaman
+            # Maintenance di show_crypto_payment: popup + layar order
+            # Habis + Pre-Order), jangan kirim pesan generik lagi
+            # supaya tidak membingungkan.
+            if order.get("status") == "cancelled":
+                return
+            kb = inline_keyboard([
+                [("🪙 Pilih jaringan lain", "pay:crypto:%s" % order_id, "primary")],
+                [("⚡ Pakai QRIS Otomatis", "pay:auto:%s" % order_id, "success")],
+                [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id, "primary")],
+                [("❌ Batalkan", "batalkan", "danger")],
+            ])
+            send_message(chat_id, "⚠️ Crypto untuk jaringan itu sedang tidak bisa dipakai. Silakan pilih jaringan lain atau QRIS.", reply_markup=kb)
             return
-        order_id, choice_key = parts[2], parts[3]
-        orders = load_orders()
-        order = find_order(orders, order_id)
-        if not order or order.get("buyer_chat_id") != chat_id:
-            return
-        if order.get("status") != "awaiting_payment_choice":
-            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
-            return
-        if show_crypto_payment(chat_id, order, orders, choice_key):
-            return
-        # Kalau order dibatalkan karena stok habis (gerbang live di
-        # show_crypto_payment), pembeli sudah dikabari HABIS di sana;
-        # jangan kirim pesan generik lagi supaya tidak membingungkan.
-        if order.get("status") == "cancelled":
-            return
-        kb = inline_keyboard([
-            [("🪙 Pilih jaringan lain", "pay:crypto:%s" % order_id, "primary")],
-            [("⚡ Pakai QRIS Otomatis", "pay:auto:%s" % order_id, "success")],
-            [("💳 Pakai QRIS Manual", "pay:manual:%s" % order_id, "primary")],
-            [("❌ Batalkan", "batalkan", "danger")],
-        ])
-        send_message(chat_id, "⚠️ Crypto untuk jaringan itu sedang tidak bisa dipakai. Silakan pilih jaringan lain atau QRIS.", reply_markup=kb)
+        finally:
+            _answer_callback_plain_once()
         return
     if data.startswith("pay:back:"):
         order_id = data.split(":", 2)[2]
