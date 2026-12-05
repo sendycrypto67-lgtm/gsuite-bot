@@ -6585,7 +6585,7 @@ def welcome_text(chat_id, username, products):
     lines = ["Halo %s ✦" % first,
              "◈ Saldo Saya: <b>%s</b>" % rp(get_user_balance(chat_id)),
              "",
-             "✦ Stok 👀 👀"]
+             "<blockquote>✦ Stok ❞</blockquote>"]
     if reg1 or reg3 or reg7:
         # Label pendek (Sendy 5 Des 2026): "1 HARI", bukan
         # "GSUITE REGULAR 1 HARI" — menu lebih simpel, tanpa scroll.
@@ -6615,7 +6615,7 @@ def welcome_text(chat_id, username, products):
         else:
             lines.append("◈ ⭐ GSuite X Payment: Pre-Order ✅")
     lines += ["",
-              "✦ Harga 👀 👀",
+              "<blockquote>✦ Harga ❞</blockquote>",
               gxp_price_line(),
               "◈ Regular 1 Hari: <b>%s</b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_1d"]),
               "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat 22%%)</i></b>" % rp(SELL_PRICE_PER_ACCOUNT["regular_3d"]),
