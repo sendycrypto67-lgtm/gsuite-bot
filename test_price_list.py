@@ -69,15 +69,50 @@ check("P8 baris harga GXP PALING ATAS, di atas Regular 1 Hari",
 _today_price = b.rp(b.gxp_sell_price())
 check("P9 baris harga GXP memuat harga hari ini %s + Pre-Order" % _today_price,
       _today_price in text and "Pre-Order" in text, text[-600:])
-check("P10 baris lembut GXP ada di bawah Harga",
+check("P10 baris lembut GXP di bawah Harga DIHAPUS (pindah: /start ringkas)",
       "✦ GSuite X Payment (Pre-Order) bisa dipesan kapan saja, "
-      "akun dikirim begitu siap." in text)
+      "akun dikirim begitu siap." not in text)
 check("P11 caption masih <= 1024 (foto banner /start tetap tampil)",
       len(text) <= 1024, "len=%d" % len(text))
-check("P12 tidak ada baris YouTube ganda",
-      text.count("YouTube") == 1, text)
+check("P12 tidak ada baris YouTube sama sekali (YouTube B mati permanen)",
+      "YouTube" not in text, text)
 check("P13 baris Tier dihapus dari sambutan (caption 1024)",
       "Tier:" not in text)
+# /start ringkas (Sendy 5 Des 2026, disetujui di main chat): 14 baris,
+# Username/ID/Total Transaksi/tanggal/Statistik pindah ke /info.
+check("P14 sambutan ringkas: tanpa Username/ID/Total Transaksi/Statistik",
+      "Username:" not in text and "◈ ID:" not in text
+      and "Total Transaksi:" not in text and "Statistik" not in text
+      and "BELI GSUITE PREMIUM" not in text, text)
+check("P15 label stok pendek: 1 HARI, bukan GSUITE REGULAR 1 HARI",
+      "◈ 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
+check("P16 baris stok GXP: ⭐ di awal kalimat",
+      "◈ ⭐ GSuite X Payment: Pre-Order ✅" in text, text)
+check("P17 Saldo Saya tetap di bawah Halo",
+      text.splitlines()[0].startswith("Halo ")
+      and text.splitlines()[1].startswith("◈ Saldo Saya:"), text[:200])
+check("P18 sambutan ringkas: 16 baris (dulu ~22)",
+      len(text.splitlines()) <= 16, "lines=%d" % len(text.splitlines()))
+
+# /info menampung pindahan dari /start (Sendy 5 Des 2026).
+_captured = {}
+
+
+def _fake_edit_nav(chat_id, message, text, reply_markup=None,
+                   parse_mode=None, fallback_send=True):
+    _captured["text"] = text
+    return {"ok": True}
+
+
+b.edit_nav = _fake_edit_nav
+b.show_info(12345, "testuser")
+_info = _captured["text"]
+check("P19 /info memuat Username, ID, Total Transaksi, tanggal, Statistik",
+      "Username: @testuser" in _info and "◈ ID:" in _info
+      and "Total Transaksi:" in _info and "Tanggal:" in _info
+      and "Statistik" in _info and "order" in _info, _info[-600:])
+check("P20 /info tetap menjelaskan layanan (tidak rusak)",
+      "Tentang Layanan GSuite" in _info)
 
 print("---")
 print("PASS %d FAIL %d" % (len(PASS), len(FAIL)))
