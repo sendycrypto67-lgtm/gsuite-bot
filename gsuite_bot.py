@@ -268,46 +268,6 @@ PROMO10_PRICE = {
 }
 
 
-# ---------- JASA REFERRAL TOPNOD (Sendy, 4 Des 2026) ----------
-# Produk HANYA TopNod x USDC (Spin). TopWin Predict DITUNDA, jangan dibuat.
-# VERSI BETA KHUSUS ADMIN (Sendy 4 Des 2026 14:16 WIB): tombol TopNod
-# HANYA tampil untuk admin; pembeli tidak melihat / tidak bisa akses
-# sampai Sendy bilang buka. Pengerjaan MANUAL oleh admin (bukan otomatis).
-# Pembayaran HANYA QRIS langsung (provider DANA via Karuhun); dompet/saldo
-# pengguna TIDAK BISA dipakai. Teks ke pembeli cukup "QRIS", jangan
-# "QRIS DANA" (pembeli bisa bayar pakai dompet apa pun; DANA itu jalur
-# internal kita ke Karuhun). Verifikasi pembayaran DANA bergantung pada
-# aplikasi Android Notification Forwarder di HP Sendy, yang saat ini
-# SUDAH DIHAPUS — jadi pembuatan QRIS DANA bisa dites, tapi verifikasi
-# pembayaran DANA JANGAN diklaim jalan sampai forwarder terinstal ulang.
-TNOD_PRODUCT = "topnod"
-TNOD_PRODUCT_NAME = "TopNod x USDC (Spin) — Jasa Referral"
-TNOD_PRICE_EACH = 1000       # Rp1.000/referral
-TNOD_QTY = 10                # 10 referral per order
-TNOD_PRICE_TOTAL = 10000     # Rp10.000/order
-TNOD_DAILY_MAX = 5           # maks 5 order/hari = 50 referral/hari
-TNOD_PAY_WINDOW = 900        # 15 menit batas bayar saat giliran tiba
-TNOD_ENTRY_WINDOW = 600      # 10 menit batas ketik kode setelah ketuk Order (Sendy, 4 Des 2026 15:50 WIB)
-# Teks kanonis konfirmasi masuk daftar tunggu (4 Des 2026, cacat duplikat):
-# SATU teks ini dipakai di semua jalur (ketuk Order saat terkunci, tombol
-# Ikut Daftar Tunggu, ketik kode saat terkunci) dan hanya dikirim kalau
-# pembeli BARU masuk daftar tunggu — bukan tiap ketuk.
-TNOD_WAITLIST_JOINED_TEXT = ("🔔 Kamu sudah masuk daftar tunggu TopNod. "
-                             "Kamu akan dikabari begitu giliran kamu tiba.")
-TNOD_PROVIDER = "custom:dana-1"
-TNOD_CODE_PREFIX = "TRTN1_"
-TNOD_CODE_COOLDOWN = 86400   # 24 jam setelah order terakhir selesai
-TNOD_FILE = os.path.join(BASE_DIR, "topnod.json")
-# Beta tester TopNod (Sendy 4 Des 2026 15:35 WIB): akun Telegram kedua
-# Sendy @modularbase boleh ikut tes fitur kunci 1-1 dengan dua akun.
-# Panel admin TETAP hanya admin (lihat _is_admin_callback).
-TNOD_BETA_CHAT_IDS = {5310306538}  # @modularbase
-# DIBUKA UNTUK UMUM (Sendy 4 Des 2026 16:34 WIB): fitur TopNod tidak
-# lagi beta khusus admin + @modularbase, semua pembeli boleh pakai.
-# TNOD_BETA_CHAT_IDS di atas dipertahankan sebagai catatan saja.
-TNOD_OPEN_TO_PUBLIC = True
-TNOD_STATUSES_ACTIVE = ("tnod_pay_open", "awaiting_karuhun",
-                        "tnod_paid", "tnod_working")
 
 
 def fmt_n(n):
@@ -1054,105 +1014,6 @@ def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode
     return res
 
 
-def _photo_msg_file_id(message):
-    """file_id foto terbesar di sebuah pesan, atau None kalau pesannya
-    bukan foto. Dipakai untuk tahu foto apa yang sedang tampil di layar
-    (banner GSuite atau banner TopNod)."""
-    try:
-        photos = (message or {}).get("photo") or []
-        if photos:
-            return photos[-1].get("file_id")
-    except Exception:
-        pass
-    return None
-
-
-def _edit_message_media_upload(chat_id, message_id, path, caption=None,
-                               reply_markup=None, parse_mode=None):
-    """editMessageMedia dengan upload file baru (multipart attach://).
-    Dipakai kalau file_id foto belum tersimpan di cache."""
-    import mimetypes
-    import uuid
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except FileNotFoundError:
-        log("editMessageMedia: file tidak ada %s" % path)
-        return {"ok": False, "description": "file tidak ada: %s" % path}
-    except Exception as e:
-        log("editMessageMedia baca %s gagal: %s" % (path, e))
-        return {"ok": False, "description": str(e)}
-    filename = os.path.basename(path)
-    media = {"type": "photo", "media": "attach://" + filename}
-    if caption:
-        media["caption"] = caption
-    if parse_mode:
-        media["parse_mode"] = parse_mode
-    boundary = uuid.uuid4().hex
-    parts = []
-
-    def _field(name, value):
-        parts.append(("--" + boundary).encode())
-        parts.append(("Content-Disposition: form-data; name=\"%s\"" % name).encode())
-        parts.append(b"")
-        parts.append(value.encode() if isinstance(value, str) else value)
-
-    _field("chat_id", str(chat_id))
-    _field("message_id", str(message_id))
-    _field("media", json.dumps(media))
-    parts.append(("--" + boundary).encode())
-    parts.append(("Content-Disposition: form-data; name=\"%s\"; filename=\"%s\"" % (filename, filename)).encode())
-    parts.append(("Content-Type: %s" % (mimetypes.guess_type(filename)[0] or "image/jpeg")).encode())
-    parts.append(b"")
-    parts.append(data)
-    if reply_markup:
-        _field("reply_markup", json.dumps(reply_markup))
-    parts.append(("--" + boundary + "--").encode())
-    parts.append(b"")
-    body = b"\r\n".join(parts)
-    with _TG_CONN_LOCK:
-        return _tg_post("send", "editMessageMedia", body,
-                        "multipart/form-data; boundary=" + boundary, timeout=60)
-
-
-def edit_photo_media(chat_id, message_id, path, caption=None,
-                     reply_markup=None, parse_mode=None):
-    """Ganti foto sebuah pesan (editMessageMedia) ke file `path`.
-    Pakai file_id tersimpan kalau ada (tanpa upload ulang); kalau belum
-    ada, upload lalu simpan file_id-nya. 'message is not modified'
-    dianggap sukses. Gagal -> {"ok": False} supaya pemanggil fallback
-    ke edit caption saja."""
-    if not os.path.isfile(path):
-        return {"ok": False, "description": "file tidak ada: %s" % path}
-    cache = _load_photo_file_ids()
-    key = os.path.basename(path)
-    fid = cache.get(key)
-    if fid:
-        media = {"type": "photo", "media": fid}
-        if caption:
-            media["caption"] = caption
-        if parse_mode:
-            media["parse_mode"] = parse_mode
-        params = {"chat_id": chat_id, "message_id": message_id, "media": media}
-        if reply_markup:
-            params["reply_markup"] = reply_markup
-        res = tg_call("editMessageMedia", params)
-        if res.get("ok"):
-            return res
-        if "message is not modified" in (res.get("description") or ""):
-            return {"ok": True, "description": "not modified"}
-        log("editMessageMedia file_id gagal, coba upload: %s" % res.get("description"))
-    res = _edit_message_media_upload(chat_id, message_id, path, caption,
-                                     reply_markup, parse_mode)
-    if res.get("ok"):
-        fid2 = _photo_file_id_from_result(res)
-        if fid2:
-            cache[key] = fid2
-            _save_photo_file_ids(cache)
-        return res
-    if "message is not modified" in (res.get("description") or ""):
-        return {"ok": True, "description": "not modified"}
-    return res
 
 
 def send_document(chat_id, path, caption=None):
@@ -1228,17 +1089,6 @@ def main_menu_keyboard(chat_id=None):
         [("💰 Saldo Saya", "saldo", "primary")],
         [("◈ Settings", "settings", "primary")],
     ]
-    # TopNod (Sendy 4 Des 2026): tombol khas TopNod di antara
-    # Settings dan Refresh Stok, untuk SEMUA pembeli sejak dibuka
-    # untuk umum 16:34 WIB (sebelumnya HANYA admin + beta tester).
-    # Warna: ungu TIDAK ADA di Bot API (hanya primary/success/danger);
-    # Sendy pilih MERAH (danger) 14:37 WIB sebagai warna khas TopNod.
-    if chat_id is not None:
-        try:
-            if _tnod_can_use(chat_id):
-                rows.append([("🎡 TopNod x USDC (Spin)", "topnod", "danger")])
-        except Exception:
-            pass
     rows.append([("↻ Refresh Stok", "stock", "primary")])
     return inline_keyboard(rows)
 
@@ -1484,14 +1334,6 @@ def cancel_pending_order(chat_id, button_message_id=None):
         fresh["cancelled_at"] = int(time.time())
         save_one_order(fresh)
         order = fresh
-    if (order.get("product") or "") == TNOD_PRODUCT:
-        # TopNod: kunci lepas — kabari admin (buka) + SEMUA penunggu
-        # (rebutan).
-        _tnod_notify_admin_unlock(order, "batal")
-        try:
-            _tnod_notify_all_waiters()
-        except Exception as _e:
-            log("tnod kabari penunggu setelah batal gagal: %s" % _e)
     fade_qris(chat_id, order, button_message_id=button_message_id)
     return order
 
@@ -2427,8 +2269,7 @@ def karuhun_create_transaction(order):
     membuat QRIS baru."""
     body = {
         "amount": order.get("manual_total") or order.get("sell_total") or 0,
-        # Override provider per produk (TopNod pakai DANA, GSuite tetap
-        # ShopeePay): JANGAN ganti provider global di sini.
+        # JANGAN ganti provider global di sini.
         "provider": order.get("karuhun_provider") or get_karuhun_provider(),
         "description": "Order %s" % order.get("order_id"),
     }
@@ -2528,13 +2369,6 @@ def karuhun_poll_once():
             if txid:
                 o["karuhun_transaction_id"] = txid
                 save_one_order(o)
-            if (o.get("product") or "") == TNOD_PRODUCT:
-                # TopNod: TIDAK ada order ke MM — tandai sudah bayar,
-                # admin kerjakan manual. JANGAN _queue_fulfill.
-                log("karuhun poll %s terbayar (TopNod), tandai sudah bayar" % o["order_id"])
-                _tnod_mark_paid(o)
-                orders = load_orders()
-                continue
             log("karuhun poll %s terbayar, penuhi order" % o["order_id"])
             _queue_fulfill(o["order_id"], "karuhun")
             # Muat ulang daftar segar: fulfill di atas menyimpan daftar
@@ -2551,13 +2385,6 @@ def karuhun_poll_once():
             log("karuhun poll %s: cek bayar tidak bisa dibaca, tunda kedaluwarsa" % o["order_id"])
             continue
         if now >= exp + PAYMENT_GRACE_SECONDS:
-            if (o.get("product") or "") == TNOD_PRODUCT:
-                # TopNod: QRIS kedaluwarsa tanpa bayar — batalkan order,
-                # kabari pembeli, teruskan giliran. TIDAK ada tombol
-                # buat QRIS baru; giliran sudah lewat.
-                _tnod_handle_expired(o)
-                orders = load_orders()
-                continue
             o["status"] = "expired_karuhun"
             save_one_order(o)
             fade_qris(o["buyer_chat_id"], o)
@@ -2597,14 +2424,7 @@ def karuhun_poll_once():
             qid = o.get("qris_message_id")
             if base and qid:
                 new_cap = base + "\n\n⏳ Sisa waktu: %s menit" % mins
-                # TopNod: pasang lagi tombol Batal di tiap update countdown,
-                # supaya tombol tidak hilang selama 15 menit. GSuite tetap
-                # tanpa tombol (reply_markup None).
                 _kb = None
-                if (o.get("product") or "") == TNOD_PRODUCT:
-                    _kb = inline_keyboard([
-                        [("❌ Batalkan", "topnod_cancel:%s" % o["order_id"], "danger")],
-                    ])
                 _res = edit_message_caption(o["buyer_chat_id"], qid, new_cap,
                                             reply_markup=_kb, parse_mode="HTML")
                 if not _res.get("ok"):
@@ -2659,11 +2479,6 @@ def _karuhun_check_cancelled_orders(now):
             continue
         state, txid = _karuhun_check_any_paid(o)
         if state != "paid":
-            continue
-        if (o.get("product") or "") == TNOD_PRODUCT:
-            # TopNod: order sudah batal, pembayaran terlambat TIDAK
-            # dipenuhi (tidak ada akun MM) — kredit ke dompet pembeli.
-            _tnod_credit_late_payment(o, txid)
             continue
         # Pembayaran terlambat ditemukan: pulihkan order supaya
         # dipenuhi otomatis.
@@ -2915,23 +2730,6 @@ def karuhun_reconcile_once():
                 log("karuhun reconcile: tx %s ternyata milik order done %s, ditautkan" % (tid, o["order_id"]))
                 continue
             if o.get("status") in _RECOVERABLE:
-                if (o.get("product") or "") == TNOD_PRODUCT:
-                    # TopNod: JANGAN _queue_fulfill (tidak ada order MM).
-                    # Kalau order masih menunggu bayar, pembayaran yatim
-                    # ini miliknya — tandai sudah bayar. Kalau order
-                    # sudah batal/kedaluwarsa, kredit ke dompet pembeli.
-                    o["karuhun_transaction_id"] = tid
-                    save_one_order(o)
-                    handled.add(tid)
-                    changed = True
-                    _n_recovered += 1
-                    if o.get("status") == "awaiting_karuhun":
-                        log("karuhun reconcile: pembayaran yatim Rp%s (%s) milik order TopNod %s, tandai sudah bayar" % (amt, tid, o["order_id"]))
-                        _tnod_mark_paid(o)
-                    else:
-                        log("karuhun reconcile: pembayaran yatim Rp%s (%s) untuk order TopNod %s yang sudah %s, kredit ke dompet" % (amt, tid, o["order_id"], o.get("status")))
-                        _tnod_credit_late_payment(o, tid)
-                    continue
                 # Pembayaran yatim yang pemiliknya ketemu: pulihkan
                 # otomatis supaya dipenuhi, bukan cuma di-alert.
                 o["karuhun_transaction_id"] = tid
@@ -4264,10 +4062,6 @@ def pay_with_balance(chat_id, order_id):
         orders = load_orders()
         order = find_order(orders, order_id)
         if not order or order.get("buyer_chat_id") != chat_id:
-            return False
-        if (order.get("product") or "") == TNOD_PRODUCT:
-            # TopNod HANYA QRIS langsung, dompet/saldo TIDAK BISA dipakai.
-            send_message(chat_id, "Order TopNod hanya bisa dibayar pakai QRIS, tidak bisa pakai saldo.")
             return False
         if order.get("status") != "awaiting_payment_choice":
             send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
@@ -6499,9 +6293,7 @@ def find_order(orders, order_id):
 def buyer_stats(chat_id):
     orders = load_orders()
     mine = [o for o in orders if o.get("buyer_chat_id") == chat_id]
-    # Statistik pembeli dihitung dari order GSuite saja; order TopNod
-    # tidak masuk hitungan total belanja / akun GSuite.
-    done = [o for o in mine if o.get("status") == "done" and (o.get("product") or "") != TNOD_PRODUCT]
+    done = [o for o in mine if o.get("status") == "done"]
     total = sum(o.get("sell_total") or 0 for o in done)
     akun = sum(o.get("accounts_created") or o.get("quantity") or 0 for o in done)
     return total, akun
@@ -6514,9 +6306,7 @@ def has_completed_order(chat_id):
     gagal/batal/kedaluwarsa TIDAK dihitung."""
     orders = load_orders()
     for o in orders:
-        # TopNod tidak dihitung: order TopNod yang selesai TIDAK BOLEH
-        # menghabiskan status pengguna baru GSuite (promo 10 pcs).
-        if o.get("buyer_chat_id") == chat_id and o.get("status") == "done" and (o.get("product") or "") != TNOD_PRODUCT:
+        if o.get("buyer_chat_id") == chat_id and o.get("status") == "done":
             return True
     return False
 
@@ -6557,11 +6347,8 @@ def bot_stats():
     """Statistik bot: total order, jumlah user, total akun dibuat,
     dan total Hotmail terjual. Pesanan batal/ditolak/gagal tidak dihitung."""
     orders = load_orders()
-    # Statistik bot dihitung dari order GSuite saja; order TopNod
-    # tidak masuk hitungan order / akun GSuite.
     valid = [o for o in orders if o.get("status") not in (
-        "cancelled", "rejected", "failed_stock", "failed_api", "refunded")
-        and (o.get("product") or "") != TNOD_PRODUCT]
+        "cancelled", "rejected", "failed_stock", "failed_api", "refunded")]
     users = len({o.get("buyer_chat_id") for o in valid})
     created = sum(o.get("accounts_created") or 0 for o in valid)
     hotmail_sold = sum(o.get("accounts_created") or o.get("quantity") or 0
@@ -6681,1413 +6468,6 @@ def welcome_text(chat_id, username, products):
 
 
 BANNER_FILE = os.path.join(BASE_DIR, "banner.jpg")
-# Banner layar TopNod (4 Des 2026, kata Sendy): gambar TopNod
-# "Prize Pool Boosted to 80,000 USDC", 2736x912 sama seperti banner
-# GSuite, teks bawah TIDAK di-crop (sisi diisi perpanjangan kolom tepi).
-TNOD_BANNER_FILE = os.path.join(BASE_DIR, "topnod_banner.jpg")
-
-
-# ---------------- JASA REFERRAL TOPNOD — BETA KHUSUS ADMIN ----------------
-# (Sendy 4 Des 2026; SETUJU bangun 14:16 WIB, versi beta khusus admin;
-#  SISTEM 1-1 + KUNCI + NOTIFIKASI gantikan antrean 4 Des 2026 15:08 WIB)
-#
-# Aturan yang disepakati (presentasi lengkap: presentasi-proyek-referral-topnod):
-# - Produk HANYA TopNod x USDC (Spin). TopWin Predict DITUNDA, jangan dibuat.
-# - Tombol TopNod HANYA tampil untuk admin (main_menu_keyboard, admin-gated).
-#   Pembeli tidak melihat / tidak bisa akses sampai Sendy bilang buka.
-# - Harga Rp1.000/referral = Rp10.000/order (10 referral). Maks 5 order/hari.
-# - 1 kode referral = 1 order per 24 jam; reset 24 jam setelah order terakhir
-#   untuk kode itu SELESAI (bukan tengah malam). Duplikat ditolak bot.
-# - SISTEM 1-1 (FCFS, siapa cepat dia dapat): HANYA 1 order TopNod aktif
-#   dalam satu waktu. TIDAK ADA antrean lagi — tidak ada nomor antrean di
-#   teks yang dilihat pembeli (tnod_no hanya nomor internal di data).
-# - KUNCI OTOMATIS: kunci aktif begitu ada 1 orang masuk dan sampai ke menu
-#   pembayaran (order dibuat, jendela bayar 15 menit dibuka / QRIS tampil),
-#   dan tetap terkunci selama order sudah dibayar / sedang dikerjakan admin.
-#   Akuisisi kunci ATOMIK di bawah DATA_LOCK (cek + kunci satu langkah):
-#   order kedua tidak dibuat — pembelinya langsung masuk daftar tunggu.
-# - DAFTAR TUNGGU + REBUTAN (Sendy, 4 Des 2026 17:09 WIB): yang mengetuk
-#   TopNod saat terkunci masuk daftar tunggu (satu entri per pembeli,
-#   ketuk berkali-kali tidak menduplikasi; kode yang diketik ikut
-#   tersimpan). Begitu kunci lepas, SEMUA penunggu dikabari
-#   bareng-bareng sekaligus — TIDAK ada urutan pertama/kedua, TIDAK ada
-#   hold penunggu, TIDAK ada order otomatis untuk penunggu berkode.
-#   Siapa yang paling cepat ketuk Order, dia yang dapat slotnya.
-#   Yang kalah rebutan TETAP di daftar tunggu untuk bukaan berikutnya.
-#   Notifikasi HANYA ke yang klik (chat_id di daftar tunggu), BUKAN
-#   broadcast ke semua pelanggan (Sendy, 17:15 WIB).
-# - NOTIFIKASI KUNCI/BUKA KE ADMIN (Sendy, 4 Des 2026 17:04 WIB): admin
-#   dikabari tiap slot terkunci (ketuk Order / kirim kode) dan tiap
-#   slot terbuka lagi (batal / waktu habis / selesai / refund), sekali
-#   per transisi (flag tnod_lock_told / tnod_unlock_told).
-# - JEDA/LANJUT DIAM TOTAL (Sendy, 4 Des 2026 17:10 WIB): jeda maupun
-#   lanjutkan HANYA kirim konfirmasi ke admin, TIDAK kabari penunggu
-#   atau pembeli.
-# - Kunci lepas OTOMATIS kalau pemegang kunci batal bayar / batalkan order
-#   / waktu QRIS 15 menit habis tanpa bayar, atau order selesai / refund.
-# - Pembeli boleh batalkan ordernya sebelum bayar (tombol Batal di layar
-#   QRIS + /batal); sudah bayar -> batal ditolak. Tombol batal basi
-#   dinetralkan (keyboard dihapus) dan pesannya cukup sekali dengan teks
-#   yang benar (sudah batal vs sudah dibayar).
-# - Pengerjaan MANUAL oleh admin: tombol "Mulai kerjakan" dan "Selesai",
-#   progres per 5 (5/10, 10/10). Tombol jeda khusus admin: saat dijeda
-#   pembeli tidak bisa order, order yang sudah dibayar tetap diselesaikan,
-#   GSuite tetap jalan.
-# - Refund KHUSUS admin (pembeli tidak punya tombol refund dan tidak dikasih
-#   tahu): Sendy transfer balik dari dananya dan kirim bukti screenshot
-#   lewat chat bot ke pembeli.
-# - Pembayaran HANYA QRIS langsung (provider DANA via Karuhun, override per
-#   order — JANGAN ganti provider global). Dompet/saldo TIDAK BISA dipakai.
-# - Alur status: tnod_pay_open (15 menit) -> awaiting_karuhun
-#   -> tnod_paid -> tnod_working -> done; terminal: cancelled / refunded /
-#   expired_karuhun. TopNod TIDAK PERNAH masuk _queue_fulfill / order MM.
-# - Sapuan TopNod jalan di thread sendiri (tnod_sweep_loop, tiap 30 detik):
-#   batalkan pay_open yang lewat jendela, lalu teruskan kunci ke penunggu.
-
-TNOD_SK_TEXT = (
-    "🎡 TopNod x USDC (Spin) — Syarat & Ketentuan\n"
-    "\n"
-    "• Cek event secara berkala, karena event hanya sampai 15 Desember 2026 pukul 17.00. "
-    "TopNod bisa mengubah peraturan lebih cepat atau memperpanjang event.\n"
-    "• Kami hanya menjual jasa referral. Hadiah dan pool hadiah sepenuhnya tergantung sistem aplikasi TopNod.\n"
-    "• Pengerjaan MANUAL oleh admin, bukan otomatis. Estimasi 1-2 jam per order (estimasi saja, bukan janji pasti).\n"
-    "• Sistemnya satu per satu: 1 order dikerjakan sampai selesai, baru order berikutnya. "
-    "Tidak ada antrean. Kalau fitur sedang dipakai orang lain, ketuk TopNod untuk ikut daftar tunggu "
-    "dan kamu akan dikabari begitu giliran kamu tiba.\n"
-    "• 1 kode referral hanya bisa diorder 10 referral per 24 jam. Reset 24 jam setelah order terakhir untuk kode itu selesai.\n"
-    "• Produk jasa ini sementara, bisa berakhir kapan pun tergantung kebijakan admin. Kalau fitur dihilangkan, bot kembali fokus ke GSuite."
-)
-
-# Teks layar jeda TopNod (Sendy, 4 Des 2026 17:41 WIB): admin sedang
-# ISHOMA (istirahat, sholat, makan) — dipakai di semua jalur jeda.
-TNOD_PAUSED_TEXT = (
-    "⏸ Admin sedang ISHOMA 😊\n"
-    "Istirahat, sholat, makan dulu ya 🕌🍽️ TopNod buka lagi nanti, "
-    "cek lagi sebentar lagi ya 🙏"
-)
-
-# Penutupan TopNod (Sendy, 4 Des 2026 18:30 WIB, revisi 19:01 WIB):
-# SEMUA orang — pembeli umum maupun penunggu — lihat teks "dilarang"
-# yang sama, alasan teguran spam & melanggar kebijakan Bot Farm.
-TNOD_CLOSED_TEXT = (
-    "🎡 Jasa Referral TopNod dilarang ❌\n"
-    "Alasan: teguran spam & melanggar kebijakan Bot Farm."
-)
-
-
-def _tnod_is_admin(chat_id):
-    try:
-        return bool(ADMIN_CHAT_ID) and int(chat_id) == ADMIN_CHAT_ID
-    except Exception:
-        return False
-
-
-def _tnod_can_use(chat_id):
-    """Boleh pakai alur PEMBELI TopNod. Sejak dibuka untuk umum (Sendy,
-    4 Des 2026 16:34 WIB): SEMUA pembeli boleh. Panel admin TETAP
-    hanya admin (_is_admin_callback, bukan fungsi ini)."""
-    if TNOD_OPEN_TO_PUBLIC:
-        return True
-    try:
-        if _tnod_is_admin(chat_id):
-            return True
-        return int(chat_id) in TNOD_BETA_CHAT_IDS
-    except Exception:
-        return False
-
-
-def _tnod_load_state():
-    try:
-        st = _load_json(TNOD_FILE, {})
-        return st if isinstance(st, dict) else {}
-    except Exception:
-        return {}
-
-
-def _tnod_save_state(st):
-    try:
-        _save_json(TNOD_FILE, st)
-        return True
-    except Exception as e:
-        log("tnod simpan state gagal: %s" % e)
-        return False
-
-
-def _tnod_is_paused():
-    return bool(_tnod_load_state().get("paused"))
-
-
-def _tnod_set_paused(paused):
-    st = _tnod_load_state()
-    st["paused"] = bool(paused)
-    return _tnod_save_state(st)
-
-
-def _tnod_is_closed(st=None):
-    """TopNod sedang ditutup halus (flag "closed" di topnod.json) —
-    persisten, bisa dibuka lagi tanpa deploy (ubah flag jadi false)."""
-    st = st if st is not None else _tnod_load_state()
-    return bool(st.get("closed"))
-
-
-def _tnod_set_closed(closed):
-    st = _tnod_load_state()
-    st["closed"] = bool(closed)
-    return _tnod_save_state(st)
-
-
-def _tnod_is_waiter(chat_id, st=None):
-    st = st if st is not None else _tnod_load_state()
-    return any(int(w.get("chat_id") or 0) == int(chat_id)
-               for w in _tnod_waitlist(st))
-
-
-def _tnod_closed_text(chat_id, st=None):
-    """Teks penutupan — SAMA untuk semua (Sendy, 4 Des 2026
-    19:01 WIB): pembeli umum maupun penunggu lihat "dilarang"."""
-    return TNOD_CLOSED_TEXT
-
-
-# --- Daftar tunggu + kunci 1-1 -------------------------------------------
-# State TopNod (topnod.json):
-#   {"paused": bool,
-#    "closed": bool,  # penutupan halus (Sendy, 4 Des 2026 18:30 WIB)
-#    "waitlist": [{"chat_id": int, "code": str|None, "joined_at": int}, ...],
-#    "entry": {"kind": "entry", "chat_id": int, "until": int,
-#              "lock_told": bool} | None}
-# Kunci dipegang dari "ketuk Order" (entry 10 menit untuk ketik kode)
-# sampai "selesai / batal / waktu habis". Pemegang kunci = entry aktif
-# atau order aktif (tnod_pay_open dalam jendela, awaiting_karuhun,
-# tnod_paid, tnod_working).
-# REBUTAN (Sendy, 4 Des 2026 17:09 WIB): saat slot kebuka, SEMUA
-# penunggu dikabari bareng-bareng sekaligus — TIDAK ada urutan
-# pertama/kedua, TIDAK ada hold penunggu, TIDAK ada order otomatis
-# untuk penunggu berkode. Siapa yang paling cepat ketuk Order, dia
-# yang dapat slotnya. Yang kalah rebutan TETAP di daftar tunggu untuk
-# bukaan slot berikutnya. Kabar ini HANYA ke chat_id di daftar tunggu,
-# BUKAN broadcast ke semua pengguna bot (Sendy, 17:15 WIB).
-
-def _tnod_waitlist(st=None):
-    st = st if st is not None else _tnod_load_state()
-    wl = st.get("waitlist")
-    if not isinstance(wl, list):
-        wl = []
-        st["waitlist"] = wl
-    return wl
-
-
-def _tnod_join_waitlist(chat_id, code=None, st=None):
-    """Tambah ke daftar tunggu (satu entri per pembeli). Return True jika baru."""
-    st = st if st is not None else _tnod_load_state()
-    wl = _tnod_waitlist(st)
-    for w in wl:
-        if int(w.get("chat_id") or 0) == int(chat_id):
-            if code and not w.get("code"):
-                w["code"] = code
-            _tnod_save_state(st)
-            return False
-    wl.append({"chat_id": int(chat_id), "code": code or None,
-               "joined_at": int(time.time())})
-    return _tnod_save_state(st)
-
-
-def _tnod_remove_waiter(chat_id, st=None):
-    st = st if st is not None else _tnod_load_state()
-    wl = _tnod_waitlist(st)
-    before = len(wl)
-    st["waitlist"] = [w for w in wl
-                      if int(w.get("chat_id") or 0) != int(chat_id)]
-    if len(st["waitlist"]) != before:
-        return _tnod_save_state(st)
-    return True
-
-
-def _tnod_entry(st=None):
-    """Entry hold aktif: pembeli yang ketuk Order dan sedang ketik kode."""
-    st = st if st is not None else _tnod_load_state()
-    e = st.get("entry")
-    return e if isinstance(e, dict) else None
-
-
-def _tnod_set_entry(chat_id, until=None, st=None):
-    """Pegang kunci mulai dari ketuk Order: 10 menit untuk ketik kode."""
-    st = st if st is not None else _tnod_load_state()
-    st["entry"] = {"kind": "entry", "chat_id": int(chat_id),
-                   "until": int(until or (time.time() + TNOD_ENTRY_WINDOW))}
-    return _tnod_save_state(st)
-
-
-def _tnod_clear_entry(st=None):
-    st = st if st is not None else _tnod_load_state()
-    if st.get("entry") is not None:
-        st["entry"] = None
-        return _tnod_save_state(st)
-    return True
-
-
-def _tnod_lock_holder(orders=None, st=None):
-    """Kembalikan dict pemegang kunci, atau None kalau fitur bebas.
-
-    Pemegang kunci = entry aktif (10 menit ketik kode) atau order aktif
-    (pay_open dalam jendela, awaiting_karuhun, tnod_paid, tnod_working).
-    Hold penunggu DIHAPUS (rebutan, Sendy 4 Des 2026 17:09 WIB).
-    Dipakai dari dalam DATA_LOCK kalau sudah dipegang (fungsi ini tidak
-    mengambil lock sendiri agar aman dipanggil dari _tnod_try_create_order).
-    """
-    for o in _tnod_orders(orders):
-        s = o.get("status")
-        if s in ("awaiting_karuhun", "tnod_paid", "tnod_working"):
-            return {"kind": "order", "order": o}
-        if s == "tnod_pay_open":
-            try:
-                until = int(o.get("tnod_pay_until") or 0)
-            except Exception:
-                until = 0
-            if until > int(time.time()):
-                return {"kind": "order", "order": o}
-    st = st if st is not None else _tnod_load_state()
-    e = _tnod_entry(st)
-    if e and int(e.get("until") or 0) > int(time.time()):
-        return {"kind": "entry", "entry": e}
-    return None
-
-
-def _tnod_lock_text(holder, orders=None):
-    """Keterangan kunci sesuai siapa pemegangnya."""
-    if not holder:
-        return ""
-    if holder.get("kind") == "order":
-        o = holder.get("order") or {}
-        if o.get("status") in ("tnod_paid", "tnod_working"):
-            return "⏳ Admin sedang mengerjakan orderan lain, harap tunggu ya."
-        return "⏳ Sedang diorder orang lain, harap tunggu ya."
-    if holder.get("kind") == "entry":
-        return "⏳ Sedang diorder orang lain, harap tunggu ya."
-    return "⏳ Sedang diorder orang lain, harap tunggu ya."
-
-
-def _tnod_daily_count(orders=None):
-    """Jumlah order TopNod hari ini (tidak termasuk batal/refund) —
-    dipakai untuk batas 5 order/hari. Sama dengan _tnod_today_count."""
-    return _tnod_today_count(orders)
-
-
-def _tnod_notify_all_waiters(orders=None, st=None):
-    """Kabari SEMUA penunggu sekaligus (rebutan, Sendy 4 Des 2026
-    17:09 WIB): saat slot kebuka, semua yang klik TopNod dan ikut
-    daftar tunggu dikabari bareng-bareng — TIDAK ada urutan
-    pertama/kedua, TIDAK ada hold penunggu, TIDAK ada order otomatis
-    untuk penunggu berkode. Penunggu WAJIB ketuk Order sendiri untuk
-    rebutan. Yang kalah rebutan TETAP di daftar tunggu untuk bukaan
-    slot berikutnya.
-    HANYA ke chat_id yang ada di daftar tunggu (topnod.json) — BUKAN
-    broadcast ke semua pengguna bot (Sendy, 17:15 WIB).
-    Kalau slot harian habis: semua dikabari slot habis dan daftar
-    tunggu dikosongkan (perilaku lama dipertahankan, untuk semua
-    penunggu). Kalau dijeda: diam.
-    Dipanggil saat kunci lepas: batal / kedaluwarsa / selesai / refund.
-    Jeda/lanjutkan TIDAK memanggil ini (diam total, Sendy 17:10 WIB).
-    Return daftar chat_id yang dikabari, atau None kalau tidak ada
-    yang dikabari."""
-    st = st if st is not None else _tnod_load_state()
-    if _tnod_is_paused():
-        return None
-    if _tnod_is_closed(st):
-        # Penutupan (Sendy, 4 Des 2026 18:30 WIB): diam total,
-        # daftar tunggu JANGAN dikosongkan — penunggu tetap lihat
-        # teks "dilarang" yang sama kalau ketuk Order lagi.
-        return None
-    holder = _tnod_lock_holder(orders, st)
-    if holder:
-        return None
-    wl = _tnod_waitlist(st)
-    if not wl:
-        return None
-    if _tnod_daily_count(orders) >= TNOD_DAILY_MAX:
-        for w in list(wl):
-            try:
-                send_message(int(w.get("chat_id")),
-                             "🎡 Slot TopNod hari ini sudah habis. "
-                             "Coba lagi besok ya.")
-            except Exception:
-                pass
-        st["waitlist"] = []
-        _tnod_save_state(st)
-        return None
-    _told = []
-    for w in list(wl):
-        try:
-            send_message(int(w.get("chat_id")),
-                         "🎡 Slot TopNod sudah terbuka! Buruan masuk dan "
-                         "ketuk Order sebelum diambil orang lain. "
-                         "Siapa cepat, dia dapat!")
-            _told.append(int(w.get("chat_id")))
-        except Exception:
-            pass
-    return _told
-
-
-def _tnod_buyer_label(chat_id, order=None):
-    """Label pembeli untuk notifikasi admin: first_name kalau ada
-    (users.json), fallback @username (dari order / users.json),
-    fallback chat id."""
-    first = ""
-    try:
-        first = ((load_users().get(str(chat_id)) or {}).get("first_name") or "").strip()
-    except Exception:
-        first = ""
-    if first:
-        return first
-    un = ""
-    if order is not None:
-        un = (order.get("buyer_username") or "").strip()
-    if not un:
-        try:
-            un = ((load_users().get(str(chat_id)) or {}).get("username") or "").strip()
-        except Exception:
-            un = ""
-    if un:
-        return "@" + un
-    return str(chat_id)
-
-
-def _tnod_notify_admin_lock_entry(chat_id, st=None):
-    """Notifikasi TERKUNCI ke admin (entry ketik kode dibuat, Sendy
-    4 Des 2026 17:04 WIB) — SEKALI per entry (flag lock_told di entry
-    topnod.json, di-set SEBELUM kirim)."""
-    st = st if st is not None else _tnod_load_state()
-    e = st.get("entry") if isinstance(st.get("entry"), dict) else None
-    if not e or e.get("lock_told"):
-        return False
-    e["lock_told"] = True
-    _tnod_save_state(st)
-    if not ADMIN_CHAT_ID:
-        return False
-    label = _tnod_buyer_label(chat_id)
-    try:
-        send_message(ADMIN_CHAT_ID,
-                     "🔒 TopNod TERKUNCI — %s lagi ketik kode referral (waktu 10 menit)." % label)
-    except Exception as e:
-        log("tnod kabari admin kunci gagal: %s" % e)
-    return True
-
-
-def _tnod_notify_admin_lock_order(order):
-    """Notifikasi TERKUNCI ke admin (order pay_open dibuat, Sendy
-    4 Des 2026 17:04 WIB) — SEKALI per order (flag tnod_lock_told
-    di-set SEBELUM kirim)."""
-    if not order or order.get("tnod_lock_told"):
-        return False
-    order["tnod_lock_told"] = True
-    try:
-        save_one_order(order)
-    except Exception:
-        pass
-    if not ADMIN_CHAT_ID:
-        return False
-    label = _tnod_buyer_label(order.get("buyer_chat_id"), order)
-    code = order.get("tnod_code") or "-"
-    try:
-        send_message(ADMIN_CHAT_ID,
-                     "🔒 TopNod TERKUNCI — %s (kode %s) lagi bayar, QRIS sudah dibuat (waktu 15 menit)." % (label, code))
-    except Exception as e:
-        log("tnod kabari admin kunci gagal: %s" % e)
-    return True
-
-
-def _tnod_notify_admin_unlock(order=None, reason="batal", chat_id=None):
-    """Notifikasi TERBUKA / SELESAI TopNod ke admin (Sendy 4 Des 2026
-    17:04 WIB) — SEKALI per order (flag tnod_unlock_told di-set
-    SEBELUM kirim, supaya sweep 30 detik + tap tombol basi tidak
-    kirim dua kali). Entry (tanpa order): dikirim sekali karena entry
-    sudah dihapus dulu sebelum fungsi ini dipanggil.
-    reason: "batal" / "timeout_pay" (tidak bayar) / "timeout_entry"
-    (tidak ketik kode) / "done" / "refund"."""
-    if order is not None:
-        if order.get("tnod_unlock_told"):
-            return False
-        order["tnod_unlock_told"] = True
-        try:
-            save_one_order(order)
-        except Exception:
-            pass
-        _cid = order.get("buyer_chat_id")
-        _code = order.get("tnod_code") or "-"
-    else:
-        _cid = chat_id
-        _code = None
-    if not ADMIN_CHAT_ID or not _cid:
-        return False
-    label = _tnod_buyer_label(_cid, order)
-    if reason == "done":
-        text = ("✅ TopNod SELESAI — order %s (kode %s) selesai 10/10. "
-                "Slot bebas lagi." % (label, _code))
-    elif reason == "refund":
-        text = ("🔓 TopNod TERBUKA — order %s (kode %s) di-refund. "
-                "Slot bebas lagi." % (label, _code))
-    elif reason == "timeout_pay":
-        text = ("🔓 TopNod TERBUKA — waktu %s habis (tidak bayar). "
-                "Slot bebas lagi." % label)
-    elif reason == "timeout_entry":
-        text = ("🔓 TopNod TERBUKA — waktu %s habis (tidak ketik kode). "
-                "Slot bebas lagi." % label)
-    elif _code:
-        text = ("🔓 TopNod TERBUKA — %s membatalkan order (kode %s). "
-                "Slot bebas lagi." % (label, _code))
-    else:
-        text = ("🔓 TopNod TERBUKA — %s membatalkan order. "
-                "Slot bebas lagi." % label)
-    try:
-        send_message(ADMIN_CHAT_ID, text)
-    except Exception as e:
-        log("tnod kabari admin buka gagal: %s" % e)
-    return True
-
-
-def _tnod_neutralize_button(chat_id, message_id):
-    """Hapus keyboard dari pesan yang diketuk (best-effort, anti spam)."""
-    if not chat_id or not message_id:
-        return
-    try:
-        tg_call("editMessageReplyMarkup",
-                {"chat_id": chat_id, "message_id": message_id,
-                 "reply_markup": {"inline_keyboard": []}})
-    except Exception:
-        pass
-
-
-def _tg_result_message_id(res, fallback=None):
-    """Ambil message_id dari hasil tg_call/send_message (best-effort).
-    Kalau hasil tidak membawa message_id (mis. 'not modified'), pakai
-    fallback (biasanya message_id pesan yang diedit)."""
-    try:
-        mid = (res or {}).get("result", {}).get("message_id")
-        if mid:
-            return int(mid)
-    except Exception:
-        pass
-    return fallback
-
-
-def _tnod_record_button_message(order, message_id):
-    """Catat message_id pesan yang membawa tombol bayar/batal order ini,
-    supaya tombolnya bisa dinetralkan saat order keluar dari
-    tnod_pay_open/awaiting_karuhun (cacat 4 Des 2026 16:24: tombol basi
-    di pesan status lama). Best-effort, tidak gagalkan alur."""
-    if not order or not message_id:
-        return
-    try:
-        mid = int(message_id)
-    except Exception:
-        return
-    mids = order.get("tnod_msg_ids") or []
-    if mid not in mids:
-        mids.append(mid)
-        order["tnod_msg_ids"] = mids
-        try:
-            save_one_order(order)
-        except Exception:
-            pass
-
-
-def _tnod_neutralize_order_buttons(order):
-    """Netralkan keyboard di SEMUA pesan tercatat yang membawa tombol
-    bayar/batal order ini (best-effort). Dipanggil saat order keluar
-    dari tnod_pay_open/awaiting_karuhun: batal, timeout, QRIS
-    kedaluwarsa, terbayar, atau pemegang kunci kembali ke menu — supaya
-    tidak ada tombol basi yang masih bisa diketuk. Setelah dinetralkan,
-    daftar dikosongkan supaya tidak diedit berulang."""
-    if not order:
-        return
-    buyer = order.get("buyer_chat_id")
-    mids = list(order.get("tnod_msg_ids") or [])
-    for mid in mids:
-        _tnod_neutralize_button(buyer, mid)
-    if mids:
-        order["tnod_msg_ids"] = []
-        try:
-            save_one_order(order)
-        except Exception:
-            pass
-
-
-def _tnod_orders(orders=None):
-    orders = load_orders() if orders is None else orders
-    mine = [o for o in orders if isinstance(o, dict) and (o.get("product") or "") == TNOD_PRODUCT]
-    mine.sort(key=lambda o: int(o.get("created_at") or 0))
-    return mine
-
-
-def _tnod_today_count(orders=None, now=None):
-    now = int(time.time()) if now is None else int(now)
-    day = wib_str("%Y-%m-%d", now)
-    n = 0
-    for o in _tnod_orders(orders):
-        if o.get("status") in ("cancelled", "refunded"):
-            continue
-        try:
-            if wib_str("%Y-%m-%d", int(o.get("created_at") or 0)) == day:
-                n += 1
-        except Exception:
-            continue
-    return n
-
-
-def _tnod_active_for_buyer(orders, chat_id):
-    for o in _tnod_orders(orders):
-        if o.get("buyer_chat_id") == chat_id and o.get("status") in TNOD_STATUSES_ACTIVE:
-            return o
-    return None
-
-
-def _tnod_active_order(orders=None):
-    for o in _tnod_orders(orders):
-        if o.get("status") in ("tnod_paid", "tnod_working"):
-            return o
-    return None
-
-
-def _tnod_pay_open_order(orders=None):
-    for o in _tnod_orders(orders):
-        if o.get("status") == "tnod_pay_open":
-            return o
-    return None
-
-
-def _tnod_code_blocked(code, orders=None, now=None):
-    """(blocked, alasan). 1 kode = 1 order per 24 jam; reset 24 jam setelah
-    order terakhir untuk kode itu SELESAI (bukan tengah malam). Order aktif
-    dengan kode yang sama juga memblokir."""
-    now = int(time.time()) if now is None else int(now)
-    code = (code or "").strip().upper()
-    for o in _tnod_orders(orders):
-        if (o.get("tnod_code") or "").strip().upper() != code:
-            continue
-        st = o.get("status")
-        if st in TNOD_STATUSES_ACTIVE:
-            return True, "kode ini sedang dipakai order lain yang masih berjalan"
-        if st == "done":
-            try:
-                done_at = int(o.get("tnod_done_at") or 0)
-            except Exception:
-                done_at = 0
-            if done_at and now - done_at < TNOD_CODE_COOLDOWN:
-                _left = TNOD_CODE_COOLDOWN - (now - done_at)
-                _h = _left // 3600
-                _m = (_left % 3600) // 60
-                return True, ("kode ini baru selesai dipakai, bisa diorder lagi sekitar %s "
-                              "(%s jam %s menit lagi)" % (
-                                  wib_str("%H:%M WIB", done_at + TNOD_CODE_COOLDOWN), _h, _m))
-    return False, ""
-
-
-def _tnod_create_order_locked(chat_id, username, code, orders=None):
-    """Buat order TopNod pay_open (15 menit). HARUS dipanggil dari dalam
-    DATA_LOCK (dipakai _tnod_try_create_order)."""
-    orders = load_orders() if orders is None else orders
-    today = [o for o in _tnod_orders(orders)
-             if wib_str("%Y-%m-%d", int(o.get("created_at") or 0)) == wib_str("%Y-%m-%d")]
-    _no = max([int(o.get("tnod_no") or 0) for o in today] + [0]) + 1
-    order = {
-        "order_id": new_order_id(), "buyer_chat_id": chat_id,
-        "buyer_username": username, "product": TNOD_PRODUCT,
-        "product_name": TNOD_PRODUCT_NAME, "quantity": TNOD_QTY,
-        "modal_each": 0, "modal_total": 0,
-        "sell_each": TNOD_PRICE_EACH, "sell_total": TNOD_PRICE_TOTAL,
-        "topup_cost": 0, "manual_total": TNOD_PRICE_TOTAL,
-        "pay_total": TNOD_PRICE_TOTAL, "pay_fee": 0,
-        "domain": "otomatis", "req_password": "", "tipe": "urut",
-        "nama": "TopNod Referral",
-        "status": "tnod_pay_open", "created_at": int(time.time()),
-        "tnod_pay_until": int(time.time()) + TNOD_PAY_WINDOW,
-        "proof_file_id": None, "trx_id": None, "accounts": [],
-        "tnod_code": code, "tnod_no": _no, "tnod_progress": 0,
-        "karuhun_provider": TNOD_PROVIDER,
-    }
-    orders.append(order)
-    save_orders(orders)
-    log("tnod order %s dibuat (kode %s, kunci dipegang sampai bayar/selesai/batal)" % (order["order_id"], code))
-    return order
-
-
-def _tnod_try_create_order(chat_id, username, code):
-    """Cek + kunci ATOMIK (di bawah DATA_LOCK): kalau belum ada pemegang
-    kunci, buat order pay_open; kalau sudah ada, pembeli masuk daftar
-    tunggu — KECUALI pemegangnya pembeli itu sendiri (entry 10 menit),
-    maka order tetap dibuat dan entry itu dikonsumsi. Return (order,
-    reason) — order None berarti masuk daftar tunggu (reason: "locked" /
-    "daily_max" / "code_blocked")."""
-    with DATA_LOCK:
-        orders = load_orders()
-        if _tnod_is_closed():
-            return None, "closed"
-        if _tnod_is_paused():
-            return None, "paused"
-        if _tnod_daily_count(orders) >= TNOD_DAILY_MAX:
-            return None, "daily_max"
-        blocked, why = _tnod_code_blocked(code, orders)
-        if blocked:
-            return None, "code_blocked:" + why
-        st = _tnod_load_state()
-        holder = _tnod_lock_holder(orders, st)
-        if holder:
-            _kind = holder.get("kind")
-            _own_turn = (
-                _kind == "entry"
-                and (holder.get("entry") or {}).get("chat_id") == int(chat_id))
-            if not _own_turn:
-                _tnod_join_waitlist(chat_id, code, st=st)
-                return None, "locked"
-        _tnod_remove_waiter(chat_id, st=st)
-        _tnod_clear_entry(st=st)
-        return _tnod_create_order_locked(chat_id, username, code,
-                                         orders=orders), ""
-
-
-def _tnod_render_with_banner(chat_id, message, text, kb):
-    """Tampilkan teks layar TopNod: kalau pesannya berfoto, fotonya
-    diganti ke banner TopNod; kalau tidak, cukup edit caption/teks."""
-    if message and message.get("photo"):
-        cur = _photo_msg_file_id(message)
-        cache = _load_photo_file_ids()
-        if cur and cur == cache.get(os.path.basename(TNOD_BANNER_FILE)):
-            edit_nav(chat_id, message, text, kb)
-            return
-        res = edit_photo_media(chat_id, message["message_id"],
-                               TNOD_BANNER_FILE, caption=text,
-                               reply_markup=kb)
-        if res.get("ok") and "not modified" not in (res.get("description") or ""):
-            return
-        log("tnod intro ganti foto gagal (%s), fallback caption"
-            % res.get("description"))
-    edit_nav(chat_id, message, text, kb)
-
-
-def show_tnod_locked(chat_id, message=None):
-    """Halaman TERKUNCI TopNod (4 Des 2026, kata Sendy): halaman SENDIRI,
-    bukan tempelan di bawah S&K. Selama fitur terkunci, S&K tidak bisa
-    dibuka sama sekali — pengetuk hanya melihat halaman ini."""
-    orders = load_orders()
-    st = _tnod_load_state()
-    holder = _tnod_lock_holder(orders, st)
-    _in_waitlist = any(int(w.get("chat_id") or 0) == int(chat_id)
-                       for w in _tnod_waitlist(st))
-    text = ("🔒 TopNod x USDC (Spin) 🎡\n"
-            "\n"
-            "%s" % _tnod_lock_text(holder, orders))
-    rows = []
-    if _in_waitlist:
-        text += ("\n\nKamu sudah masuk daftar tunggu. "
-                 "Begitu slot kebuka, semua penunggu dikabari bareng, "
-                 "siapa cepat dia dapat. 🔔")
-    else:
-        text += ("\n\n👆 Ketuk tombol di bawah untuk ikut daftar tunggu. "
-                 "Begitu slot kebuka, semua penunggu dikabari bareng, "
-                 "siapa cepat dia dapat. 🔔")
-        rows.append([("🎡 Ikut Daftar Tunggu", "tnod_waitlist_join", "primary")])
-    rows.append([("« Kembali ke Menu", "menu")])
-    _tnod_render_with_banner(chat_id, message, text, inline_keyboard(rows))
-
-
-def show_tnod_intro(chat_id, message=None):
-    orders = load_orders()
-    _today = _tnod_today_count(orders)
-    _paused = _tnod_is_paused()
-    st = _tnod_load_state()
-    # Penutupan (Sendy, 4 Des 2026 18:30 WIB, revisi 19:01 WIB):
-    # semua lihat teks "dilarang" yang sama. Dicek SEBELUM kunci,
-    # supaya tidak ada yang masuk alur order lagi.
-    if _tnod_is_closed(st):
-        _tnod_render_with_banner(
-            chat_id, message, _tnod_closed_text(chat_id, st),
-            inline_keyboard([[("« Kembali ke Menu", "menu")]]))
-        return
-    holder = _tnod_lock_holder(orders, st)
-    _is_holder = bool(holder and holder.get("kind") == "order"
-                      and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
-    _is_entry = bool(holder and holder.get("kind") == "entry"
-                     and (holder.get("entry") or {}).get("chat_id") == chat_id)
-    # Kunci dicek DULU (4 Des 2026, kata Sendy): saat fitur terkunci,
-    # S&K TIDAK ditampilkan sama sekali — pengetuk hanya lihat halaman
-    # terkunci sendiri. Pemegang kunci / pemegang entry tetap lihat S&K.
-    if holder and not _is_holder and not _is_entry:
-        show_tnod_locked(chat_id, message=message)
-        return
-    text = TNOD_SK_TEXT + "\n\nSlot hari ini: %s/%s" % (_today, TNOD_DAILY_MAX)
-    if _paused:
-        text += "\n" + TNOD_PAUSED_TEXT
-    rows = []
-    if not _paused and (not holder or _is_entry):
-        rows.append([("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order", "danger")])
-    if _tnod_active_for_buyer(orders, chat_id) or _is_holder:
-        rows.append([("📋 Lihat Order TopNod Saya", "topnod_status")])
-    rows.append([("« Kembali ke Menu", "menu")])
-    kb = inline_keyboard(rows)
-    # Banner TopNod (4 Des 2026, kata Sendy): masuk layar TopNod ->
-    # fotonya diganti ke banner TopNod. Kalau fotonya sudah banner
-    # TopNod, cukup edit caption. Tanpa pesan foto (mis. habis ketik
-    # kode), jalurnya tetap teks seperti sebelumnya.
-    _tnod_render_with_banner(chat_id, message, text, kb)
-
-
-def show_tnod_order(chat_id, message=None):
-    orders = load_orders()
-    _today = _tnod_today_count(orders)
-    _paused = _tnod_is_paused()
-    # Penutupan halus (Sendy, 4 Des 2026 18:30 WIB): tidak ada yang
-    # bisa masuk halaman order lagi.
-    if _tnod_is_closed():
-        edit_nav(chat_id, message, _tnod_closed_text(chat_id),
-                 inline_keyboard([[("« Kembali ke Menu", "menu")]]))
-        return
-    text = ("🎡 Jasa Referral TopNod\n"
-            "\n"
-            "10 referral = Rp10.000 (Rp1.000/referral)\n"
-            "Slot hari ini: %s/%s\n"
-            "Estimasi pengerjaan 1-2 jam per order (satu per satu, tanpa antrean).\n"
-            "1 kode referral hanya bisa diorder 10 referral per 24 jam." % (_today, TNOD_DAILY_MAX))
-    rows = []
-    st = _tnod_load_state()
-    holder = _tnod_lock_holder(orders, st)
-    _is_holder = bool(holder and holder.get("kind") == "order"
-                      and (holder.get("order") or {}).get("buyer_chat_id") == chat_id)
-    _is_entry = bool(holder and holder.get("kind") == "entry"
-                     and (holder.get("entry") or {}).get("chat_id") == chat_id)
-    # Terkunci -> halaman terkunci sendiri (bukan tempelan di bawah teks).
-    if holder and not _is_holder and not _is_entry:
-        show_tnod_locked(chat_id, message=message)
-        return
-    if _paused:
-        text += "\n\n" + TNOD_PAUSED_TEXT
-    elif _today >= TNOD_DAILY_MAX:
-        text += "\n\nSlot hari ini sudah penuh, coba lagi besok."
-    else:
-        rows.append([("🎡 Order 10 Reff — Rp10.000", "topnod_buy", "danger")])
-    # Kembali dari halaman order (4 Des 2026, cacat kunci tidak lepas):
-    # callback khusus topnod_back — lepas kunci seketika + kabari
-    # SEMUA penunggu (rebutan), BUKAN "topnod" biasa (pemegang kunci yang sah
-    # tetap bisa lihat S&K lewat intro).
-    rows.append([("« Kembali", "topnod_back")])
-    edit_nav(chat_id, message, text, inline_keyboard(rows))
-
-
-def _tnod_order_line(o):
-    st = o.get("status")
-    _code = o.get("tnod_code") or "-"
-    if st == "tnod_pay_open":
-        return "Order (kode %s): giliran kamu, bayar dalam 15 menit" % _code
-    if st == "awaiting_karuhun":
-        return "Order (kode %s): menunggu pembayaran QRIS" % _code
-    if st == "tnod_paid":
-        return "Order (kode %s): sudah dibayar, menunggu admin mulai kerjakan" % _code
-    if st == "tnod_working":
-        return "Order (kode %s): sedang dikerjakan admin (%s/10)" % (_code, o.get("tnod_progress") or 0)
-    if st == "done":
-        return "Order (kode %s): selesai (10/10)" % _code
-    return "Order (kode %s): %s" % (_code, st)
-
-
-def show_tnod_status(chat_id, message=None):
-    orders = load_orders()
-    mine = [o for o in _tnod_orders(orders) if o.get("buyer_chat_id") == chat_id
-            and o.get("status") not in ("cancelled", "refunded")]
-    if not mine:
-        text = "🎡 Order TopNod Saya\n\nKamu tidak punya order TopNod yang aktif."
-        rows = [[("🎡 Jasa Referral — 10 Reff / Rp10.000", "topnod_order")],
-                [("« Kembali", "topnod_back")]]
-        edit_nav(chat_id, message, text, inline_keyboard(rows))
-        return
-    lines = ["🎡 Order TopNod Saya\n"]
-    for o in mine:
-        lines.append("• " + _tnod_order_line(o))
-    text = "\n".join(lines)
-    rows = []
-    _pay_orders = []
-    for o in mine:
-        if o.get("status") == "tnod_pay_open":
-            rows.append([("💳 Bayar via QRIS — Rp10.000", "topnod_pay:%s" % o["order_id"], "success")])
-            rows.append([("❌ Batalkan", "topnod_cancel:%s" % o["order_id"], "danger")])
-            _pay_orders.append(o)
-    # Kembali dari halaman status (4 Des 2026, cacat kunci tidak lepas):
-    # topnod_back — lepas kunci seketika + kabari SEMUA penunggu (rebutan).
-    rows.append([("« Kembali", "topnod_back")])
-    _res = edit_nav(chat_id, message, text, inline_keyboard(rows))
-    # Catat pesan ini di tiap order pay_open: tombolnya harus
-    # dinetralkan saat order batal / timeout / terbayar, supaya tidak
-    # ada tombol basi di pesan status lama (cacat 4 Des 2026 16:24).
-    _mid = _tg_result_message_id(_res, (message or {}).get("message_id"))
-    for _o in _pay_orders:
-        _tnod_record_button_message(_o, _mid)
-
-
-def tnod_sweep_once(now=None):
-    """Sapuan TopNod: order pay_open yang lewat 15 menit tanpa bayar
-    dibatalkan (kunci lepas otomatis) lalu SEMUA penunggu dikabari
-    (rebutan); entry ketik kode yang lewat 10 menit juga dilepas lalu
-    SEMUA penunggu dikabari. Admin dikabari tiap kunci buka (sekali,
-    flag tnod_unlock_told). Dipanggil dari thread sendiri tiap
-    30 detik."""
-    now = int(time.time()) if now is None else int(now)
-    try:
-        orders = load_orders()
-    except Exception:
-        return 0
-    expired = 0
-    st = _tnod_load_state()
-    for o in list(_tnod_orders(orders)):
-        if o.get("status") != "tnod_pay_open":
-            continue
-        try:
-            until = int(o.get("tnod_pay_until") or 0)
-        except Exception:
-            until = 0
-        if not until or now <= until:
-            continue
-        fresh = find_order(load_orders(), o["order_id"])
-        if not fresh or fresh.get("status") != "tnod_pay_open":
-            continue
-        fresh["status"] = "cancelled"
-        fresh["cancelled_at"] = now
-        fresh["tnod_cancel_reason"] = "pay_timeout"
-        save_one_order(fresh)
-        # Tombol basi di pesan status harus ikut dinetralkan
-        # (cacat 4 Des 2026 16:24).
-        _tnod_neutralize_order_buttons(fresh)
-        expired += 1
-        log("tnod order %s batal: waktu bayar 15 menit habis" % fresh["order_id"])
-        _tnod_notify_admin_unlock(fresh, "timeout_pay")
-        try:
-            send_message(fresh.get("buyer_chat_id"),
-                         "⏰ Waktu bayar order TopNod sudah habis (15 menit). "
-                         "Silakan order lagi kalau masih mau.")
-        except Exception as e:
-            log("tnod kabari timeout %s gagal: %s" % (fresh["order_id"], e))
-    entry = _tnod_entry(st)
-    if entry and int(entry.get("until") or 0) and now > int(entry.get("until") or 0):
-        log("tnod entry %s habis (10 menit tanpa ketik kode)" % entry.get("chat_id"))
-        _entry_chat = int(entry.get("chat_id") or 0)
-        _tnod_clear_entry(st=st)
-        _tnod_notify_admin_unlock(None, "timeout_entry", chat_id=_entry_chat)
-        try:
-            send_message(_entry_chat,
-                         "⏰ Waktu 10 menit untuk ketik kode referral sudah habis. "
-                         "Silakan order lagi kalau masih mau.")
-        except Exception:
-            pass
-        expired += 1
-    if expired:
-        try:
-            _tnod_notify_all_waiters(orders=load_orders(), st=_tnod_load_state())
-        except Exception as e:
-            log("tnod kabari penunggu setelah timeout gagal: %s" % e)
-    return expired
-
-
-def tnod_sweep_loop():
-    while True:
-        try:
-            tnod_sweep_once()
-        except Exception as e:
-            log("tnod sweep error %s" % e)
-        time.sleep(30)
-
-
-def _tnod_pay(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order or order.get("buyer_chat_id") != chat_id or (order.get("product") or "") != TNOD_PRODUCT:
-        return
-    if order.get("status") == "awaiting_karuhun":
-        # QRIS sudah dibuat, tampilkan lagi layarnya (pakai ulang token).
-        show_karuhun_qris(chat_id, order, orders)
-        return
-    if order.get("status") != "tnod_pay_open":
-        send_message(chat_id, "Pesanan TopNod ini sudah tidak bisa dibayar.")
-        # Tombol basi yang diketuk ikut dinetralkan supaya tidak bisa
-        # diketuk berulang (cacat 4 Des 2026 16:24).
-        if message:
-            _tnod_neutralize_button(chat_id, message.get("message_id"))
-        _tnod_neutralize_order_buttons(order)
-        return
-    now = int(time.time())
-    try:
-        until = int(order.get("tnod_pay_until") or 0)
-    except Exception:
-        until = 0
-    if until and now > until:
-        # Jendela bayar habis: batalkan + kabari admin (buka) + kabari
-        # SEMUA penunggu (rebutan).
-        order["status"] = "cancelled"
-        order["cancelled_at"] = now
-        order["tnod_cancel_reason"] = "pay_timeout"
-        save_one_order(order)
-        _tnod_neutralize_order_buttons(order)
-        _tnod_notify_admin_unlock(order, "timeout_pay")
-        send_message(chat_id, "⏰ Waktu bayar sudah habis (15 menit). Silakan order lagi kalau masih mau.")
-        _tnod_notify_all_waiters()
-        return
-    order["karuhun_provider"] = TNOD_PROVIDER
-    save_one_order(order)
-    if show_karuhun_qris(chat_id, order, orders):
-        return
-    # Gagal buat QRIS: kembalikan ke pay_open supaya bisa coba lagi.
-    fresh = find_order(load_orders(), order_id)
-    if fresh and fresh.get("status") == "awaiting_payment_choice":
-        fresh["status"] = "tnod_pay_open"
-        save_one_order(fresh)
-    send_message(chat_id, "⚠️ QRIS belum bisa dibuat, coba tekan Bayar lagi sebentar lagi.")
-
-
-def _tnod_mark_paid(order):
-    """Pembayaran QRIS TopNod terdeteksi: tandai sudah bayar, kabari admin
-    (dengan tombol Mulai kerjakan) dan pembeli. TIDAK ada order ke MM —
-    pengerjaan manual oleh admin."""
-    order["status"] = "tnod_paid"
-    order["tnod_paid_at"] = int(time.time())
-    save_one_order(order)
-    # Order keluar dari pay_open/awaiting_karuhun: tombol bayar/batal
-    # di pesan status lama harus ikut dinetralkan (cacat 4 Des 2026
-    # 16:24) — kalau tidak, pembeli masih bisa ketuk Bayar basi.
-    _tnod_neutralize_order_buttons(order)
-    log("tnod order %s terbayar %s, menunggu admin mulai kerjakan" % (
-        order["order_id"], rp(order.get("karuhun_amount") or order.get("pay_total") or 0)))
-    buyer = order.get("buyer_chat_id")
-    _code = order.get("tnod_code") or "-"
-    try:
-        send_message(buyer,
-                     "✅ Pembayaran TopNod diterima! Order (kode %s) sudah dibayar %s. "
-                     "Admin akan mengerjakan referral kamu secara manual (estimasi 1-2 jam). "
-                     "Kamu akan dikabari kalau sudah selesai." % (
-                         _code,
-                         rp(order.get("karuhun_amount") or order.get("pay_total") or 0)))
-    except Exception as e:
-        log("tnod kabari bayar %s gagal: %s" % (order["order_id"], e))
-    if ADMIN_CHAT_ID:
-        try:
-            send_message(ADMIN_CHAT_ID,
-                         "🎡 ORDER TOPNOD DIBAYAR\n\n"
-                         "Order: %s\n"
-                         "Pembeli: %s\n"
-                         "Kode referral: %s\n"
-                         "Jumlah: 10 referral\n"
-                         "Dibayar: %s (QRIS)\n\n"
-                         "Tekan Mulai kerjakan kalau sudah mulai." % (
-                             order["order_id"],
-                             ("@" + order.get("buyer_username")) if order.get("buyer_username") else str(buyer),
-                             _code,
-                             rp(order.get("karuhun_amount") or order.get("pay_total") or 0)),
-                         reply_markup=inline_keyboard([
-                             [("▶️ Mulai kerjakan", "topnod_start:%s" % order["order_id"], "success")],
-                             [("↩️ Refund", "topnod_refund:%s" % order["order_id"], "danger")],
-                         ]))
-        except Exception as e:
-            log("tnod kabari admin bayar %s gagal: %s" % (order["order_id"], e))
-
-
-def _tnod_handle_expired(order):
-    """QRIS TopNod kedaluwarsa tanpa bayar: batalkan order, kabari admin
-    (buka) + pembeli, kabari SEMUA penunggu (rebutan, kunci lepas
-    otomatis). TIDAK ada tombol buat QRIS baru — giliran sudah lewat."""
-    order["status"] = "cancelled"
-    order["cancelled_at"] = int(time.time())
-    order["tnod_cancel_reason"] = "qris_expired"
-    save_one_order(order)
-    # Tombol basi di pesan status harus ikut dinetralkan
-    # (cacat 4 Des 2026 16:24).
-    _tnod_neutralize_order_buttons(order)
-    _tnod_notify_admin_unlock(order, "timeout_pay")
-    log("tnod order %s batal: QRIS kedaluwarsa tanpa bayar" % order["order_id"])
-    try:
-        fade_qris(order.get("buyer_chat_id"), order)
-    except Exception as e:
-        log("tnod fade qris %s gagal: %s" % (order["order_id"], e))
-    try:
-        send_message(order.get("buyer_chat_id"),
-                     "⏰ QRIS order TopNod sudah kedaluwarsa (15 menit) tanpa pembayaran. "
-                     "Silakan order lagi kalau masih mau.")
-    except Exception as e:
-        log("tnod kabari expired %s gagal: %s" % (order["order_id"], e))
-    try:
-        _tnod_notify_all_waiters()
-    except Exception as e:
-        log("tnod kabari penunggu setelah expired gagal: %s" % e)
-
-
-def _tnod_credit_late_payment(order, txid):
-    """Pembayaran TopNod yang datang terlambat (order sudah batal /
-    kedaluwarsa, atau pembayaran kedua): TIDAK dipenuhi — uang masuk
-    dompet bot pembeli supaya tidak hilang. Idempoten lewat flag."""
-    if order.get("tnod_late_credited"):
-        return False
-    try:
-        amount = int(order.get("karuhun_amount") or 0)
-    except Exception:
-        amount = 0
-    if amount <= 0:
-        return False
-    if txid:
-        order["karuhun_transaction_id"] = txid
-    order["tnod_late_credited"] = True
-    save_one_order(order)
-    _credit_balance(order.get("buyer_chat_id"), amount, "TopNod %s (bayar terlambat/ganda)" % order["order_id"])
-    log("tnod order %s: bayar terlambat Rp%s dikredit ke dompet pembeli" % (order["order_id"], amount))
-    try:
-        send_message(order.get("buyer_chat_id"),
-                     "↩️ Pembayaran TopNod %s sebesar %s masuk setelah order dibatalkan / sudah ada pembayaran lain. "
-                     "Uangnya masuk ke dompet kamu di bot, bisa dipakai order GSuite." % (order["order_id"], rp(amount)))
-    except Exception as e:
-        log("tnod kabari kredit terlambat %s gagal: %s" % (order["order_id"], e))
-    if ADMIN_CHAT_ID:
-        try:
-            send_message(ADMIN_CHAT_ID,
-                         "⚠️ Pembayaran TopNod %s (%s) masuk terlambat / ganda. Sudah dikredit ke dompet pembeli, bukan dipenuhi." % (order["order_id"], rp(amount)))
-        except Exception as e:
-            log("tnod kabari admin kredit terlambat %s gagal: %s" % (order["order_id"], e))
-    return True
-
-
-def _tnod_release_on_exit(chat_id):
-    """Pemegang kunci keluar dari alur order (Kembali / /start / menu /
-    /batal): lepas kunci SEKETIKA + kabari admin (buka) + kabari SEMUA
-    penunggu (rebutan) langsung, JANGAN tunggu sweep 30 detik (cacat
-    4 Des 2026: pemegang kunci sudah kembali ke menu tapi penunggu
-    tidak dikabari).
-
-    Yang dilepas (hanya milik pembeli ini): entry ketik kode, order
-    pay_open, order awaiting_karuhun (cek bayar dulu, fail closed,
-    sama seperti Batalkan). Order tnod_paid/tnod_working TIDAK disentuh
-    (sudah dibayar, admin sedang kerjakan). Return True kalau ada yang
-    dilepas. Kalau ada order yang dibatalkan, pembeli dikabari sekali."""
-    now = int(time.time())
-    released = False
-    order_cancelled = False
-    st = _tnod_load_state()
-    e = _tnod_entry(st)
-    _entry_released = False
-    if e and int(e.get("chat_id") or 0) == int(chat_id):
-        _tnod_clear_entry(st=st)
-        released = True
-        _entry_released = True
-    orders = load_orders()
-    _cancelled_orders = []
-    for o in list(_tnod_orders(orders)):
-        if o.get("buyer_chat_id") != chat_id:
-            continue
-        s = o.get("status")
-        if s == "tnod_pay_open":
-            o["status"] = "cancelled"
-            o["cancelled_at"] = now
-            o["tnod_cancel_reason"] = "buyer_back"
-            save_one_order(o)
-            _tnod_neutralize_order_buttons(o)
-            released = True
-            order_cancelled = True
-            _cancelled_orders.append(o)
-        elif s == "awaiting_karuhun":
-            _state, _txid = _karuhun_check_any_paid(o)
-            if _state == "paid":
-                continue
-            if _state == "unknown":
-                continue
-            o["status"] = "cancelled"
-            o["cancelled_at"] = now
-            o["tnod_cancel_reason"] = "buyer_back"
-            save_one_order(o)
-            _tnod_neutralize_order_buttons(o)
-            try:
-                fade_qris(chat_id, o)
-            except Exception:
-                pass
-            released = True
-            order_cancelled = True
-            _cancelled_orders.append(o)
-    if not released:
-        return False
-    try:
-        _s = get_state(chat_id) or {}
-        if _s.get("input") == "tnod_code":
-            clear_state(chat_id)
-    except Exception:
-        pass
-    if order_cancelled:
-        try:
-            send_message(chat_id, "Order TopNod dibatalkan.")
-        except Exception:
-            pass
-    if _entry_released:
-        _tnod_notify_admin_unlock(None, "batal", chat_id=chat_id)
-    for _o in _cancelled_orders:
-        _tnod_notify_admin_unlock(_o, "batal")
-    try:
-        _tnod_notify_all_waiters()
-    except Exception as ex:
-        log("tnod kabari penunggu setelah kembali gagal: %s" % ex)
-    return True
-
-
-def _tnod_cancel(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order or order.get("buyer_chat_id") != chat_id or (order.get("product") or "") != TNOD_PRODUCT:
-        return
-    st = order.get("status")
-    if st in ("cancelled", "refunded"):
-        # Sudah batal: JANGAN spam. Netralkan tombol basi di pesan yang
-        # diketuk (best-effort) dan jawab sekali dengan teks yang benar.
-        if message:
-            _tnod_neutralize_button(chat_id, message.get("message_id"))
-        _tnod_neutralize_order_buttons(order)
-        if not order.get("tnod_cancel_told"):
-            order["tnod_cancel_told"] = True
-            save_one_order(order)
-            send_message(chat_id, "Order TopNod ini sudah dibatalkan.")
-        return
-    if st == "tnod_pay_open":
-        order["status"] = "cancelled"
-        order["cancelled_at"] = int(time.time())
-        order["tnod_cancel_reason"] = "buyer_cancel"
-        save_one_order(order)
-        # Netralkan SEMUA tombol basi (pesan status lama dll) SEBELUM
-        # show_tnod_status mengedit ulang pesan yang diketuk (cacat
-        # 4 Des 2026 16:24) — kalau sesudah, keyboard layar baru ikut
-        # terhapus.
-        _tnod_neutralize_order_buttons(order)
-        if message:
-            _tnod_neutralize_button(chat_id, message.get("message_id"))
-        _tnod_notify_admin_unlock(order, "batal")
-        send_message(chat_id, "Order TopNod dibatalkan.")
-        show_tnod_status(chat_id, message=message)
-        _tnod_notify_all_waiters()
-        return
-    if st == "awaiting_karuhun":
-        # QRIS sudah dibuat: cek bayar dulu (fail closed), batalkan
-        # order INI saja — bukan order lain yang mungkin pending.
-        _state, _txid = _karuhun_check_any_paid(order)
-        if _state == "paid":
-            send_message(chat_id, "Pembayaran pesanan %s sudah masuk, tidak bisa dibatalkan lagi." % order_id)
-            return
-        if _state == "unknown":
-            send_message(chat_id, "Pembayaran pesanan %s tidak bisa dicek sekarang, coba batalkan lagi sebentar lagi." % order_id)
-            return
-        order["status"] = "cancelled"
-        order["cancelled_at"] = int(time.time())
-        order["tnod_cancel_reason"] = "buyer_cancel"
-        save_one_order(order)
-        fade_qris(chat_id, order)
-        # Netralkan SEMUA tombol basi SEBELUM show_tnod_status
-        # mengedit ulang pesan yang diketuk (cacat 4 Des 2026 16:24).
-        _tnod_neutralize_order_buttons(order)
-        if message:
-            _tnod_neutralize_button(chat_id, message.get("message_id"))
-        _tnod_notify_admin_unlock(order, "batal")
-        send_message(chat_id, "Pesanan TopNod %s dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi." % order_id)
-        show_tnod_status(chat_id, message=message)
-        _tnod_notify_all_waiters()
-        return
-    # Sudah dibayar / selesai: tombol basi yang diketuk ikut
-    # dinetralkan supaya tidak bisa diketuk berulang (teks tidak diubah).
-    if message:
-        _tnod_neutralize_button(chat_id, message.get("message_id"))
-    send_message(chat_id, "Order TopNod ini sudah tidak bisa dibatalkan (sudah dibayar / selesai). Hubungi admin kalau ada masalah.")
-
-
-def show_tnod_admin(chat_id, message=None):
-    orders = load_orders()
-    _paused = _tnod_is_paused()
-    _today = _tnod_today_count(orders)
-    active = _tnod_active_order(orders)
-    pay_open = _tnod_pay_open_order(orders)
-    st = _tnod_load_state()
-    holder = _tnod_lock_holder(orders, st)
-    wl = _tnod_waitlist(st)
-    lines = ["🎡 TopNod — Panel Admin (Beta)",
-             "",
-             "Status: %s" % ("⏸ DIJEDA" if _paused else "✅ AKTIF"),
-             "Slot hari ini: %s/%s" % (_today, TNOD_DAILY_MAX),
-             "Kunci: %s" % ("🔒 TERKUNCI — " + _tnod_lock_text(holder, orders) if holder else "🔓 Bebas"),
-             ""]
-    if active:
-        lines.append("🔨 Order aktif — kode %s — %s/10 — pembeli %s" % (
-            active.get("tnod_code") or "-",
-            active.get("tnod_progress") or 0, _tnod_buyer_label(active.get("buyer_chat_id"), active)))
-    elif pay_open:
-        lines.append("💳 Menunggu bayar — kode %s — pembeli %s" % (
-            pay_open.get("tnod_code") or "-",
-            _tnod_buyer_label(pay_open.get("buyer_chat_id"), pay_open)))
-    else:
-        lines.append("Tidak ada order yang sedang dikerjakan / menunggu bayar.")
-    if wl:
-        lines.append("")
-        lines.append("Daftar tunggu (%s):" % len(wl))
-        for w in wl:
-            lines.append("• %s%s" % (
-                w.get("chat_id"),
-                (" — kode %s" % w.get("code")) if w.get("code") else ""))
-    text = "\n".join(lines)
-    rows = []
-    if active:
-        if active.get("status") == "tnod_paid":
-            rows.append([("▶️ Mulai kerjakan", "topnod_start:%s" % active["order_id"], "success")])
-        elif active.get("status") == "tnod_working":
-            rows.append([("➕ Progres +5 (%s/10)" % (active.get("tnod_progress") or 0), "topnod_prog:%s" % active["order_id"], "primary")])
-            if (active.get("tnod_progress") or 0) >= TNOD_QTY:
-                rows.append([("✅ Selesai", "topnod_done:%s" % active["order_id"], "success")])
-        rows.append([("↩️ Refund", "topnod_refund:%s" % active["order_id"], "danger")])
-    rows.append([("⏸ Jeda TopNod" if not _paused else "▶️ Lanjutkan TopNod", "topnod_pause")])
-    rows.append([("🔄 Refresh", "topnod_admin")])
-    rows.append([("« Panel Admin", "admin_panel")])
-    edit_nav(chat_id, message, text, inline_keyboard(rows))
-
-
-def _tnod_toggle_pause(chat_id, message=None):
-    _paused = _tnod_is_paused()
-    _tnod_set_paused(not _paused)
-    if _paused:
-        # Lanjutkan: DIAM TOTAL (Sendy, 4 Des 2026 17:10 WIB) — hanya
-        # konfirmasi ke admin, TIDAK kabari penunggu/pembeli. Jeda
-        # maupun lanjutkan bukan event kunci/buka.
-        send_message(chat_id, "▶️ Fitur TopNod dilanjutkan lagi, pembeli bisa order.")
-    else:
-        send_message(chat_id, "⏸ Fitur TopNod dijeda. Pembeli tidak bisa order baru; order yang sudah dibayar tetap diselesaikan, GSuite tetap jalan.")
-    show_tnod_admin(chat_id, message=message)
-
-
-def _tnod_start(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order or (order.get("product") or "") != TNOD_PRODUCT:
-        send_message(chat_id, "Order TopNod tidak ditemukan.")
-        return
-    if order.get("status") != "tnod_paid":
-        send_message(chat_id, "Order %s belum bisa dikerjakan (status: %s)." % (order_id, order.get("status")))
-        return
-    order["status"] = "tnod_working"
-    order["tnod_progress"] = 0
-    save_one_order(order)
-    log("tnod order %s mulai dikerjakan admin" % order_id)
-    send_message(chat_id, "🔨 Mulai kerjakan order TopNod (kode %s)." % (order.get("tnod_code") or "-"))
-    try:
-        send_message(order.get("buyer_chat_id"), "🔨 Admin mulai mengerjakan order TopNod kamu (0/10 referral). Estimasi 1-2 jam.")
-    except Exception as e:
-        log("tnod kabari mulai %s gagal: %s" % (order_id, e))
-    show_tnod_admin(chat_id, message=message)
-
-
-def _tnod_progress(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order or (order.get("product") or "") != TNOD_PRODUCT:
-        send_message(chat_id, "Order TopNod tidak ditemukan.")
-        return
-    if order.get("status") != "tnod_working":
-        send_message(chat_id, "Order %s belum dikerjakan (status: %s)." % (order_id, order.get("status")))
-        return
-    prog = min(TNOD_QTY, int(order.get("tnod_progress") or 0) + 5)
-    order["tnod_progress"] = prog
-    save_one_order(order)
-    log("tnod order %s progres %s/10" % (order_id, prog))
-    send_message(chat_id, "📈 Progres order TopNod: %s/10 referral sudah masuk." % prog)
-    try:
-        send_message(order.get("buyer_chat_id"), "📈 Progres order TopNod kamu: %s/10 referral sudah masuk." % prog)
-    except Exception as e:
-        log("tnod kabari progres %s gagal: %s" % (order_id, e))
-    if prog >= TNOD_QTY:
-        send_message(chat_id, "✅ Sudah 10/10. Tekan Selesai untuk menutup order ini.")
-    show_tnod_admin(chat_id, message=message)
-
-
-def _tnod_done(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order or (order.get("product") or "") != TNOD_PRODUCT:
-        send_message(chat_id, "Order TopNod tidak ditemukan.")
-        return
-    if order.get("status") != "tnod_working":
-        send_message(chat_id, "Order %s belum dikerjakan (status: %s)." % (order_id, order.get("status")))
-        return
-    if int(order.get("tnod_progress") or 0) < TNOD_QTY:
-        send_message(chat_id, "Progres baru %s/10, selesaikan dulu sampai 10/10 baru tekan Selesai." % (order.get("tnod_progress") or 0))
-        return
-    order["status"] = "done"
-    order["tnod_done_at"] = int(time.time())
-    save_one_order(order)
-    log("tnod order %s selesai (10/10)" % order_id)
-    _tnod_notify_admin_unlock(order, "done")
-    send_message(chat_id, "✅ Order TopNod selesai (10/10).")
-    try:
-        send_message(order.get("buyer_chat_id"), "🎉 Order TopNod kamu selesai! 10/10 referral sudah masuk. Terima kasih!")
-    except Exception as e:
-        log("tnod kabari selesai %s gagal: %s" % (order_id, e))
-    show_tnod_admin(chat_id, message=message)
-    _tnod_notify_all_waiters()
-
-
-def _tnod_refund_request(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order or (order.get("product") or "") != TNOD_PRODUCT:
-        send_message(chat_id, "Order TopNod tidak ditemukan.")
-        return
-    if order.get("status") not in ("tnod_paid", "tnod_working"):
-        send_message(chat_id, "Order %s sudah tidak bisa di-refund (status: %s)." % (order_id, order.get("status")))
-        return
-    amount = order.get("karuhun_amount") or order.get("pay_total") or TNOD_PRICE_TOTAL
-    order["tnod_refund_pending"] = True
-    save_one_order(order)
-    edit_nav(chat_id, message,
-             "↩️ Refund order TopNod (kode %s)?\n\n"
-             "Pembeli: %s\n"
-             "Uang dibayar: %s (QRIS)\n\n"
-             "Pembeli dikabari refund. Kamu transfer balik manual dari danamu "
-             "dan kirim bukti screenshot ke pembeli lewat chat bot." % (
-                 order.get("tnod_code") or "-",
-                 _tnod_buyer_label(order.get("buyer_chat_id"), order), rp(amount)),
-             inline_keyboard([
-                 [("✅ Ya, refund", "topnod_refund_yes:%s" % order_id, "danger")],
-                 [("❌ Batal", "topnod_refund_no:%s" % order_id)],
-             ]))
-
-
-def _tnod_refund_confirm(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if not order or (order.get("product") or "") != TNOD_PRODUCT:
-        send_message(chat_id, "Order TopNod tidak ditemukan.")
-        return
-    if not order.get("tnod_refund_pending"):
-        send_message(chat_id, "Tidak ada refund yang menunggu konfirmasi untuk order ini.")
-        return
-    if order.get("status") not in ("tnod_paid", "tnod_working"):
-        send_message(chat_id, "Order %s sudah tidak bisa di-refund (status: %s)." % (order_id, order.get("status")))
-        return
-    amount = order.get("karuhun_amount") or order.get("pay_total") or TNOD_PRICE_TOTAL
-    order["status"] = "refunded"
-    order["tnod_refund_pending"] = False
-    order["refunded_via"] = "admin_manual"
-    order["tnod_refunded_at"] = int(time.time())
-    save_one_order(order)
-    log("tnod order %s di-refund admin (manual, %s)" % (order_id, rp(amount)))
-    _tnod_notify_admin_unlock(order, "refund")
-    try:
-        send_message(order.get("buyer_chat_id"),
-                     "↩️ Order TopNod kamu di-refund admin. Uang kembali via transfer manual, "
-                     "bukti dikirim admin lewat chat ini.")
-    except Exception as e:
-        log("tnod kabari refund %s gagal: %s" % (order_id, e))
-    send_message(chat_id,
-                 "↩️ Refund order TopNod dicatat (%s). Jangan lupa transfer balik ke pembeli "
-                 "dan kirim bukti screenshot lewat chat bot." % rp(amount))
-    show_tnod_admin(chat_id, message=message)
-    _tnod_notify_all_waiters()
-
-
-def _tnod_refund_cancel(chat_id, order_id, message=None):
-    orders = load_orders()
-    order = find_order(orders, order_id)
-    if order and (order.get("product") or "") == TNOD_PRODUCT:
-        order["tnod_refund_pending"] = False
-        save_one_order(order)
-    show_tnod_admin(chat_id, message=message)
 
 
 def send_menu_photo(chat_id, username, products=None):
@@ -8112,20 +6492,6 @@ def show_menu(chat_id, username, message=None, force=False):
     products = get_products(force=force)
     text = welcome_text(chat_id, username, products)
     if message and len(text) <= 1024:
-        # Kalau pesan ini masih foto banner TopNod (habis dari layar
-        # TopNod), kembalikan fotonya ke banner GSuite.
-        if message.get("photo"):
-            cur = _photo_msg_file_id(message)
-            cache = _load_photo_file_ids()
-            if cur and cur == cache.get(os.path.basename(TNOD_BANNER_FILE)):
-                res = edit_photo_media(chat_id, message["message_id"],
-                                       BANNER_FILE, caption=text,
-                                       reply_markup=main_menu_keyboard(chat_id),
-                                       parse_mode="HTML")
-                if res.get("ok") and "not modified" not in (res.get("description") or ""):
-                    return res
-                log("menu kembalikan foto gagal (%s), fallback caption"
-                    % res.get("description"))
         res = edit_nav(chat_id, message, text,
                        reply_markup=main_menu_keyboard(chat_id), parse_mode="HTML",
                        fallback_send=False)
@@ -8298,10 +6664,6 @@ STATUS_LABEL = {
     "failed_balance": "⏳ MENUNGGU SALDO",
     "refunded": "↩️ REFUND KE SALDO",
     "delivery_failed": "⚠️ GAGAL KIRIM AKUN",
-    "tnod_queued": "🎡 TOPNOD",
-    "tnod_pay_open": "🎡 MENUNGGU BAYAR (TOPNOD)",
-    "tnod_paid": "🎡 TOPNOD DIBAYAR",
-    "tnod_working": "🎡 TOPNOD DIKERJAKAN",
 }
 
 
@@ -8325,10 +6687,6 @@ HISTORY_STATUS = {
     "failed_balance": "⏳ Menunggu saldo",
     "refunded": "↩️ Refund ke saldo",
     "delivery_failed": "⚠️ Gagal kirim akun",
-    "tnod_queued": "🎡 TopNod",
-    "tnod_pay_open": "🎡 Menunggu bayar (TopNod)",
-    "tnod_paid": "🎡 TopNod dibayar",
-    "tnod_working": "🎡 TopNod dikerjakan",
 }
 
 
@@ -8356,9 +6714,7 @@ def show_riwayat(chat_id, message=None):
     _rows = []
     _last_done = None
     for _o in (mine or []):
-        # TopNod tidak bisa diulangi lewat Beli Lagi (bukan produk
-        # GSuite); lewati supaya tombol tidak menunjuk order TopNod.
-        if _o.get("status") == "done" and (_o.get("product") or "") != TNOD_PRODUCT:
+        if _o.get("status") == "done":
             _last_done = _o
             break
     if _last_done is not None:
@@ -8474,7 +6830,6 @@ def show_admin_panel(chat_id):
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("💰 Cadangan Dompet", "admin_wallet")],
-        [("🎡 TopNod (Beta)", "topnod_admin")],
         [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
@@ -9285,10 +7640,6 @@ def show_payment_choice(chat_id, order, orders):
     if _bal >= _charge and _charge > 0:
         balance_block += ("\n💰 Bayar pakai Saldo — %s (langsung diproses, tanpa QRIS)" % rp(_charge))
         balance_row = [("💰 Bayar pakai Saldo — %s" % rp(_charge), "pay:balance:%s" % order_id, "success")]
-    if (order.get("product") or "") == TNOD_PRODUCT:
-        # TopNod HANYA QRIS langsung, dompet/saldo TIDAK BISA dipakai.
-        balance_block = ""
-        balance_row = None
     text = ("✦ Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
@@ -9588,12 +7939,9 @@ def show_karuhun_qris(chat_id, order, orders):
             order["karuhun_token"] = None
             save_orders(orders)
             if ADMIN_CHAT_ID:
-                if (order.get("product") or "") == TNOD_PRODUCT:
-                    _note = "Order TopNod pembeli masih bisa dibayar, bisa coba lagi."
-                else:
-                    _note = ("Pembeli ditawari QRIS Manual."
-                             if MANUAL_QRIS_ENABLED and not is_manual_qris_paused()
-                             else "QRIS Manual sedang tidak tersedia.")
+                _note = ("Pembeli ditawari QRIS Manual."
+                         if MANUAL_QRIS_ENABLED and not is_manual_qris_paused()
+                         else "QRIS Manual sedang tidak tersedia.")
                 send_message(ADMIN_CHAT_ID,
                              "⚠️ QRIS dinamis (Karuhun) gagal untuk order %s (%s). %s" % (
                                  order_id, created.get("error"), _note))
@@ -9616,10 +7964,7 @@ def show_karuhun_qris(chat_id, order, orders):
             order["karuhun_token"] = None
             save_orders(orders)
             if ADMIN_CHAT_ID:
-                if (order.get("product") or "") == TNOD_PRODUCT:
-                    _note = "Order TopNod pembeli masih bisa dibayar, bisa coba lagi."
-                else:
-                    _note = "Pembeli tetap di pilihan bayar."
+                _note = "Pembeli tetap di pilihan bayar."
                 send_message(ADMIN_CHAT_ID,
                              "⚠️ QRIS dinamis (Karuhun) gagal untuk order %s: respons Karuhun tidak membawa nominal. "
                              "%s" % (order_id, _note))
@@ -9637,10 +7982,7 @@ def show_karuhun_qris(chat_id, order, orders):
             order["karuhun_token"] = None
             save_orders(orders)
             if ADMIN_CHAT_ID:
-                if (order.get("product") or "") == TNOD_PRODUCT:
-                    _note = "Order TopNod pembeli masih bisa dibayar, bisa coba lagi."
-                else:
-                    _note = "Pembeli tetap di pilihan bayar."
+                _note = "Pembeli tetap di pilihan bayar."
                 send_message(ADMIN_CHAT_ID,
                              "⚠️ QRIS dinamis (Karuhun) gagal untuk order %s: respons Karuhun tidak lengkap "
                              "(token/QR/nominal hilang). %s" % (order_id, _note))
@@ -9664,22 +8006,7 @@ def show_karuhun_qris(chat_id, order, orders):
     if server_exp:
         log("karuhun %s: expiry server %s, fallback lokal %s" % (
             order_id, wib_str("%H:%M:%S", server_exp), wib_str("%H:%M:%S", now + KARUHUN_QRIS_TTL)))
-    # TopNod: caption sendiri — tidak ada akun yang dibuat otomatis,
-    # pengerjaan manual oleh admin setelah bayar.
-    if (order.get("product") or "") == TNOD_PRODUCT:
-        caption = ("💳 Pembayaran QRIS (otomatis)\n"
-                   "\n"
-                   "Pesanan: %s\n"
-                   "Produk: %s - %s referral\n"
-                   "\n"
-                   "Scan kode QRIS di bawah ini. QRIS berlaku 15 menit.\n"
-                   "Bot mengecek pembayaran otomatis. Setelah bayar, admin mengerjakan referral kamu secara manual (estimasi 1-2 jam).\n"
-                   "Bayar dengan nominal yang TEPAT seperti di bawah (termasuk kode uniknya).\n"
-                   "\n"
-                   "Ketik /batal untuk membatalkan pesanan ini." % (
-                       html.escape(order_id), html.escape(product_name), quantity))
-    else:
-        caption = ("💳 Pembayaran QRIS (otomatis)\n"
+    caption = ("💳 Pembayaran QRIS (otomatis)\n"
                    "\n"
                    "Pesanan: %s\n"
                    "Produk: %s - %s akun\n"
@@ -9698,18 +8025,9 @@ def show_karuhun_qris(chat_id, order, orders):
     amount_text = ("💰 Total Bayar (Rp):\n"
                    "<pre>%s</pre>" % pay_amount)
     text = caption + "\n\n" + amount_text
-    # TopNod saja (Sendy, 4 Des 2026): tombol Batal di layar QRIS,
-    # supaya pembeli bisa batalkan setelah QRIS muncul — slot nomor 1
-    # kembali kosong dan kunci lepas (SEMUA penunggu dikabari, rebutan).
-    # Layar QRIS GSuite tetap tanpa tombol batal (Sendy, 3 Des 2026).
-    if (order.get("product") or "") == TNOD_PRODUCT:
-        kb = inline_keyboard([
-            [("❌ Batalkan", "topnod_cancel:%s" % order_id, "danger")],
-        ])
-    else:
-        kb = inline_keyboard([
-            [("❌ Batalkan", "batalkan")],
-        ])
+    kb = inline_keyboard([
+        [("❌ Batalkan", "batalkan")],
+    ])
     amt_kb = inline_keyboard([
         [("📋 Salin Nominal", str(pay_amount), "copy")],
     ])
@@ -9719,9 +8037,7 @@ def show_karuhun_qris(chat_id, order, orders):
     sent_qr = False
     via_photo = False
     if qr_path:
-        # TopNod saja: tombol Batal menempel di foto QRIS. GSuite tetap
-        # tanpa tombol batal di layar QRIS (Sendy, 3 Des 2026).
-        _cancel_kb = kb if (order.get("product") or "") == TNOD_PRODUCT else None
+        _cancel_kb = None
         qris_res = send_photo(chat_id, qr_path, caption=caption,
                               reply_markup=_cancel_kb, parse_mode="HTML")
         try:
@@ -9766,10 +8082,7 @@ def show_karuhun_qris(chat_id, order, orders):
     save_orders(orders)
     log("karuhun QR %s tidak bisa dikirim (token %s dipertahankan untuk retry)" % (order_id, token))
     if ADMIN_CHAT_ID:
-        if (order.get("product") or "") == TNOD_PRODUCT:
-            _note = "Order TopNod pembeli masih bisa dibayar, bisa coba lagi."
-        else:
-            _note = "Pembeli ditawari QRIS Manual."
+        _note = "Pembeli ditawari QRIS Manual."
         send_message(ADMIN_CHAT_ID,
                      "⚠️ QRIS dinamis (Karuhun) order %s dibuat tapi gambarnya tidak bisa dikirim. "
                      "Token dipertahankan; pembeli bisa coba lagi tanpa transaksi baru. "
@@ -10908,13 +9221,6 @@ def _fulfill_paid_order_inner(order_id, source):
     dua thread bisa memproses order yang sama bersamaan (K1)."""
     orders = load_orders()
     order = find_order(orders, order_id)
-    if order and (order.get("product") or "") == TNOD_PRODUCT:
-        # TopNod TIDAK PERNAH dipenuhi lewat MM: pengerjaan manual
-        # oleh admin. Kalau ada jalur yang salah memanggil fulfill
-        # untuk order TopNod, tolak di sini supaya tidak tercipta
-        # order MM untuk produk yang tidak ada di katalog.
-        log("fulfill %s: produk TopNod tidak dipenuhi lewat MM, ditolak" % order_id)
-        return False
     if not order:
         if ADMIN_CHAT_ID:
             send_message(ADMIN_CHAT_ID, "Order %s tidak ditemukan." % order_id)
@@ -11430,74 +9736,6 @@ def admin_reject(order_id, admin_chat_id, button_message_id=None):
 def handle_input_state(chat_id, username, text):
     """Tangani teks saat bot menunggu input (password / jumlah manual)."""
     state = get_state(chat_id).get("input")
-    if state == "tnod_code":
-        # Kode referral TopNod (BETA: admin + beta tester): hanya mereka
-        # yang bisa sampai ke sini, tapi tetap cek di sini juga.
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            clear_state(chat_id)
-            return True
-        if _tnod_is_closed():
-            send_message(chat_id, _tnod_closed_text(chat_id))
-            clear_state(chat_id)
-            show_tnod_intro(chat_id)
-            return True
-        code = (text or "").strip().upper()
-        if not code.startswith(TNOD_CODE_PREFIX) or len(code) <= len(TNOD_CODE_PREFIX):
-            send_message(chat_id, "Kode referral biasanya diawali %s (contoh: %s......). Ketik lagi kode referral kamu." % (TNOD_CODE_PREFIX, TNOD_CODE_PREFIX))
-            return True
-        if _tnod_is_paused():
-            send_message(chat_id, TNOD_PAUSED_TEXT)
-            clear_state(chat_id)
-            show_tnod_intro(chat_id)
-            return True
-        orders = load_orders()
-        _mine = _tnod_active_for_buyer(orders, chat_id)
-        if _mine:
-            send_message(chat_id, "Kamu masih punya order TopNod %s yang belum selesai. Selesaikan dulu sebelum order lagi." % _mine["order_id"])
-            clear_state(chat_id)
-            show_tnod_status(chat_id)
-            return True
-        _today = _tnod_today_count(orders)
-        if _today >= TNOD_DAILY_MAX:
-            send_message(chat_id, "Slot TopNod hari ini sudah penuh (%s/%s). Coba lagi besok." % (_today, TNOD_DAILY_MAX))
-            clear_state(chat_id)
-            show_tnod_intro(chat_id)
-            return True
-        _blocked, _why = _tnod_code_blocked(code, orders)
-        if _blocked:
-            send_message(chat_id, "Kode %s tidak bisa diorder sekarang: %s" % (code, _why))
-            clear_state(chat_id)
-            show_tnod_intro(chat_id)
-            return True
-        # Akuisisi kunci ATOMIK: kalau fitur terkunci, pembeli langsung
-        # masuk daftar tunggu (order TIDAK dibuat).
-        _was_waiting = any(int(w.get("chat_id") or 0) == int(chat_id)
-                           for w in _tnod_waitlist())
-        order, _reason = _tnod_try_create_order(chat_id, username, code)
-        clear_state(chat_id)
-        if not order:
-            if _reason == "closed":
-                send_message(chat_id, _tnod_closed_text(chat_id))
-            elif _reason == "locked":
-                # Konfirmasi HANYA kalau baru masuk daftar tunggu
-                # (cacat 4 Des 2026: konfirmasi kekirim dua kali).
-                if not _was_waiting:
-                    send_message(chat_id, TNOD_WAITLIST_JOINED_TEXT)
-            elif _reason == "daily_max":
-                send_message(chat_id, "Slot TopNod hari ini sudah penuh. Coba lagi besok.")
-            elif _reason == "paused":
-                send_message(chat_id, TNOD_PAUSED_TEXT)
-            elif _reason.startswith("code_blocked:"):
-                send_message(chat_id, "Kode %s tidak bisa diorder sekarang: %s" % (code, _reason[len("code_blocked:"):]))
-            else:
-                send_message(chat_id, "Order TopNod belum bisa dibuat sekarang, coba lagi sebentar lagi.")
-            show_tnod_intro(chat_id)
-            return True
-        # Order pay_open dibuat: kabari admin (kunci) sekali.
-        _tnod_notify_admin_lock_order(order)
-        show_tnod_status(chat_id)
-        return True
     if state == "password":
         pw = text.strip()
         if len(pw) < 8 or " " in pw:
@@ -11579,10 +9817,6 @@ def handle_message(msg):
     track_user(chat_id, username, first_name)
     cmd = _cmd(text)
     if cmd == "/start":
-        # Kembali ke menu lewat /start (4 Des 2026, cacat kunci tidak
-        # lepas): kalau pembeli ini pegang kunci TopNod, lepas seketika
-        # + kabari admin (buka) + SEMUA penunggu (rebutan). Kalau tidak pegang apa-apa, no-op.
-        _tnod_release_on_exit(chat_id)
         clear_state(chat_id)
         _parts = text.strip().split()
         _payload = _parts[1].lower() if len(_parts) > 1 else ""
@@ -11616,24 +9850,6 @@ def handle_message(msg):
                      reply_markup=main_menu_keyboard(chat_id))
         return
     if cmd == "/batal":
-        # TopNod: order yang belum bayar tidak masuk find_pending_order,
-        # cek dulu sebelum jalur batal umum. Termasuk awaiting_karuhun
-        # (QRIS sudah muncul): /batal harus sampai ke _tnod_cancel supaya
-        # kunci langsung lepas dan SEMUA penunggu dikabari (rebutan).
-        _tn = None
-        for _o in _tnod_orders(load_orders()):
-            if _o.get("buyer_chat_id") == chat_id and _o.get("status") in (
-                    "tnod_pay_open", "awaiting_karuhun"):
-                _tn = _o
-                break
-        if _tn is not None:
-            _tnod_cancel(chat_id, _tn["order_id"])
-            return
-        # Belum ada order tapi pegang entry ketik kode / waiter hold:
-        # /batal juga melepas kunci (4 Des 2026, cacat kunci tidak lepas).
-        if _tnod_release_on_exit(chat_id):
-            send_message(chat_id, "Order TopNod dibatalkan.")
-            return
         order = cancel_pending_order(chat_id)
         if order and order.get("status") == "cancelled":
             send_message(chat_id, "Pesanan %s dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi." % order["order_id"])
@@ -11809,11 +10025,6 @@ def handle_callback(query):
     if data == "noop":
         return
     if data == "menu":
-        # Kembali ke menu utama (4 Des 2026, cacat kunci tidak lepas):
-        # kalau pembeli ini pegang kunci TopNod (entry/pay_open/
-        # awaiting_karuhun), lepas seketika + kabari SEMUA penunggu (rebutan).
-        # Kalau tidak pegang apa-apa, ini no-op.
-        _tnod_release_on_exit(chat_id)
         clear_state(chat_id)
         show_menu(chat_id, username, message=msg)
         return
@@ -11995,184 +10206,6 @@ def handle_callback(query):
         return
     if data == "order_hotmail":
         show_hotmail_intro(chat_id, message=msg)
-        return
-    # ---------- JASA REFERRAL TOPNOD (DIBUKA UNTUK UMUM 4 Des 2026) ----------
-    if data == "topnod":
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        show_tnod_intro(chat_id, message=msg)
-        return
-    if data == "topnod_back":
-        # "« Kembali" dari halaman order / status TopNod (4 Des 2026,
-        # cacat kunci tidak lepas): pemegang kunci keluar dari alur
-        # order -> lepas kunci seketika + kabari SEMUA penunggu (rebutan)
-        # langsung, baru tampilkan intro. Beda dari "topnod" biasa yang
-        # tidak melepas apa-apa (pemegang kunci sah tetap lihat S&K).
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        _tnod_release_on_exit(chat_id)
-        show_tnod_intro(chat_id, message=msg)
-        return
-    if data == "tnod_intro":
-        # Tombol "🎡 Buka TopNod" dari notifikasi giliran penunggu
-        # (4 Des 2026): sama seperti "topnod" — gate beta + intro
-        # (show_tnod_intro sendiri yang cek kunci: pemegang hold/entry
-        # tetap lihat S&K, yang lain lihat halaman terkunci).
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        show_tnod_intro(chat_id, message=msg)
-        return
-    if data == "topnod_order":
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        show_tnod_order(chat_id, message=msg)
-        return
-    if data == "topnod_buy":
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        if _tnod_is_closed():
-            send_message(chat_id, _tnod_closed_text(chat_id))
-            show_tnod_intro(chat_id, message=msg)
-            return
-        if _tnod_is_paused():
-            send_message(chat_id, TNOD_PAUSED_TEXT)
-            show_tnod_intro(chat_id, message=msg)
-            return
-        # Akuisisi entry ATOMIK di bawah DATA_LOCK (rebutan, Sendy
-        # 4 Des 2026 17:09 WIB): yang pertama ketuk yang dapat kunci,
-        # yang lain lihat halaman terkunci dan tetap bisa ikut daftar
-        # tunggu. Pemegang entry sendiri ketuk lagi -> pengingat saja.
-        with DATA_LOCK:
-            _st = _tnod_load_state()
-            _holder = _tnod_lock_holder(None, _st)
-            _own_entry = bool(_holder and _holder.get("kind") == "entry"
-                              and (_holder.get("entry") or {}).get("chat_id") == chat_id)
-            _own_order = bool(_holder and _holder.get("kind") == "order"
-                              and (_holder.get("order") or {}).get("buyer_chat_id") == chat_id)
-            _locked_by_other = bool(_holder) and not _own_entry and not _own_order
-            _acquired = False
-            if not _locked_by_other and not _own_entry and not _own_order:
-                # Fitur bebas: kunci mulai dipegang dari ketuk Order
-                # (entry 10 menit untuk ketik kode, Sendy 4 Des 2026
-                # 15:50 WIB).
-                _tnod_set_entry(chat_id, st=_st)
-                _acquired = True
-        if _locked_by_other:
-            # Konfirmasi HANYA kalau baru masuk daftar tunggu
-            # (cacat 4 Des 2026: konfirmasi kekirim dua kali).
-            if _tnod_join_waitlist(chat_id):
-                send_message(chat_id, TNOD_WAITLIST_JOINED_TEXT)
-            show_tnod_intro(chat_id, message=msg)
-            return
-        if _own_entry:
-            # Ketuk Order lagi selagi entry masih aktif: JANGAN kirim
-            # prompt ketik kode kedua (anti spam, Sendy 4 Des 2026).
-            # Cukup pengingat singkat sisa waktu, state tetap tnod_code.
-            set_state(chat_id, input_state="tnod_code")
-            _e = _tnod_entry() or {}
-            _left = int(_e.get("until") or 0) - int(time.time())
-            _m = max(1, (_left + 59) // 60)
-            send_message(chat_id, "⏳ Kamu masih punya waktu sekitar %s menit untuk ketik kode referral." % _m)
-            return
-        if _acquired:
-            # Entry baru dipegang: kabari admin (kunci) sekali.
-            _tnod_notify_admin_lock_entry(chat_id)
-        set_state(chat_id, input_state="tnod_code")
-        send_message(chat_id, "🎡 Order Jasa Referral TopNod\n\nKetik kode referral pembeli (biasanya diawali TRTN1_, contoh: TRTN1_......).\n\n1 kode hanya bisa diorder 10 referral per 24 jam.")
-        return
-    if data == "tnod_waitlist_join":
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        if _tnod_is_closed():
-            # Penutupan halus: tidak ada yang bisa ikut daftar tunggu
-            # lagi; intro menampilkan teks penutupan.
-            show_tnod_intro(chat_id, message=msg)
-            return
-        _holder = _tnod_lock_holder()
-        if not _holder:
-            show_tnod_order(chat_id, message=msg)
-            return
-        # Konfirmasi HANYA kalau baru masuk daftar tunggu (cacat 4 Des
-        # 2026: konfirmasi kekirim dua kali) — yang sudah menunggu tidak
-        # dikirimi lagi; halaman terkunci sudah menulis statusnya.
-        if _tnod_join_waitlist(chat_id):
-            send_message(chat_id, TNOD_WAITLIST_JOINED_TEXT)
-        show_tnod_intro(chat_id, message=msg)
-        return
-    if data == "topnod_status":
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        show_tnod_status(chat_id, message=msg)
-        return
-    if data.startswith("topnod_pay:"):
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        if _tnod_is_closed():
-            send_message(chat_id, _tnod_closed_text(chat_id))
-            return
-        _tnod_pay(chat_id, data.split(":", 1)[1], msg)
-        return
-    if data.startswith("topnod_cancel:"):
-        if not _tnod_can_use(chat_id):
-            send_message(chat_id, "Fitur ini belum tersedia.")
-            return
-        _tnod_cancel(chat_id, data.split(":", 1)[1], msg)
-        return
-    if data == "topnod_admin":
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa membuka panel TopNod.")
-            return
-        show_tnod_admin(chat_id, message=msg)
-        return
-    if data == "topnod_pause":
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa jeda TopNod.")
-            return
-        _tnod_toggle_pause(chat_id, message=msg)
-        return
-    if data.startswith("topnod_start:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa mulai kerjakan order TopNod.")
-            return
-        _tnod_start(chat_id, data.split(":", 1)[1], msg)
-        return
-    if data.startswith("topnod_prog:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa update progres TopNod.")
-            return
-        _tnod_progress(chat_id, data.split(":", 1)[1], msg)
-        return
-    if data.startswith("topnod_done:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa menutup order TopNod.")
-            return
-        _tnod_done(chat_id, data.split(":", 1)[1], msg)
-        return
-    if data.startswith("topnod_refund:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa refund order TopNod.")
-            return
-        _tnod_refund_request(chat_id, data.split(":", 1)[1], msg)
-        return
-    if data.startswith("topnod_refund_yes:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa refund order TopNod.")
-            return
-        _tnod_refund_confirm(chat_id, data.split(":", 1)[1], msg)
-        return
-    if data.startswith("topnod_refund_no:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa batalkan refund TopNod.")
-            return
-        _tnod_refund_cancel(chat_id, data.split(":", 1)[1], msg)
         return
     if data == "order_gxp":
         show_gxp_intro(chat_id, message=msg)
@@ -12369,11 +10402,6 @@ def handle_callback(query):
         orders = load_orders()
         order = find_order(orders, order_id)
         if not order or order.get("buyer_chat_id") != chat_id:
-            return
-        if (order.get("product") or "") == TNOD_PRODUCT:
-            # TopNod TIDAK bisa buat QRIS baru: giliran yang sudah
-            # lewat tidak kembali, pembeli harus order lagi.
-            send_message(chat_id, "Waktu bayar pesanan TopNod ini sudah habis. Silakan order lagi dari menu TopNod.")
             return
         if order.get("status") != "expired_karuhun":
             send_message(chat_id, "Pesanan ini sudah tidak bisa dibuat QRIS baru.")
@@ -12806,8 +10834,6 @@ def main():
     log("broadcast ucapan pagi jalan tiap 07.00 WIB (30 template, rotasi)")
     threading.Thread(target=stale_order_sweep_loop, daemon=True).start()
     log("batal otomatis order ditinggal jalan tiap %s detik" % STALE_ORDER_SWEEP_INTERVAL)
-    threading.Thread(target=tnod_sweep_loop, daemon=True).start()
-    log("sapuan giliran TopNod jalan tiap 30 detik")
     threading.Thread(target=periodic_report_loop, daemon=True).start()
     log("laporan mingguan/bulanan jalan (Senin + tanggal 1, 07.00 WIB)")
     threading.Thread(target=failed_order_credit_loop, daemon=True).start()
