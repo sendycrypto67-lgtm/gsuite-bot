@@ -7669,16 +7669,30 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
                     "success" if dur == "3" else "primary"),
                    ("✓ 7 Hari" if dur == "7" else "7 Hari", "odur:7",
                     "success" if dur == "7" else "primary")]
-    rows = [qrow[:3], qrow[3:], dur_row,
-            [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut",
-              "success" if tipe == "urut" else "primary"),
-             ("✓ Random" if tipe == "acak" else "Random", "otipe:acak",
-              "success" if tipe == "acak" else "primary")],
-            [("✦ Bayar", "bayar", "success"), ("« Kembali", "order", "primary")]]
+    # Desain layar Order baru (Sendy 5 Des 2026, disetujui 13:03 WIB):
+    # judul kelompok TRANSPARAN (tanpa style, callback noop yang sudah
+    # ada) di atas tiap kelompok; Bayar SATU BARIS PENUH hijau dengan
+    # Total Produk dinamis (harga yang sama dengan ringkasan); Kembali
+    # SATU BARIS PENUH transparan di bawah Bayar. Merah TIDAK dipakai
+    # di layar ini (khusus Batalkan saja).
+    pay_total = sell_price_for_user(product_id, qty, chat_id) * qty
+    tipe_row = [("✓ Urut" if tipe == "urut" else "Urut", "otipe:urut",
+                 "success" if tipe == "urut" else "primary"),
+                ("✓ Random" if tipe == "acak" else "Random", "otipe:acak",
+                 "success" if tipe == "acak" else "primary")]
+    rows = [[("📦 ── JUMLAH ──", "noop")],
+            qrow[:3], qrow[3:],
+            [("⏱ ── DURASI ──", "noop")],
+            dur_row,
+            [("🔀 ── TIPE ──", "noop")],
+            tipe_row,
+            [("✦ Bayar • %s" % rp(pay_total), "bayar", "success")],
+            [("« Kembali", "order")]]
     # Baris 35 Hari hanya untuk workspace YouTube B; supplier tidak
-    # menampilkannya di ringkasan Regular.
+    # menampilkannya di ringkasan Regular. Disisipkan setelah baris
+    # durasi, sebelum judul TIPE.
     if dur == "35" or (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
-        rows.insert(3, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35",
+        rows.insert(5, [("✓ 35 Hari (YT B)" if dur == "35" else "35 Hari (YT B)", "odur:35",
                         "success" if dur == "35" else "primary")])
     # (Tombol "Lihat 7 Hari" di layar 1 Hari DIHAPUS 4 Des 2026 08:18:
     # dobel dengan tombol 7 Hari di baris durasi, apalagi 7 Hari kini
