@@ -7682,7 +7682,8 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
                         "success" if dur == "35" else "primary")])
     # (Tombol "Lihat 7 Hari" di layar 1 Hari DIHAPUS 4 Des 2026 08:18:
     # dobel dengan tombol 7 Hari di baris durasi, apalagi 7 Hari kini
-    # jadi durasi default. Baris hemat di atas tetap tampil.)
+    # jadi durasi default. Baris hemat 💡 di atas juga DIHAPUS 5 Des
+    # 2026 atas kata Sendy; pesan tawaran setelah terkirim tetap ada.)
     kb = inline_keyboard(rows)
     set_state(chat_id, draft={"product": product_id, "quantity": qty,
                               "tipe": tipe, "dur": dur})
