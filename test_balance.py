@@ -33,10 +33,25 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
+# Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
+# tes tidak pernah menyentuh file data asli di folder repo.
+b.PRICE_TIER_FILE = "/tmp/test_balance_tier.json"
+b.REFERRALS_FILE = "/tmp/test_balance_referrals.json"
 
 # Simpan fungsi asli bot: file ini men-stub banyak fungsi; tanpa
 # dipulihkan, file tes yang diimpor sesudahnya kena stub ini.
 _ORIGINALS = {n: getattr(b, n) for n in ['send_message', 'send_photo', '_queue_fulfill', 'USER_BALANCES_FILE', 'load_orders', 'save_one_order', 'load_topups', 'save_one_topup', 'save_topups', 'KARUHUN_API_KEY', 'KARUHUN_ENABLED', 'karuhun_create_transaction', 'karuhun_qr_image_local', 'ipaymu_download_qr', 'karuhun_check_payment', '_karuhun_check_any_paid', 'delete_message', 'edit_message_caption', '_find_unclaimed_mm_order', 'load_balance_snapshot', 'mm_get_account', 'get_products', 'load_users', 'bot_stats', 'is_paused', 'find_product', 'edit_nav', 'fade_order_admin_msgs', 'fade_qris', 'deliver_accounts', 'mm_create_order', '_poll_mm_order_once', 'ORDERS_FILE'] if hasattr(b, n)}
+
+# Batas stok belajar: pakai file /tmp sejak awal. Audit mendalam
+# 7 Des 2026: pin yang tadinya di tengah file (seksi J) membuat
+# tes H1-H9 menulis ke stock_ceiling.json ASLI di folder repo —
+# H9 mencatat ceiling 0 (perbaikan #8) lalu H10 membacanya dan
+# salah mengubah order jadi PO.
+TMP_CEIL = "/tmp/test_balance_ceiling.json"
+_ORIG_CEIL_FILE = b.STOCK_CEILING_FILE
+if os.path.exists(TMP_CEIL):
+    os.remove(TMP_CEIL)
+b.STOCK_CEILING_FILE = TMP_CEIL
 
 PASS = []
 FAIL = []
@@ -121,6 +136,13 @@ def reset_all():
     queue_calls.clear()
     if os.path.exists(TMP_BAL):
         os.remove(TMP_BAL)
+    # Batas stok belajar ikut direset: H9 mencatat ceiling 0 (audit
+    # mendalam 7 Des 2026, #8) yang kalau bocor ke tes berikut
+    # membuat fulfill mengira stok habis dan mengubah order jadi PO.
+    try:
+        b._save_stock_ceiling({})
+    except Exception:
+        pass
 
 
 def balance_order(oid, status="awaiting_payment_choice", paid_via_balance=False,
@@ -201,7 +223,8 @@ check("C1: full refund balance order once",
 check("C2: second refund call is no-op",
       b._refund_balance_order(o, 2005, "gagal total") is False
       and b.get_user_balance(CHAT) == 7005, repr(b.get_user_balance(CHAT)))
-o2 = balance_order("ORD-R2", status="failed_api", paid_via_balance=False)
+o2 = balance_order("ORD-R2", status="failed_api", paid_via_balance=False,
+                   auto_paid=True)
 store_o["ORD-R2"] = dict(o2)
 check("C3: QRIS order also gets wallet credit (store credit, not cash)",
       b._refund_balance_order(o2, 2005, "gagal total") is True
@@ -245,7 +268,8 @@ check("C8: accounts_failed=3 -> refund 3x200 even with 7 accounts",
       and b.get_user_balance(CHAT) == bal_before + 1000,
       repr(b.get_user_balance(CHAT)))
 o7 = balance_order("ORD-R7", status="done", paid_via_balance=False,
-                   sell_each=200, qty=10, manual_total=2000)
+                   sell_each=200, qty=10, manual_total=2000,
+                   auto_paid=True)
 store_o["ORD-R7"] = dict(o7)
 check("C9: partial refund also credits QRIS orders (store credit)",
       b._balance_partial_refund(o7, {"accounts_created": 8,
@@ -322,7 +346,7 @@ check("E3: invalid amount refused",
 b.karuhun_check_payment = lambda token, timeout=10: {
     "ok": True, "json": {"success": True, "status": "paid",
                          "transaction": {"transactionId": "TX-TOPUP-9"}}}
-b._karuhun_check_any_paid = lambda order, timeout=10: ("paid", "TX-TOPUP-9")
+b._karuhun_check_any_paid = lambda order, timeout=10: ("paid", "TX-TOPUP-9", 10000)
 b.topup_poll_once()
 check("E4: poll paid topup credits nominal 10000 once",
       b.get_user_balance(CHAT) == 10000
@@ -341,7 +365,7 @@ top_e = {"topup_id": "TP-E", "buyer_chat_id": CHAT, "buyer_username": "tester",
          "karuhun_caption_base": "Top Up", "karuhun_countdown_min": 15,
          "qris_message_id": 99, "total_message_id": 100}
 store_t["TP-E"] = dict(top_e)
-b._karuhun_check_any_paid = lambda order, timeout=10: ("unpaid", None)
+b._karuhun_check_any_paid = lambda order, timeout=10: ("unpaid", None, None)
 b.delete_message = lambda chat_id, mid: {"ok": True}
 b.edit_message_caption = lambda chat_id, mid, cap, reply_markup=None, parse_mode=None: {"ok": True}
 b.topup_poll_once()
@@ -417,7 +441,7 @@ mm_calls = []
 b.mm_create_order = lambda *a, **k: mm_calls.append(a) or {"ok": True, "json": {}}
 b._find_unclaimed_mm_order = lambda order, orders: None
 _h_order("ORD-H1", status="failed_api", paid_via_balance=False,
-         karuhun_amount=2010, manual_total=2005)
+         karuhun_amount=2010, manual_total=2005, auto_paid=True)
 check("H1: QRIS failed no-trx -> wallet credited 2010, refunded, no MM create",
       b.credit_failed_order("ORD-H1") is True
       and store_o["ORD-H1"]["status"] == "refunded"
@@ -426,13 +450,17 @@ check("H1: QRIS failed no-trx -> wallet credited 2010, refunded, no MM create",
       and any("masuk ke dompet kamu" in t for _, t in sent),
       repr((store_o["ORD-H1"], b.get_user_balance(CHAT), mm_calls)))
 # H2: QRIS partial via _balance_partial_refund -> kredit akun gagal.
+# Audit mendalam 7 Des 2026, F2: refund parsial tier lama ikut
+# menutup biaya topup 7% (topup_cost 105 / qty 10 = 10 per akun),
+# jadi 2 akun gagal = 2x(190+10) = 400, bukan 2x190 = 380.
 reset_all()
 _h_order("ORD-H2", status="done", paid_via_balance=False,
-         sell_each=190, qty=10, manual_total=2005)
-check("H2: QRIS partial 8/10 -> credit 2x190 store credit",
+         sell_each=190, qty=10, manual_total=2005, topup_cost=105,
+         auto_paid=True)
+check("H2: QRIS partial 8/10 -> credit 2x(190+10) store credit",
       b._balance_partial_refund(store_o["ORD-H2"],
-                                {"accounts_created": 8, "accounts": ["a"] * 8}) == 380
-      and b.get_user_balance(CHAT) == 380,
+                                {"accounts_created": 8, "accounts": ["a"] * 8}) == 400
+      and b.get_user_balance(CHAT) == 400,
       repr(b.get_user_balance(CHAT)))
 # H3: trx poll "failed" -> kredit; H4: poll "done" -> kirim, tanpa
 # kredit; H5: poll "processing" -> False, tanpa kredit, tetap
@@ -443,7 +471,8 @@ b._poll_mm_order_once = lambda tid: ("failed", {
     "status": "failed", "trx_id": tid,
     "error": {"code": "provision_incomplete", "message": "0/10"}})
 _h_order("ORD-H3", status="failed_api", paid_via_balance=False,
-         karuhun_amount=2010, manual_total=2005, trx_id="RS-H3")
+         karuhun_amount=2010, manual_total=2005, trx_id="RS-H3",
+         auto_paid=True)
 check("H3: QRIS failed_api trx poll failed -> credited 2010",
       b.credit_failed_order("ORD-H3") is True
       and store_o["ORD-H3"]["status"] == "refunded"
@@ -456,7 +485,8 @@ b._poll_mm_order_once = lambda tid: ("done", {
     "domain": "gommeil.com", "expires_at": "2026-12-03",
     "charged": 1500, "refunded": 0})
 _h_order("ORD-H4", status="failed_api", paid_via_balance=False,
-         karuhun_amount=2010, manual_total=2005, trx_id="RS-H4")
+         karuhun_amount=2010, manual_total=2005, trx_id="RS-H4",
+         auto_paid=True)
 check("H4: QRIS failed_api trx poll done -> delivered, no credit",
       b.credit_failed_order("ORD-H4") is True
       and store_o["ORD-H4"]["status"] == "done"
@@ -485,7 +515,7 @@ b._poll_mm_order_once = lambda tid: ("failed", {
     "status": "failed", "trx_id": tid,
     "error": {"code": "provision_incomplete", "message": "0/10"}})
 _h_order("ORD-H6", status="failed_api", paid_via_balance=False,
-         karuhun_amount=2010, manual_total=2005)
+         karuhun_amount=2010, manual_total=2005, auto_paid=True)
 check("H6: unclaimed MM order adopted + polled failed -> credited",
       b.credit_failed_order("ORD-H6") is True
       and store_o["ORD-H6"]["status"] == "refunded"
@@ -496,7 +526,7 @@ mm_calls = []
 b.mm_create_order = lambda *a, **k: mm_calls.append(a) or {"ok": True, "json": {}}
 b._find_unclaimed_mm_order = lambda order, orders: None
 _h_order("ORD-H7", status="failed_stock", paid_via_balance=False,
-         karuhun_amount=2010, manual_total=2005)
+         karuhun_amount=2010, manual_total=2005, auto_paid=True)
 b.credit_failed_orders_on_restock(["regular_1d"])
 check("H7: restock sweep credits failed_stock, no MM create",
       store_o["ORD-H7"]["status"] == "refunded"
@@ -509,7 +539,7 @@ b.get_products = lambda force=False: [
     {"id": "regular_1d", "stock": 0, "raw_stock": 0, "available": False,
      "price_per_account": 150, "name": "Regular 1 Hari"}]
 o = _h_order("ORD-H8", status="awaiting_admin", paid_via_balance=False,
-             karuhun_amount=2010, manual_total=2005)
+             karuhun_amount=2010, manual_total=2005, auto_paid=True)
 o["new_order_notified"] = True
 o["paid_source"] = "karuhun"
 b._fulfill_paid_order_inner("ORD-H8", "karuhun")
@@ -563,7 +593,7 @@ check("H10: fulfill mm_create 5xx -> failed_api, no credit, 'dicek'",
 reset_all()
 b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100}}}
 o = _h_order("ORD-H11", status="awaiting_admin", paid_via_balance=False,
-             karuhun_amount=2010, manual_total=2005)
+             karuhun_amount=2010, manual_total=2005, auto_paid=True)
 o["new_order_notified"] = True
 o["paid_source"] = "karuhun"
 b._fulfill_paid_order_inner("ORD-H11", "karuhun")
@@ -603,11 +633,6 @@ check("I2: caption QRIS tetap ada teks /batal + Total Bayar terkirim",
 # gerbang stok dicek SEBELUM potong: tidak cukup = tidak bisa bayar,
 # saldo utuh, order dibatalkan.
 reset_all()
-TMP_CEIL = "/tmp/test_balance_ceiling.json"
-_ORIG_CEIL_FILE = b.STOCK_CEILING_FILE
-if os.path.exists(TMP_CEIL):
-    os.remove(TMP_CEIL)
-b.STOCK_CEILING_FILE = TMP_CEIL
 b.find_product = _ORIGINALS["find_product"]
 b.get_products = lambda force=False: [
     {"id": "regular_1d", "stock": 27, "raw_stock": 27, "available": True,
