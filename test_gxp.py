@@ -124,10 +124,11 @@ def buyer_texts():
     return [t for cid, t in sent if cid == CHAT]
 
 
-# ---------- harga + jumlah (Sendy 5 Des 2026: list Rp1.500, promo Rp1.350) ----------
-check("G1 harga list GXP Rp1.500/akun, promo Rp1.350",
-      b.SELL_PRICE_PER_ACCOUNT.get("gxp_gpy") == 1500
-      and b.GXP_LIST_PRICE == 1500 and b.GXP_PROMO_PRICE == 1350)
+# ---------- harga + jumlah (Sendy 5 Des 2026; list baru Rp1.580 6 Des 2026) ----------
+check("G1 harga list GXP Rp1.580/akun (lama Rp1.500), promo Rp1.350",
+      b.SELL_PRICE_PER_ACCOUNT.get("gxp_gpy") == 1580
+      and b.GXP_LIST_PRICE == 1580 and b.GXP_LIST_PRICE_OLD == 1500
+      and b.GXP_PROMO_PRICE == 1350)
 check("G2 jumlah GXP 20/50/100/200/500, min 20",
       b.GXP_QUANTITIES == [20, 50, 100, 200, 500]
       and b.MIN_GXP_QTY == 20 and b.DEFAULT_GXP_QTY == 20)
@@ -142,22 +143,22 @@ _SAT = _cal.timegm((2026, 12, 5, 5, 0, 0, 0, 0, 0))  # Sabtu
 _MON = _cal.timegm((2026, 12, 7, 5, 0, 0, 0, 0, 0))  # Senin
 check("GXP promo: Sabtu 5 Des 2026 -> Rp1.350",
       b.gxp_sell_price(_SAT) == 1350)
-check("GXP promo: Senin 7 Des 2026 -> Rp1.500",
-      b.gxp_sell_price(_MON) == 1500)
+check("GXP promo: Senin 7 Des 2026 -> Rp1.580",
+      b.gxp_sell_price(_MON) == 1580)
 check("GXP promo: Jumat 4 Des promo, Minggu 6 Des promo",
       b.gxp_promo_day(_SAT - 86400) is True
       and b.gxp_promo_day(_SAT + 86400) is True)
 check("GXP promo: Kamis 3 Des bukan promo",
       b.gxp_promo_day(_MON - 4 * 86400) is False)
 check("GXP promo: baris harga hari promo = list dicoret + promo + satu ⭐ di awal",
-      "<s>Rp1.500</s>" in b.gxp_price_line(_SAT)
+      "<s>Rp1.580</s>" in b.gxp_price_line(_SAT)
       and "Rp1.350" in b.gxp_price_line(_SAT)
-      and "(hemat 10%)" in b.gxp_price_line(_SAT)
+      and "(hemat 15%)" in b.gxp_price_line(_SAT)
       and b.gxp_price_line(_SAT).startswith("◈ 🏷 ⭐ ")
       and b.gxp_price_line(_SAT).count("⭐") == 1)
 check("GXP promo: baris harga hari biasa = list polos + satu ⭐ di awal",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.500</b> (Pre-Order)")
+      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.580</b> (Pre-Order)")
 check("GXP promo: sell_price_for_user GXP ikut hari WIB",
       b.sell_price_for_user("gxp_gpy", 20, CHAT) == b.gxp_sell_price())
 
