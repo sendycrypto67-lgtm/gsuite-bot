@@ -308,9 +308,9 @@ check("U30 new user qty 10 dur 1: promo line, no nudge, no button",
       and "💡 7 Hari" not in edits[-1][1]
       and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
       repr(edits[-1][1]))
-check("U30b new user qty 10 dur 1: promo price Rp190 shown",
-      "Harga Satuan: Rp190" in edits[-1][1]
-      and "Total Produk: Rp1.900" in edits[-1][1],
+check("U30b new user qty 10 dur 1: promo price Rp230 shown",
+      "Harga Satuan: Rp230" in edits[-1][1]
+      and "Total Produk: Rp2.300" in edits[-1][1],
       repr(edits[-1][1]))
 install_stubs()
 b.load_orders = lambda: orders_with_done(OLD)
