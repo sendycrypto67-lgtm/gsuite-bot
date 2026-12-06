@@ -15,8 +15,9 @@ Spec (draf po_regular_design_draft.md):
 - Daftar Pre-Order: Regular DUA mode (stok ada = beli langsung, stok
   habis = Pre-Order), GXP SELALU pre-order only (alur lama, manual).
 - Promo PO: pengguna baru yang order promonya gagal BOLEH PO ulang
-  10 pcs Rp190; pengguna lama PO 10 pcs Rp200 (normal); modularbase
-  selalu Rp190; promo baru hangus SETELAH order/PO "done".
+  10 pcs Rp230 tier baru (Rp190 tier lama); pengguna lama PO 10 pcs
+  Rp240 (normal); modularbase selalu Rp230 tier baru (Rp190 tier
+  lama); promo baru hangus SETELAH order/PO "done".
 - Rotasi cepat sapuan PO (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap 1 menit
   sapuan cari Urut dan Acak sampai dapat (Urut dulu, kalau belum cukup
   Random; PO Acak sebaliknya). Kalau yang dapat tidak sesuai pilihan
@@ -244,8 +245,8 @@ check("B1 layar order stok habis: tombol Pre-Order (bukan Bayar)",
       any(cb == "po_bayar" for _, cb in _btns)
       and not any(cb == "bayar" for _, cb in _btns),
       repr(_btns))
-check("B2 layar order stok habis: label Pre-Order ada harga Rp1.900",
-      any(t.startswith("⏳ Pre-Order") and "Rp1.900" in t for t, _ in _btns),
+check("B2 layar order stok habis: label Pre-Order ada harga Rp2.300",
+      any(t.startswith("⏳ Pre-Order") and "Rp2.300" in t for t, _ in _btns),
       repr(_btns))
 check("B3 ringkasan stok habis: ada peringatan PO persis draf",
       b.PO_SUMMARY_WARN.split("\n")[1] in edits[-1][1]
@@ -608,30 +609,30 @@ def _po_price_for(chat_id, orders, qty=10):
     return _c[0]["sell_each"] if _c else None
 
 
-# (a) pengguna baru yang order promonya GAGAL -> PO 10 pcs = Rp190.
-check("L-a pengguna baru (promo gagal) -> PO 10 pcs 1 Hari Rp190",
+# (a) pengguna baru yang order promonya GAGAL -> PO 10 pcs = Rp230.
+check("L-a pengguna baru (promo gagal) -> PO 10 pcs 1 Hari Rp230",
       _po_price_for(NEW, [{"order_id": "GSB-OLD1", "status": "failed_api",
                            "buyer_chat_id": NEW, "product": "regular_1d",
-                           "quantity": 10}]) == 190)
+                           "quantity": 10}]) == 230)
 # (b) pengguna lama (sudah ada order done) -> PO 10 pcs = Rp240.
 check("L-b pengguna lama (ada done) -> PO 10 pcs 1 Hari Rp240",
       _po_price_for(OLD, [{"order_id": "GSB-OLD2", "status": "done",
                            "buyer_chat_id": OLD, "product": "regular_1d",
                            "quantity": 10}]) == 240)
-# (c) modularbase -> PO 10 pcs selalu Rp190 (walau sudah ada done).
-check("L-c modularbase (ada done) -> PO 10 pcs 1 Hari tetap Rp190",
+# (c) modularbase -> PO 10 pcs selalu Rp230 (walau sudah ada done).
+check("L-c modularbase (ada done) -> PO 10 pcs 1 Hari tetap Rp230",
       _po_price_for(MOD, [{"order_id": "GSB-OLD3", "status": "done",
                            "buyer_chat_id": MOD, "product": "regular_1d",
-                           "quantity": 10}]) == 190)
+                           "quantity": 10}]) == 230)
 # (d) setelah PO promo "done", pengguna itu tidak dapat promo kedua.
 check("L-d sesudah PO promo done -> harga kembali Rp240 (bukan promo)",
       _po_price_for(NEW, [{"order_id": "GSB-PO-DONE", "status": "done",
                            "buyer_chat_id": NEW, "product": "regular_1d",
                            "quantity": 10, "sell_each": 190}]) == 240)
-check("L-d2 modularbase sesudah PO promo done -> tetap Rp190",
+check("L-d2 modularbase sesudah PO promo done -> tetap Rp230",
       _po_price_for(MOD, [{"order_id": "GSB-PO-DONE2", "status": "done",
                            "buyer_chat_id": MOD, "product": "regular_1d",
-                           "quantity": 10, "sell_each": 190}]) == 190)
+                           "quantity": 10, "sell_each": 230}]) == 230)
 # Gerbang penolakan promo DILEWATI untuk PO (pengguna lama tidak ditolak,
 # hanya bayar normal) — bandingkan dengan beli langsung yang ditolak.
 reset_ceiling()
