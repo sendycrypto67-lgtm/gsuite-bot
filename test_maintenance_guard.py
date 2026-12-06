@@ -30,6 +30,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
+# Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
+# tes tidak pernah menyentuh file data asli di folder repo.
+b.PRICE_TIER_FILE = "/tmp/test_maintenance_guard_tier.json"
+b.USER_BALANCES_FILE = "/tmp/test_maintenance_guard_balances.json"
+b.REFERRALS_FILE = "/tmp/test_maintenance_guard_referrals.json"
 
 PASS = []
 FAIL = []
@@ -350,7 +355,7 @@ check("B8 gerbang crypto dilewati untuk order PO (is_po)",
 reset_ceiling()
 if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
-install_stubs([paid_order("GSB-MG-F")], stock1d=100)
+install_stubs([paid_order("GSB-MG-F", auto_paid=True)], stock1d=100)
 b.mm_create_order = lambda *a, **k: {
     "ok": False, "json": {"error": {"code": "out_of_stock",
                                     "message": "stok regular 1 hari tidak cukup (tersedia 9)"}}}
@@ -386,7 +391,7 @@ check("D1 batal PO hasil konversi -> refunded + kredit penuh karuhun_amount",
 reset_ceiling()
 if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
-install_stubs([paid_order("GSB-MG-N")], stock1d=100)
+install_stubs([paid_order("GSB-MG-N", auto_paid=True)], stock1d=100)
 b.mm_create_order = lambda *a, **k: {
     "ok": False, "json": {"error": {"code": "invalid_request",
                                     "message": "email tidak valid"}}}
@@ -403,7 +408,7 @@ check("E2 gagal invalid_request -> TIDAK ada pesan konversi PO",
 reset_ceiling()
 if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
-install_stubs([paid_order("GSB-MG-N2")], stock1d=100)
+install_stubs([paid_order("GSB-MG-N2", auto_paid=True)], stock1d=100)
 b.mm_create_order = lambda *a, **k: {
     "ok": False, "json": {"error": {"code": "insufficient_balance",
                                     "message": "saldo kurang (tersedia 5)"}}}
