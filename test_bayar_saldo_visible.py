@@ -55,8 +55,8 @@ b.is_manual_qris_paused = lambda: False
 def make_order(is_po=False):
     o = {"order_id": "GSB-TEST-1", "buyer_chat_id": 111,
          "product": "regular_1d", "product_name": "Regular 1 Hari",
-         "quantity": 10, "pay_total": 2105, "manual_total": 2105,
-         "sell_total": 2000, "status": "awaiting_payment_choice"}
+         "quantity": 10, "pay_total": 2400, "manual_total": 2400,
+         "sell_total": 2400, "status": "awaiting_payment_choice"}
     if is_po:
         o["is_po"] = True
     return o
@@ -87,12 +87,12 @@ text, kb = show(5000)
 btns = buttons(kb)
 check("A1 cukup: teks saldo + tombol saldo tampil",
       "💰 Saldo kamu: Rp5.000" in text
-      and "💰 Bayar pakai Saldo — Rp2.105 (langsung diproses, tanpa QRIS)" in text,
+      and "💰 Bayar pakai Saldo — Rp2.400 (langsung diproses, tanpa QRIS)" in text,
       text)
 check("A2 cukup: blok saldo SEBELUM blok QRIS di teks",
       text.index("💰 Saldo kamu") < text.index("✦ QRIS Otomatis"), text)
 check("A3 cukup: tombol saldo hijau PALING ATAS sebelum QRIS",
-      btns[0] == ("💰 Bayar pakai Saldo — Rp2.105", "pay:balance:GSB-TEST-1", "success")
+      btns[0] == ("💰 Bayar pakai Saldo — Rp2.400", "pay:balance:GSB-TEST-1", "success")
       and btns[1][0].startswith("✦ QRIS Otomatis"),
       repr(btns))
 check("A4 cukup: tidak ada tombol Top Up Saldo",
@@ -104,9 +104,9 @@ check("A5 cukup: teks persis seperti preview",
                "Produk: Regular 1 Hari - 10 akun\n"
                "\n"
                "💰 Saldo kamu: Rp5.000\n"
-               "💰 Bayar pakai Saldo — Rp2.105 (langsung diproses, tanpa QRIS)\n"
+               "💰 Bayar pakai Saldo — Rp2.400 (langsung diproses, tanpa QRIS)\n"
                "\n"
-               "✦ QRIS Otomatis — Rp2.105\n"
+               "✦ QRIS Otomatis — Rp2.400\n"
                "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti."),
       repr(text))
 
@@ -115,7 +115,7 @@ text, kb = show(1000)
 btns = buttons(kb)
 check("B1 kurang: teks saldo + kekurangan tampil",
       "💰 Saldo kamu: Rp1.000" in text
-      and "Saldo kurang Rp1.105 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS." in text,
+      and "Saldo kurang Rp1.400 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS." in text,
       text)
 check("B2 kurang: blok saldo SEBELUM blok QRIS di teks",
       text.index("💰 Saldo kamu") < text.index("✦ QRIS Otomatis"), text)
@@ -125,7 +125,7 @@ check("B3 kurang: tombol Bayar pakai Saldo TIDAK ada",
 check("B4 kurang: tombol Top Up Saldo biru, callback saldo",
       ("💰 Top Up Saldo", "saldo", "primary") in btns, repr(btns))
 check("B5 kurang: urutan tombol QRIS dulu, baru Top Up, lalu Batalkan",
-      [t for t, _, _ in btns] == ["✦ QRIS Otomatis — Rp2.105",
+      [t for t, _, _ in btns] == ["✦ QRIS Otomatis — Rp2.400",
                                   "💰 Top Up Saldo", "❌ Batalkan"],
       repr(btns))
 check("B6 kurang: teks persis seperti preview",
@@ -135,9 +135,9 @@ check("B6 kurang: teks persis seperti preview",
                "Produk: Regular 1 Hari - 10 akun\n"
                "\n"
                "💰 Saldo kamu: Rp1.000\n"
-               "Saldo kurang Rp1.105 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS.\n"
+               "Saldo kurang Rp1.400 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS.\n"
                "\n"
-               "✦ QRIS Otomatis — Rp2.105\n"
+               "✦ QRIS Otomatis — Rp2.400\n"
                "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti."),
       repr(text))
 
@@ -146,7 +146,7 @@ text, kb = show(0)
 btns = buttons(kb)
 check("C1 Rp0: teks saldo Rp0 + kekurangan penuh tampil",
       "💰 Saldo kamu: Rp0" in text
-      and "Saldo kurang Rp2.105 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS." in text,
+      and "Saldo kurang Rp2.400 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS." in text,
       text)
 check("C2 Rp0: tombol Top Up ada, tombol Bayar pakai Saldo tidak ada",
       ("💰 Top Up Saldo", "saldo", "primary") in btns
@@ -170,17 +170,17 @@ check("D2 PO kurang: blok PRE-ORDER tetap ada + tombol Top Up ada",
 text, kb = show(5000, manual=True)
 btns = buttons(kb)
 check("E1 cukup + Manual nyala: baris Manual tetap ada setelah QRIS",
-      ("◈ QRIS Manual — Rp2.105", "pay:manual:GSB-TEST-1", "primary") in btns
-      and [t for t, _, _ in btns].index("◈ QRIS Manual — Rp2.105") == 2,
+      ("◈ QRIS Manual — Rp2.400", "pay:manual:GSB-TEST-1", "primary") in btns
+      and [t for t, _, _ in btns].index("◈ QRIS Manual — Rp2.400") == 2,
       repr(btns))
 check("E2 cukup + Manual nyala: teks Manual tetap ada",
-      "◈ QRIS Manual — Rp2.105" in text and "Lebih murah" in text, text)
+      "◈ QRIS Manual — Rp2.400" in text and "Lebih murah" in text, text)
 text, kb = show(1000, manual=True, crypto=True)
 btns = buttons(kb)
 check("E3 kurang + Manual + Crypto: semua baris tetap ada, urutan QRIS, Top Up, Manual, Crypto, Batalkan",
-      [t for t, _, _ in btns] == ["✦ QRIS Otomatis — Rp2.105",
+      [t for t, _, _ in btns] == ["✦ QRIS Otomatis — Rp2.400",
                                   "💰 Top Up Saldo",
-                                  "◈ QRIS Manual — Rp2.105",
+                                  "◈ QRIS Manual — Rp2.400",
                                   "🪙 Crypto USDT/USDC",
                                   "❌ Batalkan"],
       repr(btns))
@@ -189,8 +189,8 @@ check("E4 kurang + Crypto: teks Crypto tetap ada",
 text, kb = show(5000, dynamic=False)
 btns = buttons(kb)
 check("E5 cukup + QRIS dijeda: tombol saldo tetap paling atas, QRIS (dijeda) biru di bawahnya",
-      btns[0] == ("💰 Bayar pakai Saldo — Rp2.105", "pay:balance:GSB-TEST-1", "success")
-      and btns[1] == ("✦ QRIS Otomatis — Rp2.105 (dijeda)", "pay:auto_paused:GSB-TEST-1", "primary"),
+      btns[0] == ("💰 Bayar pakai Saldo — Rp2.400", "pay:balance:GSB-TEST-1", "success")
+      and btns[1] == ("✦ QRIS Otomatis — Rp2.400 (dijeda)", "pay:auto_paused:GSB-TEST-1", "primary"),
       repr(btns))
 check("E6 cukup: Batalkan tetap terakhir dan merah",
       btns[-1] == ("❌ Batalkan", "batalkan", "danger"), repr(btns))
