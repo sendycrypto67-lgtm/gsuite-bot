@@ -155,9 +155,9 @@ check("D2 qty 10: promo line is the NEW exact text",
       b.PROMO10_LINE in edits[-1][1]
       and b.PROMO10_LINE == "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!",
       repr(edits[-1][1]))
-check("D2b qty 10: promo price Rp190 / Rp1.900",
-      "Harga Satuan: Rp190" in edits[-1][1]
-      and "Total Produk: Rp1.900" in edits[-1][1],
+check("D2b qty 10: promo price Rp230 / Rp2.300",
+      "Harga Satuan: Rp230" in edits[-1][1]
+      and "Total Produk: Rp2.300" in edits[-1][1],
       repr(edits[-1][1]))
 check("D2c qty 10: duration row shows ONLY 1 Hari",
       ("✓ 1 Hari", "odur:1") in buttons_of_last_edit()
