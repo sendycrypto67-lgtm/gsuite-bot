@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 _ORIGINALS = {n: getattr(b, n) for n in ['send_message', 'USER_BALANCES_FILE',
+                                         'PRICE_TIER_FILE',
                                          'load_users', 'mm_get_account',
                                          'load_balance_snapshot',
                                          'ADMIN_CHAT_ID', 'get_products',
@@ -51,6 +52,15 @@ TMP_BAL = "/tmp/test_wallet_reserve_balances.json"
 if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
 b.USER_BALANCES_FILE = TMP_BAL
+# Pin the price-tier file too: the reserve math resolves each user's
+# tier from price_tier.json, and the real snapshot (written at deploy,
+# 6 Dec 2026) grandfathers 3 of the 4 fixture chat ids, which would
+# silently change the expected reserve. Fixture users are new tier.
+TMP_TIER = "/tmp/test_wallet_reserve_price_tier.json"
+if os.path.exists(TMP_TIER):
+    os.remove(TMP_TIER)
+b.PRICE_TIER_FILE = TMP_TIER
+b._save_json(TMP_TIER, {"grandfathered": {}, "flipped": {}})
 
 sent = []  # (chat_id, text, reply_markup)
 
@@ -257,3 +267,5 @@ for _n, _v in _ORIGINALS.items():
     setattr(b, _n, _v)
 if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
+if os.path.exists(TMP_TIER):
+    os.remove(TMP_TIER)
