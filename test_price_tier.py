@@ -6,10 +6,10 @@ Mock-based, no RDP, no network, no Telegram. Run: python3 test_price_tier.py
 
 Rules under test:
 - NEW tier (default): 1d 240, 3d 560, 7d 870, Hotmail 1270, GXP list
-  1580, promo GXP 1350 Fri-Sun, promo10 190. No 7% fee: target =
+  1580, promo GXP 1350 Fri-Sun, promo10 230 baru. No 7% fee: target =
   sell_total only.
 - OLD tier (grandfathered only): 1d 200, 3d 470, 7d 800, Hotmail 1050,
-  GXP list 1500, promo GXP 1350, promo10 190. Fee 7% of modal kept.
+  GXP list 1500, promo GXP 1350, promo10 190 lama. Fee 7% of modal kept.
 - user_price_tier: flipped -> new; grandfathered + balance >= 200 ->
   old; grandfathered + balance < 200 -> flip permanently to new
   (sticky, never flips back); exactly 200 -> old; missing/empty/
@@ -302,8 +302,8 @@ check("T15b sell_price_for_user GXP lama: Senin 1500, Sabtu promo 1350",
 
 reset_files()
 install_stubs([])
-check("T16 promo10 190 tier baru (pengguna baru)",
-      b.sell_price_for_user("regular_1d", 10, NEW) == 190)
+check("T16 promo10 230 tier baru (pengguna baru)",
+      b.sell_price_for_user("regular_1d", 10, NEW) == 230)
 reset_files()
 set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
@@ -414,17 +414,17 @@ check("E4 tier lama Hotmail 200pcs: 1050/210000, topup 11200, tier old",
       and o.get("manual_total") == 221200 and o.get("price_tier") == "old",
       "got %s" % (o or None))
 
-# E5: tier baru, promo 10pcs 1d -> 190/1900/0/1900, tier new.
+# E5: tier baru, promo 10pcs 1d -> 230/2300/0/2300, tier new.
 reset_files()
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 o = created_order(NEW)
-check("E5 tier baru promo 10pcs: 190/1900, topup 0, tier new",
-      o is not None and o.get("sell_each") == 190
-      and o.get("sell_total") == 1900 and o.get("topup_cost") == 0
-      and o.get("manual_total") == 1900 and o.get("price_tier") == "new",
+check("E5 tier baru promo 10pcs: 230/2300, topup 0, tier new",
+      o is not None and o.get("sell_each") == 230
+      and o.get("sell_total") == 2300 and o.get("topup_cost") == 0
+      and o.get("manual_total") == 2300 and o.get("price_tier") == "new",
       "got %s" % (o or None))
 
 # E6: order tier lama TIDAK di-repricing setelah pembeli flip ke baru:
