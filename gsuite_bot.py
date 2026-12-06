@@ -398,6 +398,10 @@ DEFAULT_GSUITE_QTY = 50
 DEFAULT_HOTMAIL_QTY = 200
 MIN_GSUITE_QTY = 10
 MIN_HOTMAIL_QTY = 200
+# Audit mendalam 7 Des 2026, S12: batas atas jumlah per order (tombol
+# terbesar yang ditawarkan adalah 500). Tanpa batas, jumlah ketik
+# manual / callback buatan bisa minta puluhan ribu akun sekaligus.
+MAX_ORDER_QTY = 500
 # GSuite X Payment GPY (Pre-Order, Sendy 3 Des 2026): min 20 ikut API MM.
 GXP_QUANTITIES = [20, 50, 100, 200, 500]
 DEFAULT_GXP_QTY = 20
@@ -510,9 +514,14 @@ REFERRAL_COUPON_ISSUED_TEXT = (
 REFERRAL_DELIVERY_LINE = "Bagikan kodemu ke teman, kamu dapat kupon hemat 15%."
 # Status order yang menutup pemakaian kupon (kupon dilepas supaya bisa
 # dipakai lagi, satu kali percobaan ulang — lihat kupon_aktif).
+# Audit mendalam 7 Des 2026, F4: "expired_karuhun" dan "expired_2328"
+# WAJIB ada di sini — sebelumnya kupon order QRIS yang kedaluwarsa
+# dianggap "masih dipakai" selamanya (sampai kupon kedaluwarsa 30
+# hari), padahal pembeli sudah boleh buat order baru.
 _REFERRAL_COUPON_TERMINAL = ("refunded", "cancelled", "failed_stock",
                              "failed_api", "failed_balance", "rejected",
-                             "expired", "expired_ipaymu")
+                             "expired", "expired_ipaymu", "expired_karuhun",
+                             "expired_2328")
 
 
 
@@ -962,11 +971,31 @@ def _karuhun_order_tokens(order):
     return tokens
 
 
+def _karuhun_token_amount(order, token):
+    """Nominal QRIS satu token Karuhun: token aktif -> karuhun_amount,
+    token lama -> amount yang tersimpan di karuhun_old_tokens, kalau
+    tidak ketemu -> None. (Audit mendalam 7 Des 2026, F8.)"""
+    if not token:
+        return None
+    if token == order.get("karuhun_token"):
+        amt = order.get("karuhun_amount")
+        return int(amt) if amt else None
+    for _old in (order.get("karuhun_old_tokens") or []):
+        if isinstance(_old, dict) and _old.get("token") == token:
+            amt = _old.get("amount")
+            return int(amt) if amt else None
+    return None
+
+
 def _karuhun_check_any_paid(order, timeout=10):
     """Cek bayar Karuhun untuk SEMUA token satu order (aktif + lama).
-    Balik (state, transaction_id): "paid" kalau satu token pun terbayar
-    (transaction_id-nya ikut disimpan pemanggil ke order), "unpaid"
-    kalau SEMUA token berhasil dicek dan tidak ada yang terbayar, dan
+    Balik (state, transaction_id, paid_amount): "paid" kalau satu
+    token pun terbayar (transaction_id-nya ikut disimpan pemanggil ke
+    order, beserta paid_amount = nominal token yang benar-benar
+    dibayar — audit mendalam 7 Des 2026, F8: refund harus memakai
+    nominal token yang dibayar, bukan karuhun_amount token aktif yang
+    bisa beda sampai Rp98 karena kode unik regen), "unpaid" kalau
+    SEMUA token berhasil dicek dan tidak ada yang terbayar, dan
     "unknown" kalau ada token yang gagal dicek dan tidak ada yang
     terbayar (gateway error/timeout). Dipakai poll loop, cancel, dan
     reconcile supaya ketiganya berperilaku sama (audit 2 Des 2026, K6).
@@ -974,7 +1003,7 @@ def _karuhun_check_any_paid(order, timeout=10):
     yang menggantung tidak boleh menahan seluruh siklus poll 30 detik."""
     tokens = _karuhun_order_tokens(order)
     if not tokens:
-        return "unknown", None
+        return "unknown", None, None
     any_checked = False
     any_failed = False
     for token in tokens:
@@ -986,16 +1015,16 @@ def _karuhun_check_any_paid(order, timeout=10):
         any_checked = True
         state, txid = gateway_payment_state(res.get("json") or {})
         if state == "paid":
-            return "paid", txid
+            return "paid", txid, _karuhun_token_amount(order, token)
         if state == "unknown":
             any_failed = True
     if any_failed and not any_checked:
-        return "unknown", None
+        return "unknown", None, None
     if any_failed:
         # Sebagian token tidak bisa dicek: pembayaran di token itu bisa
         # saja sudah masuk. Jangan klaim "unpaid".
-        return "unknown", None
-    return "unpaid", None
+        return "unknown", None, None
+    return "unpaid", None, None
 
 
 def format_uptime():
@@ -1113,7 +1142,29 @@ def _tg_post(kind, method, body_bytes, content_type, timeout=30):
             except Exception:
                 pass
             resp = conn.getresponse()
-            return json.loads(resp.read().decode())
+            _body = resp.read().decode()
+            try:
+                _parsed = json.loads(_body)
+            except Exception:
+                _parsed = {"ok": False, "description": _body[:200]}
+            # Audit mendalam 7 Des 2026, S5: Telegram 429 (rate
+            # limit) sebelumnya langsung dikembalikan sebagai gagal
+            # tanpa backoff — pesan hilang dan broadcast berhenti di
+            # tengah jalan. Sekarang: tidur retry_after (maks 60
+            # detik) lalu coba sekali lagi. getattr: stub tes tidak
+            # punya .status (anggap 200).
+            if getattr(resp, "status", 200) == 429 and attempt == 0:
+                _wait = 5
+                try:
+                    _wait = int((_parsed.get("parameters") or {}).get("retry_after") or 5)
+                except Exception:
+                    pass
+                _wait = max(1, min(60, _wait))
+                log("tg %s 429, tunggu %ss lalu coba lagi" % (method, _wait))
+                time.sleep(_wait)
+                _tg_drop_conn(kind)
+                continue
+            return _parsed
         except Exception as e:
             _tg_drop_conn(kind)
             # Idempotent: selalu retry sekali. Kirim: retry sekali HANYA
@@ -1516,7 +1567,7 @@ def cancel_pending_order(chat_id, button_message_id=None):
         _state = "unknown"
         try:
             if st == "awaiting_karuhun":
-                _state, _txid = _karuhun_check_any_paid(order)
+                _state, _txid, _ = _karuhun_check_any_paid(order)
             elif st == "awaiting_ipaymu" and order.get("ipaymu_trx_id"):
                 res = ipaymu_check_transaction(order["ipaymu_trx_id"])
                 if not res.get("ok"):
@@ -1566,6 +1617,11 @@ def cancel_pending_order(chat_id, button_message_id=None):
     # sebelum menyimpan. Kalau status sudah berubah jadi placing_order /
     # done / failed_api (poll thread memenuhi order di antara cek bayar
     # dan simpan), JANGAN batalkan.
+    # Audit mendalam 7 Des 2026, S8: pesan Telegram JANGAN dikirim
+    # sambil memegang DATA_LOCK (pengiriman lambat = semua thread lain
+    # yang butuh lock ikut tertahan). Di dalam lock hanya diputuskan
+    # hasilnya; pesannya dikirim setelah lock dilepas.
+    _outcome = None  # None = batalkan; "paid" / "proof" / "failed" / "gone"
     with DATA_LOCK:
         fresh_orders = load_orders()
         fresh = find_order(fresh_orders, order["order_id"])
@@ -1573,49 +1629,55 @@ def cancel_pending_order(chat_id, button_message_id=None):
             return None
         fst = fresh.get("status")
         if fst in ("placing_order", "done", "delivery_failed"):
-            send_message(chat_id,
-                         "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
-                         "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
-            return fresh
-        if fst == "awaiting_admin" and fresh.get("auto_paid"):
-            send_message(chat_id,
-                         "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
-                         "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
-            return fresh
+            _outcome = "paid"
+        elif fst == "awaiting_admin" and fresh.get("auto_paid"):
+            _outcome = "paid"
         # (audit 2 Des 2026, T20): bukti bayar sudah diterima (manual)
         # berarti admin mungkin sedang memeriksa/konfirmasi. Tolak
         # cancel supaya tidak balapan dengan konfirmasi admin, dan
         # kabari admin kalau pembeli mencoba membatalkan.
-        if fst == "awaiting_admin" and fresh.get("proof_received_at"):
-            send_message(chat_id,
-                         "Bukti bayar pesanan %s sudah diterima admin, pesanan tidak bisa dibatalkan lagi. "
-                         "Tunggu konfirmasi admin." % order["order_id"])
-            if ADMIN_CHAT_ID:
-                send_message(ADMIN_CHAT_ID,
-                             "⚠️ Pembeli mencoba membatalkan order %s SETELAH bukti bayar dikirim. "
-                             "Cancel ditolak; order tetap menunggu konfirmasi." % order["order_id"])
-            return fresh
-        if fst == "failed_api":
+        elif fst == "awaiting_admin" and fresh.get("proof_received_at"):
+            _outcome = "proof"
+        elif fst == "failed_api":
             # (Sendy 2 Des 2026 23:09: tidak ada retry lagi) — order
             # gagal langsung dikredit ke dompet; batal tidak perlu
             # menunggu sapuan kredit.
-            send_message(chat_id,
-                         "Pesanan %s gagal diproses supplier. Uangnya akan masuk ke dompet kamu, "
-                         "bisa dipakai order lagi. Permintaan batal kamu sudah diteruskan ke admin." % order["order_id"])
-            if ADMIN_CHAT_ID:
-                send_message(ADMIN_CHAT_ID,
-                             "⚠️ Pembeli meminta batal order %s (status failed_api, uang dikredit ke dompet, tidak ada retry). "
-                             "Kalau mau batalkan, pakai /resetorder %s." % (order["order_id"], order["order_id"]))
-            return fresh
-        if fst not in ("awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun",
-                       "awaiting_2328", "awaiting_admin", "awaiting_payment_choice"):
+            _outcome = "failed"
+        elif fst not in ("awaiting_proof", "awaiting_ipaymu", "awaiting_karuhun",
+                         "awaiting_2328", "awaiting_admin", "awaiting_payment_choice"):
             # Sudah terminal (cancelled/expired/failed_stock/rejected):
             # tidak ada yang dibatalkan.
-            return fresh
-        fresh["status"] = "cancelled"
-        fresh["cancelled_at"] = int(time.time())
-        save_one_order(fresh)
-        order = fresh
+            _outcome = "gone"
+        else:
+            fresh["status"] = "cancelled"
+            fresh["cancelled_at"] = int(time.time())
+            save_one_order(fresh)
+            order = fresh
+    if _outcome == "paid":
+        send_message(chat_id,
+                     "Pembayaran pesanan %s sudah masuk, akun sedang dibuat. "
+                     "Pesanan tidak bisa dibatalkan lagi." % order["order_id"])
+        return order
+    if _outcome == "proof":
+        send_message(chat_id,
+                     "Bukti bayar pesanan %s sudah diterima admin, pesanan tidak bisa dibatalkan lagi. "
+                     "Tunggu konfirmasi admin." % order["order_id"])
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ Pembeli mencoba membatalkan order %s SETELAH bukti bayar dikirim. "
+                         "Cancel ditolak; order tetap menunggu konfirmasi." % order["order_id"])
+        return order
+    if _outcome == "failed":
+        send_message(chat_id,
+                     "Pesanan %s gagal diproses supplier. Uangnya akan masuk ke dompet kamu, "
+                     "bisa dipakai order lagi. Permintaan batal kamu sudah diteruskan ke admin." % order["order_id"])
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ Pembeli meminta batal order %s (status failed_api, uang dikredit ke dompet, tidak ada retry). "
+                         "Kalau mau batalkan, pakai /resetorder %s." % (order["order_id"], order["order_id"]))
+        return order
+    if _outcome == "gone":
+        return order
     fade_qris(chat_id, order, button_message_id=button_message_id)
     return order
 
@@ -1731,6 +1793,23 @@ def get_products(force=False):
         products = data.get("products") or []
         if not isinstance(products, list):
             raise ValueError("products bukan list: %r" % type(products).__name__)
+        # Audit mendalam 7 Des 2026, S2: validasi per elemen — satu
+        # produk korup (bukan dict, tanpa id, stok/harga bukan angka)
+        # tidak boleh meracuni katalog atau melempar di effective_stock
+        # / layar menu. Elemen jelek dilewati, angka korup jadi 0
+        # (fail-closed: produk tampil habis, bukan crash).
+        _clean = []
+        for _p in products:
+            if not isinstance(_p, dict) or not _p.get("id"):
+                log("get_products: elemen produk dilewati (bukan dict / tanpa id): %r"
+                    % type(_p).__name__)
+                continue
+            for _k in ("stock", "price_per_account"):
+                _v = _p.get(_k)
+                if _v is not None:
+                    _p[_k] = _safe_int(_v, 0)
+            _clean.append(_p)
+        products = _clean
     except Exception as e:
         log("get_products error %s" % e)
         with DATA_LOCK:
@@ -1909,6 +1988,15 @@ def mm_create_order(product, quantity, idempotency_key,
                 # Trx sudah ada di server: poll statusnya, jangan buat baru.
                 log("order 202, trx %s sudah terbuat, poll status (percobaan %s)" % (_tid, attempt + 1))
                 for _ in range(15):
+                    # Audit mendalam 7 Des 2026, S6: deadline keras DI
+                    # DALAM loop poll — sebelumnya deadline hanya dicek
+                    # di awal percobaan, jadi satu loop poll (15x20
+                    # detik) bisa melewati batas 600 detik sampai 300
+                    # detik dan menahan antrean fulfill.
+                    if time.time() > deadline:
+                        return {"ok": False, "error": {"code": "still_processing",
+                                                        "message": "Order masih diproses, batas 600 detik tercapai, coba lagi siklus berikut",
+                                                        "trx_id": _tid}}
                     _st, _d = _poll_mm_order_once(_tid)
                     if _st == "done":
                         return {"ok": True, "json": {"data": _d}}
@@ -1934,6 +2022,12 @@ def mm_create_order(product, quantity, idempotency_key,
                                                           "product": product}}}
                 log("order 202 ternyata sudah terbuat (%s), poll status" % _tid2)
                 for _ in range(15):
+                    # Audit mendalam 7 Des 2026, S6: deadline keras DI
+                    # DALAM loop poll (lihat loop di atas).
+                    if time.time() > deadline:
+                        return {"ok": False, "error": {"code": "still_processing",
+                                                        "message": "Order masih diproses, batas 600 detik tercapai, coba lagi siklus berikut",
+                                                        "trx_id": _tid2}}
                     _st, _d = _poll_mm_order_once(_tid2)
                     if _st == "done":
                         return {"ok": True, "json": {"data": _d}}
@@ -2006,24 +2100,26 @@ def ipaymu_request(path, body, timeout=60):
     # yang meleset jam-an diduga penyebab iPaymu membalas HTTP 500.
     req.add_header("timestamp", time.strftime(
         "%Y%m%d%H%M%S", time.gmtime(time.time() + 7 * 3600)))
+    raw, err = _urlopen_with_retry(req, timeout)
+    if err is not None:
+        if isinstance(err, urllib.error.HTTPError):
+            try:
+                payload = json.loads(err.read().decode() or "{}")
+            except Exception:
+                payload = {}
+            st, _ = _ipaymu_status(payload)
+            return {"ok": False, "error": "HTTP %s status %s: %s" % (
+                err.code, st, payload.get("Message", payload.get("message", "")))}
+        return {"ok": False, "error": "ipaymu request gagal: %s" % err}
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            payload = json.loads(r.read().decode() or "{}")
-        st, _ = _ipaymu_status(payload)
-        if st in (200, "200"):
-            return {"ok": True, "json": payload}
-        return {"ok": False, "error": "ipaymu status %s: %s" % (
-            st, payload.get("Message", payload.get("message", "")))}
-    except urllib.error.HTTPError as e:
-        try:
-            payload = json.loads(e.read().decode() or "{}")
-        except Exception:
-            payload = {}
-        st, _ = _ipaymu_status(payload)
-        return {"ok": False, "error": "HTTP %s status %s: %s" % (
-            e.code, st, payload.get("Message", payload.get("message", "")))}
+        payload = json.loads(raw.decode() or "{}")
     except Exception as e:
         return {"ok": False, "error": "ipaymu request gagal: %s" % e}
+    st, _ = _ipaymu_status(payload)
+    if st in (200, "200"):
+        return {"ok": True, "json": payload}
+    return {"ok": False, "error": "ipaymu status %s: %s" % (
+        st, payload.get("Message", payload.get("message", "")))}
 
 
 def ipaymu_check_balance():
@@ -2479,6 +2575,39 @@ def _note_poll_success(provider):
                          "✅ Gateway %s pulih. Reconcile dijalankan untuk menangkap pembayaran selama gangguan." % provider)
 
 
+def _urlopen_with_retry(req, timeout, attempts=3):
+    """urlopen dengan retry untuk kegagalan TRANSIEN saja (timeout,
+    putus koneksi, HTTP 429/5xx) — audit mendalam 7 Des 2026, R5:
+    satu blip jaringan tidak boleh langsung menggagalkan cek bayar /
+    create QRIS. Balik (body_bytes_or_None, error_or_None). Error
+    bisnis (HTTP 4xx lain, payload success=false) TIDAK diulang —
+    pemanggil yang memvalidasi payload tetap memutuskan. Aman untuk
+    POST: Karuhun create memakai Idempotency-Key, iPaymu/2328
+    memakai signature dari body yang sama."""
+    last_err = None
+    for i in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read(), None
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504) and i < attempts - 1:
+                last_err = e
+                log("retry %s %s (HTTP %s, percobaan %d/%d)"
+                    % (req.get_method(), req.full_url, e.code, i + 1, attempts))
+                time.sleep(1 << i)
+                continue
+            return None, e
+        except Exception as e:
+            if i < attempts - 1:
+                last_err = e
+                log("retry %s %s (%s, percobaan %d/%d)"
+                    % (req.get_method(), req.full_url, e, i + 1, attempts))
+                time.sleep(1 << i)
+                continue
+            return None, e
+    return None, last_err
+
+
 def karuhun_request(method, path, body=None, timeout=30, extra_headers=None):
     """Panggil API Karuhun. Balik {"ok": bool, "json": dict} atau
     {"ok": False, "error": str}. Tidak pernah melempar."""
@@ -2498,29 +2627,31 @@ def karuhun_request(method, path, body=None, timeout=30, extra_headers=None):
         "User-Agent",
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+    raw, err = _urlopen_with_retry(req, timeout)
+    if err is not None:
+        if isinstance(err, urllib.error.HTTPError):
+            try:
+                payload = json.loads(err.read().decode() or "{}")
+            except Exception:
+                payload = {}
+            return {"ok": False, "error": "karuhun HTTP %s: %s" % (err.code, payload)}
+        return {"ok": False, "error": "karuhun request gagal: %s" % err}
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            payload = json.loads(r.read().decode() or "{}")
-        # Validasi sukses payload seperti ipaymu_request (audit 2 Des
-        # 2026, T17): HTTP 200 dengan {"success": false} atau kunci
-        # "error" BUKAN sukses. Sebelumnya payload error diperlakukan
-        # sebagai transaksi dibuat/dibayar oleh pemanggil.
-        if isinstance(payload, dict):
-            if payload.get("success") is False:
-                return {"ok": False, "error": "karuhun: %s" % (
-                    payload.get("message") or payload.get("error")
-                    or "success=false")}
-            if payload.get("error"):
-                return {"ok": False, "error": "karuhun: %s" % payload.get("error")}
-        return {"ok": True, "json": payload}
-    except urllib.error.HTTPError as e:
-        try:
-            payload = json.loads(e.read().decode() or "{}")
-        except Exception:
-            payload = {}
-        return {"ok": False, "error": "karuhun HTTP %s: %s" % (e.code, payload)}
+        payload = json.loads(raw.decode() or "{}")
     except Exception as e:
         return {"ok": False, "error": "karuhun request gagal: %s" % e}
+    # Validasi sukses payload seperti ipaymu_request (audit 2 Des
+    # 2026, T17): HTTP 200 dengan {"success": false} atau kunci
+    # "error" BUKAN sukses. Sebelumnya payload error diperlakukan
+    # sebagai transaksi dibuat/dibayar oleh pemanggil.
+    if isinstance(payload, dict):
+        if payload.get("success") is False:
+            return {"ok": False, "error": "karuhun: %s" % (
+                payload.get("message") or payload.get("error")
+                or "success=false")}
+        if payload.get("error"):
+            return {"ok": False, "error": "karuhun: %s" % payload.get("error")}
+    return {"ok": True, "json": payload}
 
 
 def get_karuhun_provider():
@@ -2637,100 +2768,133 @@ def karuhun_poll_once():
     kedaluwarsa. Setelah kedaluwarsa masih ada grace 5 menit untuk
     pembayaran yang sedang dalam perjalanan. Kalau cek bayar gagal
     dibaca (unknown), jangan kedaluwarsakan — tunggu siklus berikut.
-    Setiap iterasi muat order fresh dari disk (K12) supaya mutasi
-    tidak menimpa status baru dari thread lain."""
+    Audit mendalam 7 Des 2026, S7/S1: orders.json dimuat SEKALI per
+    siklus untuk cek bayar + countdown (baca saja); muat fresh HANYA
+    sebelum mutasi (simpan txid / kedaluwarsa / countdown) supaya
+    tidak menimpa status baru dari thread lain (K12). Satu order
+    korup tidak boleh memacetkan siklus (try/except per order)."""
     orders = load_orders()
     now = int(time.time())
     _poll_unknown_seen = False
     for o in list(orders):
-        if o.get("status") != "awaiting_karuhun":
-            continue
-        # K12: muat fresh per iterasi; lewati kalau status sudah berubah.
-        fresh = find_order(load_orders(), o["order_id"])
-        if not fresh or fresh.get("status") != "awaiting_karuhun":
-            continue
-        o = fresh
-        exp = o.get("karuhun_expired_at") or (o.get("created_at") or 0) + KARUHUN_QRIS_TTL
-        # 1. Cek bayar DULU (semua token, aktif + lama). Kalau terbayar,
-        # simpan transactionId-nya lalu penuhi — walau QRIS sudah lewat
-        # masa berlaku (masih dalam grace) atau tepat kedaluwarsa.
-        state, txid = _karuhun_check_any_paid(o)
-        if state == "unknown":
-            # Cek gateway gagal dibaca di siklus ini (T19): catat supaya
-            # outage terdeteksi dan reconcile dijalankan saat pulih.
-            _poll_unknown_seen = True
-        if state == "paid":
-            if txid:
-                o["karuhun_transaction_id"] = txid
+        try:
+            if not isinstance(o, dict):
+                continue
+            if o.get("status") != "awaiting_karuhun":
+                continue
+            try:
+                exp = int(o.get("karuhun_expired_at")
+                          or (int(o.get("created_at") or 0) + KARUHUN_QRIS_TTL))
+            except (TypeError, ValueError):
+                exp = now
+            # 1. Cek bayar DULU (semua token, aktif + lama). Kalau terbayar,
+            # simpan transactionId-nya lalu penuhi — walau QRIS sudah lewat
+            # masa berlaku (masih dalam grace) atau tepat kedaluwarsa.
+            state, txid, _paid_amt = _karuhun_check_any_paid(o)
+            if state == "unknown":
+                # Cek gateway gagal dibaca di siklus ini (T19): catat supaya
+                # outage terdeteksi dan reconcile dijalankan saat pulih.
+                _poll_unknown_seen = True
+            if state == "paid":
+                # K12: muat fresh sebelum mutasi; lewati kalau status berubah.
+                fresh = find_order(load_orders(), o["order_id"])
+                if not fresh or fresh.get("status") != "awaiting_karuhun":
+                    continue
+                o = fresh
+                if txid:
+                    o["karuhun_transaction_id"] = txid
+                # Audit mendalam 7 Des 2026, F8: simpan nominal token
+                # yang benar-benar dibayar (bisa token lama dari regen,
+                # beda kode unik sampai Rp98) — refund pakai angka ini.
+                if _paid_amt:
+                    o["karuhun_paid_amount"] = int(_paid_amt)
+                if txid or _paid_amt:
+                    save_one_order(o)
+                log("karuhun poll %s terbayar, penuhi order" % o["order_id"])
+                _queue_fulfill(o["order_id"], "karuhun")
+                # Muat ulang daftar segar: fulfill di atas menyimpan daftar
+                # baru ke disk; snapshot lama di loop ini tidak boleh dipakai
+                # lagi untuk menyimpan, supaya status order yang baru dipenuhi
+                # tidak kembali ke awaiting_karuhun (audit, temuan K3).
+                orders = load_orders()
+                continue
+            # 2. Kedaluwarsa hanya kalau cek POSITIF bilang belum bayar DAN
+            # sudah lewat masa berlaku + grace. Kalau cek gagal (unknown),
+            # jangan kedaluwarsakan — pembayaran bisa saja sudah masuk tapi
+            # tidak terbaca.
+            if state == "unknown":
+                log("karuhun poll %s: cek bayar tidak bisa dibaca, tunda kedaluwarsa" % o["order_id"])
+                continue
+            if now >= exp + PAYMENT_GRACE_SECONDS:
+                # K12: muat fresh sebelum mutasi; lewati kalau status berubah.
+                fresh = find_order(load_orders(), o["order_id"])
+                if not fresh or fresh.get("status") != "awaiting_karuhun":
+                    continue
+                o = fresh
+                o["status"] = "expired_karuhun"
                 save_one_order(o)
-            log("karuhun poll %s terbayar, penuhi order" % o["order_id"])
-            _queue_fulfill(o["order_id"], "karuhun")
-            # Muat ulang daftar segar: fulfill di atas menyimpan daftar
-            # baru ke disk; snapshot lama di loop ini tidak boleh dipakai
-            # lagi untuk menyimpan, supaya status order yang baru dipenuhi
-            # tidak kembali ke awaiting_karuhun (audit, temuan K3).
-            orders = load_orders()
+                fade_qris(o["buyer_chat_id"], o)
+                kb = inline_keyboard([
+                    [("🔄 Buat QRIS Baru", "karuhun:regen:%s" % o["order_id"], "success")],
+                    [("❌ Batalkan", "batalkan", "danger")],
+                ])
+                send_message(o["buyer_chat_id"],
+                             "QRIS pesanan %s sudah kedaluwarsa (15 menit). "
+                             "Tekan tombol di bawah untuk buat QRIS baru, atau batalkan." % o["order_id"],
+                             reply_markup=kb)
+                continue
+            if now >= exp:
+                # Dalam grace period: QRIS lewat waktu tapi pembayaran masih
+                # bisa mendarat. Jangan kedaluwarsakan dulu, cek lagi siklus
+                # berikut.
+                continue
+            # Countdown (Sendy, 1 Des 2026): update caption foto QRIS tiap
+            # menit supaya pembeli tahu sisa waktu. Hanya edit kalau angka
+            # menit berubah, supaya hemat panggilan API. QRIS yang
+            # kedaluwarsa sudah otomatis dipudarkan/dihapus di cabang atas
+            # (fade_qris), jadi tidak ada QRIS basi yang tertinggal.
+            # (audit 2 Des 2026, S13): pakai floor (remain // 60), bukan
+            # ceil — ceil menampilkan "15 menit" saat sisa 14:30 dan
+            # "1 menit" saat sisa 5 detik. Menit awal 15 ditampilkan di
+            # caption saat QRIS dibuat. Lewati edit kalau pesan QR sudah
+            # di-fade/dihapus, dan berhenti mencoba setelah edit gagal
+            # 2x berturut-turut (pesan mungkin sudah dihapus pembeli).
+            if o.get("qris_faded") or o.get("karuhun_countdown_dead"):
+                continue
+            remain = exp - now
+            mins = max(1, remain // 60)
+            if mins != o.get("karuhun_countdown_min"):
+                # K12: muat fresh sebelum mutasi; lewati kalau status berubah.
+                fresh = find_order(load_orders(), o["order_id"])
+                if not fresh or fresh.get("status") != "awaiting_karuhun":
+                    continue
+                o = fresh
+                o["karuhun_countdown_min"] = mins
+                save_one_order(o)
+                base = karuhun_caption_base(o)
+                qid = o.get("qris_message_id")
+                if base and qid:
+                    new_cap = base + "\n\n⏳ Sisa waktu: %s menit" % mins
+                    _kb = None
+                    _res = edit_message_caption(o["buyer_chat_id"], qid, new_cap,
+                                                reply_markup=_kb, parse_mode="HTML")
+                    if not _res.get("ok"):
+                        _fails = int(_COUNTDOWN_EDIT_FAILURES.get(o["order_id"], 0)) + 1
+                        _COUNTDOWN_EDIT_FAILURES[o["order_id"]] = _fails
+                        if _fails >= 2:
+                            o["karuhun_countdown_dead"] = True
+                            save_one_order(o)
+                            log("countdown %s: edit caption gagal 2x, berhenti update countdown"
+                                % o["order_id"])
+                    else:
+                        _COUNTDOWN_EDIT_FAILURES.pop(o["order_id"], None)
+        except Exception as e:
+            # Audit mendalam 7 Des 2026, S1: satu order korup (field
+            # bukan angka, dict rusak) tidak boleh memacetkan siklus
+            # poll — catat dan lanjut ke order berikutnya.
+            log("karuhun poll order %s error %s"
+                % ((o.get("order_id") if isinstance(o, dict) else "?"), e))
             continue
-        # 2. Kedaluwarsa hanya kalau cek POSITIF bilang belum bayar DAN
-        # sudah lewat masa berlaku + grace. Kalau cek gagal (unknown),
-        # jangan kedaluwarsakan — pembayaran bisa saja sudah masuk tapi
-        # tidak terbaca.
-        if state == "unknown":
-            log("karuhun poll %s: cek bayar tidak bisa dibaca, tunda kedaluwarsa" % o["order_id"])
-            continue
-        if now >= exp + PAYMENT_GRACE_SECONDS:
-            o["status"] = "expired_karuhun"
-            save_one_order(o)
-            fade_qris(o["buyer_chat_id"], o)
-            kb = inline_keyboard([
-                [("🔄 Buat QRIS Baru", "karuhun:regen:%s" % o["order_id"], "success")],
-                [("❌ Batalkan", "batalkan", "danger")],
-            ])
-            send_message(o["buyer_chat_id"],
-                         "QRIS pesanan %s sudah kedaluwarsa (15 menit). "
-                         "Tekan tombol di bawah untuk buat QRIS baru, atau batalkan." % o["order_id"],
-                         reply_markup=kb)
-            continue
-        if now >= exp:
-            # Dalam grace period: QRIS lewat waktu tapi pembayaran masih
-            # bisa mendarat. Jangan kedaluwarsakan dulu, cek lagi siklus
-            # berikut.
-            continue
-        # Countdown (Sendy, 1 Des 2026): update caption foto QRIS tiap
-        # menit supaya pembeli tahu sisa waktu. Hanya edit kalau angka
-        # menit berubah, supaya hemat panggilan API. QRIS yang
-        # kedaluwarsa sudah otomatis dipudarkan/dihapus di cabang atas
-        # (fade_qris), jadi tidak ada QRIS basi yang tertinggal.
-        # (audit 2 Des 2026, S13): pakai floor (remain // 60), bukan
-        # ceil — ceil menampilkan "15 menit" saat sisa 14:30 dan
-        # "1 menit" saat sisa 5 detik. Menit awal 15 ditampilkan di
-        # caption saat QRIS dibuat. Lewati edit kalau pesan QR sudah
-        # di-fade/dihapus, dan berhenti mencoba setelah edit gagal
-        # 2x berturut-turut (pesan mungkin sudah dihapus pembeli).
-        if o.get("qris_faded") or o.get("karuhun_countdown_dead"):
-            continue
-        remain = exp - now
-        mins = max(1, remain // 60)
-        if mins != o.get("karuhun_countdown_min"):
-            o["karuhun_countdown_min"] = mins
-            save_one_order(o)
-            base = karuhun_caption_base(o)
-            qid = o.get("qris_message_id")
-            if base and qid:
-                new_cap = base + "\n\n⏳ Sisa waktu: %s menit" % mins
-                _kb = None
-                _res = edit_message_caption(o["buyer_chat_id"], qid, new_cap,
-                                            reply_markup=_kb, parse_mode="HTML")
-                if not _res.get("ok"):
-                    _fails = int(_COUNTDOWN_EDIT_FAILURES.get(o["order_id"], 0)) + 1
-                    _COUNTDOWN_EDIT_FAILURES[o["order_id"]] = _fails
-                    if _fails >= 2:
-                        o["karuhun_countdown_dead"] = True
-                        save_one_order(o)
-                        log("countdown %s: edit caption gagal 2x, berhenti update countdown"
-                            % o["order_id"])
-                else:
-                    _COUNTDOWN_EDIT_FAILURES.pop(o["order_id"], None)
     # T19: catat kesehatan siklus ini. Kalau ada cek yang tidak bisa
     # dibaca, hitung sebagai kegagalan; kalau semua terbaca, reset dan
     # (kalau sebelumnya outage) jalankan reconcile segera.
@@ -2771,13 +2935,17 @@ def _karuhun_check_cancelled_orders(now):
             continue
         if not _karuhun_order_tokens(o):
             continue
-        state, txid = _karuhun_check_any_paid(o)
+        state, txid, _paid_amt = _karuhun_check_any_paid(o)
         if state != "paid":
             continue
         # Pembayaran terlambat ditemukan: pulihkan order supaya
         # dipenuhi otomatis.
         if txid:
             o["karuhun_transaction_id"] = txid
+        # Audit mendalam 7 Des 2026, F8: simpan nominal token yang
+        # benar-benar dibayar — refund pakai angka ini.
+        if _paid_amt:
+            o["karuhun_paid_amount"] = int(_paid_amt)
         o["status"] = "awaiting_admin"
         o["auto_paid"] = True
         o["paid_source"] = "karuhun"
@@ -2874,7 +3042,13 @@ def karuhun_reconcile_once():
     data = payload.get("data") or {}
     txs = data.get("transactions") or []
     if not txs:
+        # Audit mendalam 7 Des 2026 (temuan area 4): reconcile selalu
+        # log "0 tx diperiksa" tanpa jejak apakah API mengembalikan 0
+        # transaksi atau semuanya sudah tertaut — keduanya tampak sama.
+        # Log eksplisit di sini supaya kosongnya API terlihat.
+        log("karuhun reconcile: API mengembalikan 0 transaksi")
         return
+    _n_total = len(txs)
     orders = load_orders()
     # Transaksi yang sudah tertaut ke order (lewat transactionId yang
     # disimpan saat polling mendeteksi bayar) bukan yatim.
@@ -3086,7 +3260,8 @@ def karuhun_reconcile_once():
             _save_json(KARUHUN_RECONCILE_FILE + ".bak", {"version": 1, "txids": sorted(handled)})
         except Exception as e:
             log("karuhun reconcile gagal simpan daftar: %s" % e)
-    log("karuhun reconcile: %s tx diperiksa, %s dipulihkan, %s di-alert" % (_n_tx, _n_recovered, _n_alerted))
+    log("karuhun reconcile: %s tx dari API, %s diperiksa, %s dipulihkan, %s di-alert"
+        % (_n_total, _n_tx, _n_recovered, _n_alerted))
 
 
 def karuhun_reconcile_loop():
@@ -3157,24 +3332,26 @@ def _2328_request(method, path, body=None, timeout=30):
     req.add_header(
         "User-Agent",
         "gsuite-bot/1.0 (+https://sendycrypto67-lgtm.github.io/sendy-store/)")
+    raw, err = _urlopen_with_retry(req, timeout)
+    if err is not None:
+        if isinstance(err, urllib.error.HTTPError):
+            try:
+                payload = json.loads(err.read().decode() or "{}")
+            except Exception:
+                payload = {}
+            return {"ok": False, "error": "2328 HTTP %s: %s" % (err.code, payload)}
+        return {"ok": False, "error": "2328 request gagal: %s" % err}
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            payload = json.loads(r.read().decode() or "{}")
-        # Sama seperti karuhun_request (T17): HTTP 200 dengan
-        # {"success": false} bukan sukses.
-        if isinstance(payload, dict) and payload.get("success") is False:
-            return {"ok": False, "error": "2328: %s" % (
-                payload.get("message") or payload.get("error")
-                or "success=false")}
-        return {"ok": True, "json": payload}
-    except urllib.error.HTTPError as e:
-        try:
-            payload = json.loads(e.read().decode() or "{}")
-        except Exception:
-            payload = {}
-        return {"ok": False, "error": "2328 HTTP %s: %s" % (e.code, payload)}
+        payload = json.loads(raw.decode() or "{}")
     except Exception as e:
         return {"ok": False, "error": "2328 request gagal: %s" % e}
+    # Sama seperti karuhun_request (T17): HTTP 200 dengan
+    # {"success": false} bukan sukses.
+    if isinstance(payload, dict) and payload.get("success") is False:
+        return {"ok": False, "error": "2328: %s" % (
+            payload.get("message") or payload.get("error")
+            or "success=false")}
+    return {"ok": True, "json": payload}
 
 
 def _2328_result(res):
@@ -3584,6 +3761,35 @@ def _load_json(path, default):
             return default
 
 
+def _load_json_with_backup(path, default):
+    """Muat JSON, pulih dari .bak kalau file utama rusak/salah tipe.
+    Audit mendalam 7 Des 2026, K2: _load_json mengembalikan default
+    kosong begitu file rusak — lalu penyimpanan berikutnya menimpa
+    file hanya dengan data baru dan semua data lama hilang permanen
+    (itu yang hampir terjadi pada balances.json). .bak hanya dipakai
+    kalau file utama ADA dan tidak kosong tapi gagal dibaca (bukan
+    kalau file memang belum ada — itu awal yang sah). Balik data
+    .bak kalau valid, kalau tidak balik default seperti biasa."""
+    data = _load_json(path, default)
+    if data is not default:
+        return data
+    try:
+        _sz = os.path.getsize(path) if os.path.exists(path) else 0
+    except Exception:
+        _sz = 0
+    if _sz <= 2:
+        return data
+    try:
+        bak = _load_json(path + ".bak", None)
+    except Exception:
+        bak = None
+    if bak is not None and isinstance(bak, type(default)):
+        log("PERINGATAN %s rusak (ukuran %s), pulih dari cadangan"
+            % (path, _sz))
+        return bak
+    return data
+
+
 _SAVE_RETRY_ATTEMPTS = 5
 _SAVE_RETRY_DELAYS = (0.1, 0.2, 0.3, 0.5)
 
@@ -3699,6 +3905,17 @@ def load_orders():
     return orders
 
 
+def _safe_int(v, default=0):
+    """int() yang tidak pernah melempar (audit mendalam 7 Des 2026,
+    S3/S1): field korup ("abc", None, list) kembali ke default
+    alih-alih mematikan pemanggil. Dipakai untuk _v dan aritmetika
+    per order di jalur simpan/poll."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 def save_orders(orders):
     """Simpan orders.json dengan GABUNG (merge) supaya tidak ada order
     yang hilang. Sebelumnya save_orders menimpa file mentah-mentah:
@@ -3729,7 +3946,7 @@ def save_orders(orders):
         for o in orders:
             if isinstance(o, dict) and o.get("order_id"):
                 _disk = by_id.get(o["order_id"])
-                if _disk is not None and int(o.get("_v") or 0) < int(_disk.get("_v") or 0):
+                if _disk is not None and _safe_int(o.get("_v")) < _safe_int(_disk.get("_v")):
                     # Salinan masuk lebih lama dari disk: jangan timpa.
                     continue
                 # AKAR (2 Des 2026, insiden 56B234): naikkan _v kalau isi
@@ -3741,12 +3958,12 @@ def save_orders(orders):
                 # awaiting_payment_choice) dan pembayaran tidak
                 # terdeteksi. Sekarang SEMUA jalur simpan terlindungi.
                 if _disk is None:
-                    o["_v"] = int(o.get("_v") or 0) + 1
+                    o["_v"] = _safe_int(o.get("_v")) + 1
                 else:
                     _o_cmp = {k: v for k, v in o.items() if k != "_v"}
                     _d_cmp = {k: v for k, v in _disk.items() if k != "_v"}
                     if _o_cmp != _d_cmp:
-                        o["_v"] = max(int(o.get("_v") or 0), int(_disk.get("_v") or 0)) + 1
+                        o["_v"] = max(_safe_int(o.get("_v")), _safe_int(_disk.get("_v"))) + 1
                 by_id[o["order_id"]] = o
         merged = []
         seen = set()
@@ -3912,8 +4129,11 @@ def show_users(admin_chat_id):
 
 def _load_balances():
     """Muat balances.json. Format baru dict; kalau file rusak/kosong,
-    kembalikan struktur kosong (saldo 0 untuk semua)."""
-    d = _load_json(USER_BALANCES_FILE, {})
+    kembalikan struktur kosong (saldo 0 untuk semua). Audit mendalam
+    7 Des 2026, K2: file rusak dipulihkan dulu dari .bak (jangan
+    langsung dianggap kosong — itu yang menghapus saldo semua pembeli
+    lain saat penyimpanan berikutnya)."""
+    d = _load_json_with_backup(USER_BALANCES_FILE, {})
     if not isinstance(d, dict):
         return {"users": {}, "debits": {}, "credited_txids": []}
     if not isinstance(d.get("users"), dict):
@@ -3925,8 +4145,52 @@ def _load_balances():
     return d
 
 
+_BALANCES_SAVE_REFUSED_AT = [0.0]
+
+
 def _save_balances(bals):
-    _save_json(USER_BALANCES_FILE, bals)
+    """Simpan balances.json. Balik True kalau tersimpan, False kalau
+    ditolak. PENGAMAN (audit mendalam 7 Des 2026, K2, pola save_users):
+    JANGAN pernah menimpa daftar saldo yang ada dengan daftar yang
+    LEBIH SEDIKIT — itu hanya bisa terjadi kalau load gagal/rusak.
+    Kalau ditolak, log + kabari admin (throttle 1 jam); pemanggil
+    WAJIB memeriksa balikannya (kredit yang ditolak = tidak terjadi,
+    bukan diam-diam hilang). Sebelum menimpa, putar cadangan .bak —
+    tapi hanya kalau file saat ini valid, supaya .bak yang baik tidak
+    tertimpa salinan file yang rusak."""
+    if not isinstance(bals, dict) or not isinstance(bals.get("users"), dict):
+        log("_save_balances: ditolak, data bukan dict users")
+        return False
+    _n_new = len(bals.get("users") or {})
+    _refused = False
+    _n_disk = -1
+    _disk_ok = False
+    with DATA_LOCK:
+        try:
+            _current = _load_json(USER_BALANCES_FILE, {})
+        except Exception:
+            _current = {}
+        if isinstance(_current, dict) and isinstance(_current.get("users"), dict):
+            _n_disk = len(_current["users"])
+            _disk_ok = True
+        if _n_disk >= 0 and _n_new < _n_disk:
+            _refused = True
+        else:
+            if _disk_ok:
+                _rotate_backup(USER_BALANCES_FILE)
+            _save_json(USER_BALANCES_FILE, bals)
+    if _refused:
+        log("_save_balances: DITOLAK menyimpan %s pengguna (disk punya %s). "
+            "Kemungkinan load basi/rusak; saldo dipertahankan."
+            % (_n_new, _n_disk))
+        if ADMIN_CHAT_ID and time.time() - _BALANCES_SAVE_REFUSED_AT[0] > 3600:
+            _BALANCES_SAVE_REFUSED_AT[0] = time.time()
+            send_message(ADMIN_CHAT_ID,
+                         "⚠️ Penyimpanan balances.json DITOLAK demi keamanan data: "
+                         "bot mencoba menyimpan %s pengguna padahal di disk ada %s. "
+                         "Saldo TIDAK berubah. Cek bot/log." % (_n_new, _n_disk))
+        return False
+    return True
 
 
 def get_user_balance(chat_id):
@@ -3954,7 +4218,12 @@ def _credit_balance(chat_id, amount, reason=""):
         rec["balance"] = int(rec.get("balance") or 0) + amount
         rec["updated_at"] = int(time.time())
         users[str(chat_id)] = rec
-        _save_balances(bals)
+        if not _save_balances(bals):
+            # Audit mendalam 7 Des 2026, K2: penyimpanan ditolak
+            # (guard anti-menyusut) = kredit TIDAK terjadi. Lempar
+            # supaya pemanggil tahu (jalur refund menangkapnya dan
+            # bisa mencoba lagi, bukan diam-diam menganggap beres).
+            raise RuntimeError("penyimpanan balances.json ditolak")
         new_bal = rec["balance"]
     log("saldo +%s ke %s (%s), saldo baru %s" % (rp(amount), chat_id, reason, rp(new_bal)))
     return new_bal
@@ -3985,16 +4254,27 @@ def _debit_balance_for_order(chat_id, order_id, amount):
         users[str(chat_id)] = rec
         debits[order_id] = {"chat_id": int(chat_id), "amount": amount,
                             "at": int(time.time())}
-        _save_balances(bals)
+        if not _save_balances(bals):
+            # Audit mendalam 7 Des 2026, K2: penyimpanan ditolak =
+            # debit TIDAK terjadi. Balik False supaya pemanggil tidak
+            # menganggap saldo sudah terpotong.
+            return False
     log("saldo -%s dari %s untuk order %s" % (rp(amount), chat_id, order_id))
     return True
 
 
 def load_topups():
-    return _load_json(TOPUPS_FILE, [])
+    return _load_json_with_backup(TOPUPS_FILE, [])
 
 
 def save_topups(topups):
+    # Audit mendalam 7 Des 2026, K2: putar cadangan dulu (hanya kalau
+    # file saat ini valid) supaya topup yang sudah ada bisa pulih.
+    try:
+        if isinstance(_load_json(TOPUPS_FILE, None), list):
+            _rotate_backup(TOPUPS_FILE)
+    except Exception:
+        pass
     _save_json(TOPUPS_FILE, topups)
 
 
@@ -4048,17 +4328,21 @@ def find_pending_topup(topups, chat_id):
 
 
 def _is_wallet_paid_order(order):
-    """True kalau order ini sudah dibayar pembeli dengan uang yang bisa
-    dikredit ke dompet: pakai saldo (paid_via_balance), QRIS Karuhun
-    (karuhun_amount), atau manual (manual_total). Dipakai gerbang
-    kredit dompet — order belum bayar tidak pernah dikredit."""
+    """True kalau order ini SUDAH DIBAYAR pembeli, dibuktikan secara
+    positif: bayar pakai saldo (paid_via_balance / balance_paid > 0)
+    atau auto_paid (QRIS Karuhun/iPaymu/2328 terdeteksi, konfirmasi
+    admin untuk QRIS Manual, atau PO yang sudah dibayar). Audit
+    mendalam 7 Des 2026, F6: versi lama mengembalikan True kalau
+    manual_total > 0 — padahal manual_total sudah > 0 sejak order
+    dibuat, bahkan sebelum bayar. Dipakai gerbang kredit dompet —
+    order belum bayar tidak pernah boleh dikredit."""
     if not order:
         return False
     if order.get("paid_via_balance"):
         return True
-    if int(order.get("karuhun_amount") or 0) > 0:
+    if int(order.get("balance_paid") or 0) > 0:
         return True
-    if int(order.get("manual_total") or 0) > 0:
+    if order.get("auto_paid"):
         return True
     return False
 
@@ -4097,6 +4381,20 @@ def _refund_balance_order(order, amount, reason):
                          "⚠️ Refund saldo order %s (%s) SUDAH ditandai tapi gagal masuk "
                          "ke saldo pembeli %s. Kredit manual ke saldonya." % (
                              order.get("order_id"), rp(amount), order.get("buyer_chat_id")))
+        # Audit mendalam 7 Des 2026, F9/S4: HAPUS flag supaya sapuan
+        # kredit bisa mencoba lagi nanti. Sebelumnya flag menempel dan
+        # uang nyangkut permanen tanpa retry (panggilan berikutnya
+        # langsung balik False di cek flag).
+        try:
+            with DATA_LOCK:
+                _fresh2 = find_order(load_orders(), order.get("order_id"))
+                if _fresh2:
+                    _fresh2.pop("balance_refunded", None)
+                    _fresh2.pop("wallet_credited", None)
+                    _fresh2.pop("balance_refund_reason", None)
+                    save_one_order(_fresh2)
+        except Exception:
+            pass
         return False
     log("refund saldo %s order %s (%s)" % (rp(amount), order.get("order_id"), reason))
     return True
@@ -4108,13 +4406,16 @@ def _refund_balance_order_terminal(order, reason):
     terminal, uang langsung masuk dompet). Set status 'refunded',
     kabari pembeli + admin. Balik True kalau kredit dilakukan.
     Jumlah: yang dipotong saldo (balance_paid) kalau bayar pakai
-    saldo, kalau tidak yang dibayar QRIS (karuhun_amount) atau
-    manual_total. Untuk QRIS ini kredit toko, BUKAN refund tunai
-    ShopeePay."""
+    saldo, kalau tidak yang dibayar QRIS — audit mendalam 7 Des
+    2026, F8: utamakan karuhun_paid_amount (nominal token yang
+    benar-benar dibayar, bisa token lama regen), baru
+    karuhun_amount, baru manual_total. Untuk QRIS ini kredit toko,
+    BUKAN refund tunai ShopeePay."""
     if order.get("paid_via_balance"):
         amount = int(order.get("balance_paid") or order.get("manual_total") or 0)
     else:
-        amount = int(order.get("karuhun_amount") or order.get("manual_total") or 0)
+        amount = int(order.get("karuhun_paid_amount")
+                     or order.get("karuhun_amount") or order.get("manual_total") or 0)
     if not _refund_balance_order(order, amount, reason):
         return False
     fresh = find_order(load_orders(), order.get("order_id"))
@@ -4264,7 +4565,14 @@ def _balance_partial_refund(order, mm_data):
     if failed <= 0:
         return 0
     sell_each = int(order.get("sell_each") or 0)
-    amount = failed * sell_each
+    # Audit mendalam 7 Des 2026, F2: tier lama membayar sell_each +
+    # 7% modal per akun (topup_cost beku di order). Refund parsial
+    # sebelumnya hanya mengembalikan sell_each, jadi tiap akun gagal
+    # kurang bayar bagiannya (mis. Hotmail lama kurang Rp56/akun).
+    # Pembagian bulat ke bawah per akun (selisih < Rp1/akun).
+    _topup_each = (int(order.get("topup_cost") or 0)
+                   // max(1, int(order.get("quantity") or 0)))
+    amount = failed * (sell_each + _topup_each)
     if amount <= 0:
         return 0
     if not _refund_balance_order(order, amount, "%s akun gagal dibuat" % failed):
@@ -4525,6 +4833,11 @@ def pay_with_balance(chat_id, order_id):
             if _mm_bal - po_committed_modal(before_created_at=order.get("created_at")) < _modal:
                 send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya")
                 return False
+        # Audit mendalam 7 Des 2026, S10: gerbang lolos — jawab
+        # callback polos SEKARANG (sebelum potong saldo + antre
+        # fulfill yang lambat). Popup maintenance di atas tetap bisa
+        # menang kalau gerbang gagal. No-op kalau bukan dari callback.
+        _answer_callback_plain_once()
         # Balance charge = the net target (new-tier sell price without
         # fee / old-tier + 7% modal, promo already inside manual_total).
         # Same as pay_total when Karuhun is used (no gross-up fee);
@@ -4810,7 +5123,11 @@ def _credit_topup(topup, txid):
         if txid:
             credited.add(txid)
             bals["credited_txids"] = sorted(credited)
-        _save_balances(bals)
+        if not _save_balances(bals):
+            # Audit mendalam 7 Des 2026, K2: penyimpanan ditolak =
+            # kredit TIDAK terjadi. Jangan tandai topup done supaya
+            # poll bisa mencoba lagi nanti.
+            return False
         fresh["status"] = "done"
         fresh["karuhun_transaction_id"] = txid
         save_one_topup(fresh)
@@ -4852,7 +5169,7 @@ def topup_poll_once():
         t = fresh
         exp = int(t.get("karuhun_expired_at")
                   or (t.get("created_at") or 0) + KARUHUN_QRIS_TTL)
-        state, txid = _karuhun_check_any_paid(t)
+        state, txid, _ = _karuhun_check_any_paid(t)
         if state == "paid":
             _credit_topup(t, txid)
             continue
@@ -5065,13 +5382,18 @@ def effective_stock(product, balance=None, tipe=None, strict=False):
     mm_stock = product.get("raw_stock")
     if mm_stock is None:
         mm_stock = product.get("stock") or 0
+    # Audit mendalam 7 Des 2026, S2: angka korup (string bukan angka
+    # dsb.) dari katalog / snapshot jangan melempar di sini — paksa
+    # jadi int, gagal -> 0 (fail-closed).
+    mm_stock = _safe_int(mm_stock, 0)
+    balance = None if balance is None else _safe_int(balance, 0)
     if product.get("pre_order"):
         # Pre-order (GXP GPY, 3 Des 2026): stok MM null = tidak
         # dibatasi jumlah, hanya saldo yang membatasi. Kalau saldo
         # belum diketahui, pakai stok MM apa adanya (0).
         if balance is None:
             return mm_stock
-        price_each = product.get("price_per_account") or 0
+        price_each = _safe_int(product.get("price_per_account"), 0)
         if not price_each:
             return mm_stock
         return int(balance // price_each)
@@ -5095,7 +5417,7 @@ def effective_stock(product, balance=None, tipe=None, strict=False):
         mm_stock = mm_stock // 2
     if balance is None:
         return mm_stock
-    price_each = product.get("price_per_account") or 0
+    price_each = _safe_int(product.get("price_per_account"), 0)
     if not price_each:
         return mm_stock
     return min(mm_stock, int(balance // price_each))
@@ -5126,6 +5448,10 @@ def is_paused(product_id):
 # diagnosa, tapi tidak lagi dipakai menentukan basi tidaknya entri.
 STOCK_CEILING_TTL = 12 * 3600  # 12 jam (Sendy 5 Des 2026)
 _STOCK_CEILING_CACHE = {"at": 0, "data": {}}
+# Audit mendalam 7 Des 2026, R4: cache ceiling dibaca/ditulis dari
+# banyak thread (poll, sapuan PO, handler) tanpa lock — race bisa
+# membuat satu thread membaca dict setengah ditulis. Lock khusus.
+_STOCK_CEILING_LOCK = threading.Lock()
 
 
 def _parse_available_count(msg):
@@ -5146,7 +5472,14 @@ def _mm_shortage_domain(msg):
     padahal xitmg.com/galrut.com ready, sapuan PO 20 akun tertahan
     lebih dari 1 jam sampai batas dihapus manual 18:24 WIB)."""
     import re as _re
-    m = _re.search(r"di\s+([a-z0-9][a-z0-9.\-]*\.[a-z]{2,})\s+tidak cukup",
+    # Audit mendalam 7 Des 2026, #9: pola lama menuntut frasa persis
+    # "di <domain> tidak cukup". Varian MM lain ("di <domain> stok
+    # kurang", "di <domain> hanya tersedia 6", "di <domain> tidak
+    # mencukupi") lolos dan angkanya salah dicatat sebagai batas
+    # seluruh tipe. Longgarkan: domain diikuti dalam 50 karakter
+    # oleh salah satu penanda kekurangan.
+    m = _re.search(r"di\s+([a-z0-9][a-z0-9.\-]*\.[a-z]{2,})\b[^()\n]{0,50}?"
+                   r"(tidak cukup|tidak mencukupi|kurang|habis|tersedia)",
                    str(msg or ""), _re.IGNORECASE)
     return m.group(1).lower() if m else None
 
@@ -5154,20 +5487,23 @@ def _mm_shortage_domain(msg):
 def load_stock_ceiling():
     """Baca batas stok belajar dari file (cache 30 detik di memori)."""
     now = time.time()
-    if now - _STOCK_CEILING_CACHE["at"] < 30:
-        return dict(_STOCK_CEILING_CACHE["data"])
+    with _STOCK_CEILING_LOCK:
+        if now - _STOCK_CEILING_CACHE["at"] < 30:
+            return dict(_STOCK_CEILING_CACHE["data"])
     data = _load_json(STOCK_CEILING_FILE, {})
     if not isinstance(data, dict):
         data = {}
-    _STOCK_CEILING_CACHE["at"] = now
-    _STOCK_CEILING_CACHE["data"] = data
+    with _STOCK_CEILING_LOCK:
+        _STOCK_CEILING_CACHE["at"] = time.time()
+        _STOCK_CEILING_CACHE["data"] = data
     return dict(data)
 
 
 def _save_stock_ceiling(data):
     _save_json(STOCK_CEILING_FILE, data)
-    _STOCK_CEILING_CACHE["at"] = time.time()
-    _STOCK_CEILING_CACHE["data"] = dict(data)
+    with _STOCK_CEILING_LOCK:
+        _STOCK_CEILING_CACHE["at"] = time.time()
+        _STOCK_CEILING_CACHE["data"] = dict(data)
 
 
 def _ceiling_key(product_id, tipe=None):
@@ -5337,8 +5673,14 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
             "(bukan seluruh tipe)" % dom)
         return
     n = _parse_available_count(msg)
-    if n is not None:
-        record_stock_ceiling(product_id, n, tipe, catalog_stock)
+    # Audit mendalam 7 Des 2026, #8: out_of_stock TANPA angka
+    # ("tersedia N" tidak ada) sebelumnya tidak mempelajari apa-apa,
+    # jadi gerbang terus menganggap stok ada dan pembeli berikutnya
+    # bayar lalu gagal lagi. Catat batas 0 (tipe terkunci sampai
+    # kedaluwarsa 12 jam / order berhasil) supaya gerbang menahan
+    # pembeli berikut dan mengarahkan ke Pre-Order.
+    record_stock_ceiling(product_id, n if n is not None else 0, tipe,
+                         catalog_stock)
 
 
 # True sampai putaran pertama stock sync selesai setelah bot nyala.
@@ -5570,6 +5912,22 @@ def _check_stock_anomaly(products):
                          ("maks %s" % fmt_n(ceiling)) if ceiling is not None else "tidak ada"))
 
 
+# Audit mendalam 7 Des 2026, S9: sapuan kredit saat restock hanya
+# boleh jalan satu thread dalam satu waktu — dua sapuan bersamaan
+# (restock + loop kredit) bisa memproses PO yang sama dan mengkredit
+# dobel / memenuhi dobel.
+_RESTOCK_CREDIT_IN_PROGRESS = [False]
+_RESTOCK_CREDIT_LOCK = threading.Lock()
+
+
+def _restock_credit_runner(pids):
+    try:
+        credit_failed_orders_on_restock(pids)
+    finally:
+        with _RESTOCK_CREDIT_LOCK:
+            _RESTOCK_CREDIT_IN_PROGRESS[0] = False
+
+
 def _dispatch_restock_credit(restocked_pids):
     """Antrekan sapuan order gagal saat restock ke thread sendiri
     (daemon). Dulu retry; kini sapuan kredit (Sendy 2 Des 2026 23:09:
@@ -5578,11 +5936,18 @@ def _dispatch_restock_credit(restocked_pids):
     menyalakannya tidak akan memicu sapuan sungguhan ke supplier."""
     if not _RESTOCK_CREDIT_ENABLED[0]:
         return
+    with _RESTOCK_CREDIT_LOCK:
+        if _RESTOCK_CREDIT_IN_PROGRESS[0]:
+            log("dispatch restock credit dilewati: sapuan sebelumnya masih jalan")
+            return
+        _RESTOCK_CREDIT_IN_PROGRESS[0] = True
     try:
-        threading.Thread(target=credit_failed_orders_on_restock,
+        threading.Thread(target=_restock_credit_runner,
                          args=(list(restocked_pids),), daemon=True,
                          name="restock-credit").start()
     except Exception as e:
+        with _RESTOCK_CREDIT_LOCK:
+            _RESTOCK_CREDIT_IN_PROGRESS[0] = False
         log("dispatch restock credit gagal: %s" % e)
 
 
@@ -5672,6 +6037,17 @@ def broadcast_message(text, reply_markup=None):
         else:
             fail += 1
             log("broadcast ke %s gagal: %s" % (cid, res.get("description")))
+            # Audit mendalam 7 Des 2026, S5: kalau Telegram minta
+            # jeda (429 + retry_after), hormati sebelum lanjut ke
+            # pengguna berikutnya, supaya broadcast tidak berhenti
+            # di tengah jalan karena rate limit.
+            if res.get("error_code") == 429:
+                try:
+                    _wait = int((res.get("parameters") or {}).get("retry_after") or 5)
+                except Exception:
+                    _wait = 5
+                time.sleep(max(1, min(60, _wait)))
+                continue
         time.sleep(0.05)
     log("broadcast selesai: ok %s, gagal %s" % (ok, fail))
     return ok, fail
@@ -5823,10 +6199,19 @@ def build_daily_summary_text(done_count, revenue, yesterday_label, balance, prod
                 rp(revenue - modal), bal_txt, ", ".join(stock_parts)))
 
 
+# Penjaga ringkasan harian sudah-terkirim (audit mendalam 7 Des 2026,
+# R6): tanggal WIB terakhir ringkasan dikirim, supaya tidak dobel.
+_LAST_DAILY_SUMMARY_DAY = [None]
+
+
 def send_daily_summary(now=None):
     """Kirim ringkasan harian ke admin (07.00 WIB). Hitung order done
     kemarin (WIB) dari orders.json, saldo + stok live. `now` epoch
-    untuk tes; default sekarang."""
+    untuk tes; default sekarang.
+    Audit mendalam 7 Des 2026, R6: penjaga sudah-terkirim-hari-ini —
+    kalau loop harian / cron memanggil dua kali untuk hari yang sama
+    (mis. restart di antara tidur dan kirim), ringkasan tidak boleh
+    terkirim dua kali."""
     try:
         orders = load_orders()
     except Exception:
@@ -5834,6 +6219,15 @@ def send_daily_summary(now=None):
     start_today, _ = _wib_day_bounds(now)
     start_y, end_y = start_today - 86400, start_today
     label = _yesterday_label(start_y)
+    _day_key = time.strftime("%Y-%m-%d", time.gmtime(start_today + WIB_OFFSET))
+    # Penjaga hanya untuk panggilan produksi (now=None, dari loop
+    # harian): tes memanggil dengan now eksplisit dan harus tetap
+    # bisa kirim berulang untuk hari yang sama.
+    if now is None:
+        if _LAST_DAILY_SUMMARY_DAY[0] == _day_key:
+            log("ringkasan harian %s sudah terkirim, lewati" % _day_key)
+            return
+        _LAST_DAILY_SUMMARY_DAY[0] = _day_key
     done_y = []
     for o in orders:
         if not isinstance(o, dict) or o.get("status") != "done":
@@ -6489,7 +6883,32 @@ def credit_failed_orders_on_restock(restocked_pids):
     return tried
 
 
+# Audit mendalam 7 Des 2026, S9: klaim atomik resolver pre-order —
+# dua sapuan (loop kredit + sapuan restock) tidak boleh memproses
+# order preorder_waiting yang sama bersamaan (poll dobel, settle
+# dobel). Klaim di memori (satu proses) seperti FULFILL_IN_PROGRESS.
+_PREORDER_RESOLVING = set()
+_PREORDER_RESOLVING_LOCK = threading.Lock()
+
+
 def _resolve_preorder_waiting(order):
+    """Klaim atomik + satu putaran sapuan pre-order (lihat
+    _resolve_preorder_waiting_inner)."""
+    _oid = order.get("order_id") if isinstance(order, dict) else None
+    if not _oid:
+        return False
+    with _PREORDER_RESOLVING_LOCK:
+        if _oid in _PREORDER_RESOLVING:
+            return False
+        _PREORDER_RESOLVING.add(_oid)
+    try:
+        return _resolve_preorder_waiting_inner(order)
+    finally:
+        with _PREORDER_RESOLVING_LOCK:
+            _PREORDER_RESOLVING.discard(_oid)
+
+
+def _resolve_preorder_waiting_inner(order):
     """Satu putaran sapuan untuk order pre-order (GXP GPY) yang
     menunggu admin supplier. SATU poll per panggilan: loop sapuan
     jalan tiap 15 menit, jadi tidak pernah lebih sering dari batas
@@ -6660,18 +7079,29 @@ def po_regular_resume_once():
                    and o.get("po_regular") and not o.get("trx_id")]
         if not waiting:
             return
-        # FIFO per (produk, tipe): urutkan per kelompok, ambil yang
-        # paling awal di tiap kelompok (satu per produk+tipe).
+        # FIFO per (produk, tipe), lalu diproses menurut created_at
+        # GLOBAL (bukan alfabetis antar-grup). Audit mendalam 7 Des
+        # 2026, #6: urutan alfabetis membuat PO yang dibuat belakangan
+        # di grup "hotmail" didahulukan atas PO yang lebih dulu di
+        # grup "regular_1d". #4 (skip-ahead): dalam satu grup, PO
+        # paling awal yang macet karena stok TIDAK BOLEH memacetkan
+        # PO di belakangnya selamanya — lewati ke PO berikutnya dalam
+        # grup yang sama (cadangan modal PO yang dilewati tetap
+        # dihitung lewat before_created_at, jadi gilirannya tidak
+        # dicuri). Tetap SATU PO yang diantrekan per (produk, tipe)
+        # per putaran, supaya sapuan tidak membanjiri fulfill.
         groups = {}
         for o in waiting:
             key = (o.get("product"), o.get("tipe") or "urut")
             groups.setdefault(key, []).append(o)
-        firsts = []
-        for key in sorted(groups):
-            grp = sorted(groups[key],
-                         key=lambda x: (x.get("created_at") or 0,
-                                        x.get("order_id") or ""))
-            firsts.append(grp[0])
+        for key in groups:
+            groups[key].sort(key=lambda x: (x.get("created_at") or 0,
+                                            x.get("order_id") or ""))
+        candidates = []
+        for key in groups:
+            candidates.extend(groups[key])
+        candidates.sort(key=lambda x: (x.get("created_at") or 0,
+                                       x.get("order_id") or ""))
         # Saldo live sekali per putaran.
         acc = mm_get_account()
         if not acc.get("ok"):
@@ -6680,17 +7110,27 @@ def po_regular_resume_once():
         products = get_products(force=True)
         if products is None:
             return
-        for o in firsts:
+        # Audit mendalam 7 Des 2026, #5: modal PO yang sudah
+        # diantrekan putaran ini harus dikurangkan dari saldo bebas
+        # PO berikutnya — kalau tidak, dua PO bisa diantrekan
+        # melebihi saldo dan yang kedua gagal di supplier.
+        _committed_this_sweep = 0
+        _queued_groups = set()
+        for o in candidates:
+            _key = (o.get("product"), o.get("tipe") or "urut")
+            if _key in _queued_groups:
+                continue
             product = find_product(products, o.get("product"))
             if product is None:
                 continue
             qty = int(o.get("quantity") or 0)
             # Stok efektif pakai saldo bebas (live - cadangan PO yang
-            # dibayar lebih dulu; PO sendiri tidak dihitung).
+            # dibayar lebih dulu; PO sendiri tidak dihitung) dikurangi
+            # modal PO yang sudah diantrekan putaran ini.
             _free = live_balance - po_committed_modal(
                 exclude_order_id=o.get("order_id"),
                 before_created_at=o.get("created_at"))
-            _free = max(0, _free)
+            _free = max(0, _free - _committed_this_sweep)
             # Rotasi cepat (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap
             # 1 menit cari Urut dan Acak sampai dapat (Urut dulu,
             # kalau belum cukup Random; PO Acak sebaliknya). Pilihan
@@ -6712,16 +7152,27 @@ def po_regular_resume_once():
             fresh = find_order(load_orders(), o.get("order_id"))
             if not fresh or fresh.get("status") != "preorder_waiting":
                 continue
-            fresh["status"] = "awaiting_admin"
-            fresh["auto_paid"] = True
-            # Kunci tipe konkret yang dikirim ke supplier (PO Otomatis
-            # yang tadi fleksibel sekarang jadi Urut/Acak).
-            fresh["tipe"] = _po_tipe
-            fresh["po_balance_warned"] = False
-            if not fresh.get("paid_source"):
-                fresh["paid_source"] = "po_sweep"
-            save_one_order(fresh)
+            with DATA_LOCK:
+                # Audit mendalam 7 Des 2026, #10: flip antrean ->
+                # awaiting_admin dalam lock yang sama dengan batal PO
+                # dan klaim fulfill, supaya PO tidak dibatalkan dan
+                # dipenuhi bersamaan.
+                _f2 = find_order(load_orders(), o.get("order_id"))
+                if not _f2 or _f2.get("status") != "preorder_waiting":
+                    continue
+                _f2["status"] = "awaiting_admin"
+                _f2["auto_paid"] = True
+                # Kunci tipe konkret yang dikirim ke supplier (PO Otomatis
+                # yang tadi fleksibel sekarang jadi Urut/Acak).
+                _f2["tipe"] = _po_tipe
+                _f2["po_balance_warned"] = False
+                if not _f2.get("paid_source"):
+                    _f2["paid_source"] = "po_sweep"
+                save_one_order(_f2)
+                fresh = _f2
             if _queue_fulfill(fresh["order_id"], "po_sweep"):
+                _queued_groups.add(_key)
+                _committed_this_sweep += _need
                 # Tipe yang dapat tidak sesuai pilihan pembeli: kirim
                 # permintaan maaf saja (Sendy, 6 Des 2026 17:32 WIB),
                 # sekali per order (flag tipe_switch_noted dipakai
@@ -6847,6 +7298,16 @@ def save_offset(offset):
 # (cron gsuite-vm-watchdog) restart bot kalau file ini lebih tua dari
 # 180 detik — proses yang hidup tapi tidak polling harus ketahuan.
 _last_hb = [0.0]
+# Audit mendalam 7 Des 2026, K1: getUpdates yang gagal berurutan harus
+# ketahuan — sebelumnya loop utama diam total (tidur 5 detik, tanpa log)
+# sementara heartbeat tetap segar, jadi supervisor menganggap bot sehat
+# padahal tidak ada pesan yang terjawab. _GETUPDATES_LAST_OK = epoch
+# getUpdates terakhir yang berhasil (0 = belum pernah berhasil);
+# ditulis ke heartbeat.json supaya pemantau (supervisor/monitor) bisa
+# memeriksa BUKAN HANYA umur heartbeat, tapi juga umur polling terakhir.
+_GETUPDATES_LAST_OK = [0.0]
+_GETUPDATES_FAIL_STREAK = [0]
+_GETUPDATES_ALERT_AT = [0.0]
 
 
 def write_heartbeat():
@@ -6864,9 +7325,11 @@ def write_heartbeat():
         return
     _last_hb[0] = mono
     try:
-        _save_json(HEARTBEAT_FILE,
-                   {"ts": int(now), "pid": os.getpid(),
-                    "time": wib_str("%Y-%m-%d %H:%M:%S")})
+        _hb = {"ts": int(now), "pid": os.getpid(),
+               "time": wib_str("%Y-%m-%d %H:%M:%S")}
+        if _GETUPDATES_LAST_OK[0] > 0:
+            _hb["last_getupdates_ok"] = int(_GETUPDATES_LAST_OK[0])
+        _save_json(HEARTBEAT_FILE, _hb)
     except Exception:
         pass
 
@@ -7085,8 +7548,10 @@ def repeat_buyer_applies(product_id, quantity, chat_id):
 #                 "failed_uses": 0,
 #                 "referral_pengguna_baru": chat_id teman|None}, ...]}
 def _load_referrals():
-    """Load referrals.json; tolerates a missing/empty/corrupt file."""
-    d = _load_json(REFERRALS_FILE, {})
+    """Load referrals.json; tolerates a missing/empty/corrupt file.
+    Audit mendalam 7 Des 2026, K2: file rusak dipulihkan dulu dari
+    .bak (jangan langsung dianggap kosong)."""
+    d = _load_json_with_backup(REFERRALS_FILE, {})
     if not isinstance(d, dict):
         return {"codes": {}, "user_codes": {}, "referrals": [], "coupons": []}
     for k in ("codes", "user_codes"):
@@ -7099,6 +7564,13 @@ def _load_referrals():
 
 
 def _save_referrals(data):
+    # Audit mendalam 7 Des 2026, K2: putar cadangan dulu (hanya kalau
+    # file saat ini valid) supaya kode/kupon referral bisa pulih.
+    try:
+        if isinstance(_load_json(REFERRALS_FILE, None), dict):
+            _rotate_backup(REFERRALS_FILE)
+    except Exception:
+        pass
     _save_json(REFERRALS_FILE, data)
 
 
@@ -7299,6 +7771,63 @@ def _referral_reserve_coupon(coupon_id, order_id):
     except Exception:
         pass
     return False
+
+
+def _reprice_order_without_coupon(order):
+    """Hitung ulang harga order yang kehilangan kupon referralnya
+    (reservasi gagal / kupon sudah dipakai order lain). Audit mendalam
+    7 Des 2026, F3/F4: order TIDAK BOLEH tetap memakai harga kupon
+    15% tanpa kupon yang terpakai. Harga dihitung ulang ke cabang
+    berikutnya (kupon lain yang masih aktif -> teman 10% -> Promo
+    Setia -> list), memakai tier BEKU order (bukan user_price_tier
+    yang bisa flip di tengah jalan). Mengubah dict order di tempat;
+    pemanggil yang menyimpan. Balik cabang harga yang dipakai."""
+    _pid = order.get("product")
+    _qty = int(order.get("quantity") or 0)
+    _cid = order.get("buyer_chat_id")
+    _tier = order.get("price_tier") or "new"
+    _kind = None
+    _sell = None
+    # Coba kupon lain yang masih aktif (maks 2 percobaan reservasi).
+    for _ in range(2):
+        _kind = referral_price_kind(_pid, _qty, _cid)
+        if _kind != "coupon":
+            break
+        _c = kupon_aktif(_cid)
+        if _c is not None and _referral_reserve_coupon(_c.get("id"), order.get("order_id")):
+            order["coupon_id"] = _c.get("id")
+            order["referral_friend_discount"] = False
+            _sell = referral_coupon_price(_pid, _tier)
+            break
+        # Kupon ini juga gagal direservasi: hitung ulang cabang.
+        order["coupon_id"] = None
+        _kind = None
+    if _sell is None:
+        order["coupon_id"] = None
+        if _kind == "friend":
+            order["referral_friend_discount"] = True
+            _sell = repeat_buyer_price(_pid, _tier)
+        elif repeat_buyer_applies(_pid, _qty, _cid):
+            order["referral_friend_discount"] = False
+            _sell = repeat_buyer_price(_pid, _tier)
+        else:
+            order["referral_friend_discount"] = False
+            _sell = tier_sell_price(_pid, _tier)
+    _sell_total = int(_sell or 0) * _qty
+    _modal_total = int(order.get("modal_total") or 0)
+    _topup = _modal_total * 7 // 100 if _tier == "old" else 0
+    _net = _sell_total + _topup
+    if KARUHUN_ENABLED and not IPAYMU_ENABLED:
+        _pay, _fee = _net, 0
+    else:
+        _pay, _fee = ipaymu_gross_up(_net)
+    order["sell_each"] = int(_sell or 0)
+    order["sell_total"] = _sell_total
+    order["topup_cost"] = _topup
+    order["manual_total"] = _net
+    order["pay_total"] = _pay
+    order["pay_fee"] = _fee
+    return _kind
 
 
 def _terbitkan_kupon(pemberi, referral_rec):
@@ -8058,6 +8587,19 @@ def admin_restart(chat_id):
     send_message(chat_id, "🔄 Bot restart, kembali dalam ~1 menit.\n"
                  "Jangan tap Restart lagi sampai bot kembali.\n"
                  "Cek dengan tombol 📊 Status setelah 1 menit.")
+    # Audit mendalam 7 Des 2026, R3: cek Ulang placing_order TEPAT
+    # sebelum os._exit — order bisa masuk placing_order di antara cek
+    # awal dan exit (fulfill worker jalan di thread lain). Kalau ada,
+    # batalkan restart supaya order tidak ditinggal tanpa kepastian.
+    try:
+        for o in load_orders():
+            if o.get("status") == "placing_order":
+                send_message(chat_id,
+                             "⛔ Batal restart: order %s baru saja mulai diproses ke supplier. "
+                             "Tunggu sampai selesai dulu, baru restart." % o.get("order_id"))
+                return
+    except Exception:
+        pass
     sys.stdout.flush()
     os._exit(0)
 
@@ -8162,12 +8704,27 @@ _LAST_WALLET_RESERVE_WARN_AT = [0]
 def _paid_price_per_account(pid, tier):
     """What the buyer pays per account of this product in this tier:
     sell price + 7% topup fee on modal for the old tier; new tier has
-    no fee. GXP uses the PROMO price (the wallet-reserve worst case)."""
+    no fee. GXP uses the PROMO price (the wallet-reserve worst case).
+    Audit mendalam 7 Des 2026, F1: pakai harga MINIMUM yang mungkin
+    dibayar (list, promo 10 pcs, Promo Setia 10%, kupon referral 15%)
+    — cadangan dompet harus menutup kasus terburuk, bukan harga list.
+    Sebelumnya kupon 15% Hotmail lama (dibayar 946) tidak terhitung
+    dan saldo wajib diremehkan sampai ~17%."""
     if pid == "gxp_gpy":
         base = GXP_PROMO_PRICE
     else:
-        base = tier_sell_price(pid, tier)
-    if base is None:
+        _candidates = [tier_sell_price(pid, tier)]
+        if pid in PROMO10_PRODUCTS:
+            _promo = PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD
+            if pid in _promo:
+                _candidates.append(_promo[pid])
+        if pid in REPEAT_PRODUCTS:
+            _candidates.append(repeat_buyer_price(pid, tier))
+        if pid in REFERRAL_PRODUCTS:
+            _candidates.append(referral_coupon_price(pid, tier))
+        _candidates = [c for c in _candidates if c]
+        base = min(_candidates) if _candidates else 0
+    if base is None or base <= 0:
         return 0
     if tier == "old":
         return base + MODAL_PER_ACCOUNT.get(pid, 0) * 7 // 100
@@ -8176,8 +8733,8 @@ def _paid_price_per_account(pid, tier):
 
 def _wallet_worst_modal_paid_pair(tier):
     """Worst (modal, paid) product pair for this tier's wallet reserve:
-    the largest modal/paid ratio. Old tier: Hotmail 800/1106 = 72.3%.
-    New tier: GXP promo 1000/1350 = 74.1%."""
+    the largest modal/paid ratio. Old tier: Hotmail kupon 15% 800/946
+    = 84.6%. New tier: 1 Hari kupon 15% 150/200 = 75.0%."""
     best_modal, best_paid = 0, 1
     for pid, modal in MODAL_PER_ACCOUNT.items():
         if pid == "youtube_b_35d":
@@ -9156,6 +9713,15 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
     # dilihat pembeli dan yang ditagihkan.
     sell_each = sell_price_for_user(product_id, qty, chat_id)
     sell_total = sell_each * qty
+    # Audit mendalam 7 Des 2026, F5: tier lama membayar sell_total +
+    # 7% modal (manual_total), tapi ringkasan menampilkan sell_total
+    # saja — pembeli lama melihat Rp10.000 padahal tagihannya
+    # Rp10.525. Total di sini sekarang = yang benar-benar ditagih
+    # (manual_total). Tier baru tidak berubah (topup_cost 0).
+    _tier = user_price_tier(chat_id)
+    _modal_total = (product.get("price_per_account") or 0) * qty if product else 0
+    _topup_cost = _modal_total * 7 // 100 if _tier == "old" else 0
+    _total_bayar = sell_total + _topup_cost
     domain = prefs.get("domain") or "otomatis"
     password = prefs.get("password") or ""
     stock = product.get("stock") if product else 0
@@ -9171,7 +9737,7 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
              "└ Password: %s" % ("••••••••••" if password else "Acak (otomatis)"),
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
-             "✦ Total Produk: %s" % rp(sell_total),
+             "✦ Total Produk: %s" % rp(_total_bayar),
              "<i>◈ Akun %s aktif %s hari. Tekan %s untuk %s.</i>" % (
                  paket, dur, "Pre-Order" if po_mode else "Bayar",
                  "lanjut ke pembayaran" if po_mode else "membuat QRIS"),
@@ -9478,7 +10044,6 @@ def _answer_callback_once(text=None, show_alert=False):
     qid = _current_callback_query_id()
     if not qid:
         return False
-    _CURRENT_CALLBACK_QUERY.answered = True
     payload = {"callback_query_id": qid}
     if text is not None:
         payload["text"] = text
@@ -9488,7 +10053,15 @@ def _answer_callback_once(text=None, show_alert=False):
         res = tg_call("answerCallbackQuery", payload)
     except Exception:
         return False
-    return bool((res or {}).get("ok"))
+    # Audit mendalam 7 Des 2026, S10: tandai answered HANYA kalau
+    # Telegram menerima jawaban. Sebelumnya flag ditandai sebelum
+    # tg_call, jadi jawaban yang gagal (timeout) tetap dianggap sudah
+    # dijawab dan spinner pembeli tidak pernah ditutup oleh percobaan
+    # berikutnya.
+    if bool((res or {}).get("ok")):
+        _CURRENT_CALLBACK_QUERY.answered = True
+        return True
+    return False
 
 
 def _answer_callback_plain_once():
@@ -9679,6 +10252,14 @@ def hotmail_summary_text(chat_id, qty):
     product = find_product(get_products(force=True), "hotmail")
     sell_each = sell_price_for_user("hotmail", qty, chat_id)
     sell_total = sell_each * qty
+    # Audit mendalam 7 Des 2026, F5: tier lama membayar sell_total +
+    # 7% modal (manual_total), tapi ringkasan menampilkan sell_total
+    # saja (Hotmail 200: Rp210.000 vs tagihan Rp221.200). Total di
+    # sini sekarang = yang benar-benar ditagih. Tier baru tidak berubah.
+    _tier = user_price_tier(chat_id)
+    _modal_total = (product.get("price_per_account") or 0) * qty if product else 0
+    _topup_cost = _modal_total * 7 // 100 if _tier == "old" else 0
+    _total_bayar = sell_total + _topup_cost
     stock = product.get("stock") if product else 0
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
@@ -9687,7 +10268,7 @@ def hotmail_summary_text(chat_id, qty):
              "├ Format: email:password:refresh_token:client_id",
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
-             "✦ Total Produk: %s" % rp(sell_total),
+             "✦ Total Produk: %s" % rp(_total_bayar),
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
     if is_paused("hotmail"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
@@ -9760,6 +10341,12 @@ def gxp_summary_text(chat_id, qty):
     _tier = user_price_tier(chat_id)
     sell_each = gxp_sell_price(chat_id=chat_id, tier=_tier)
     sell_total = sell_each * qty
+    # Audit mendalam 7 Des 2026, F5: tier lama membayar sell_total +
+    # 7% modal (manual_total). Total di sini sekarang = yang
+    # benar-benar ditagih. Tier baru tidak berubah.
+    _modal_total = (product.get("price_per_account") or 0) * qty if product else 0
+    _topup_cost = _modal_total * 7 // 100 if _tier == "old" else 0
+    _total_bayar = sell_total + _topup_cost
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
              "┌ Paket: GSuite X Payment GPY (Pre-Order)",
@@ -9771,7 +10358,7 @@ def gxp_summary_text(chat_id, qty):
              "✦ Harga Satuan: %s%s" % (rp(sell_each),
                                         (" (hemat %d%%)" % gxp_hemat_pct(_tier)
                                          if gxp_promo_day() else "")),
-             "✦ Total Produk: %s" % rp(sell_total),
+             "✦ Total Produk: %s" % rp(_total_bayar),
              "<i>PRE-ORDER: bayar dulu, akun dikirim begitu admin supplier mengirimnya. Bisa makan waktu, bukan 1-4 menit. Kalau dibatalkan admin, uang balik penuh ke dompet kamu.</i>",
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
     if is_paused("gxp_gpy"):
@@ -10017,10 +10604,27 @@ def show_dynamic_qris(chat_id, order, orders):
         # (kasus 21:58 WIB: katalog 11, Random tanpa batas, order
         # 10 akun lolos lalu gagal "tersedia 6"). Produk lain tetap
         # seperti dulu: hanya dicek kalau batasnya kurang.
+        # Audit mendalam 7 Des 2026, #2: _resolve_tipe sebelumnya
+        # dipanggil dengan balance=None (fail-open: saldo tidak
+        # membatasi sama sekali kalau snapshot basi/hilang). Sekarang
+        # saldo live dibaca dari mm_get_account() dikurangi cadangan
+        # PO; kalau saldo live tidak bisa dibaca, JANGAN buat QRIS
+        # (fail-closed) supaya pembeli tidak bayar untuk stok yang
+        # tidak bisa dibuktikan.
         _check_strict = product_id in PO_REGULAR_PRODUCTS
         if _check_strict or (_ceiling is not None and _ceiling < quantity):
+            _acc = mm_get_account()
+            if not _acc.get("ok"):
+                send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.")
+                order["status"] = "awaiting_payment_choice"
+                save_orders(orders)
+                return False
+            _live = ((_acc.get("json") or {}).get("data") or {}).get("balance") or 0
+            _free = max(0, int(_live) - po_committed_modal(
+                exclude_order_id=order_id,
+                before_created_at=order.get("created_at")))
             _resolved, _switched = _resolve_tipe(
-                product, quantity, order.get("tipe") or "urut", None,
+                product, quantity, order.get("tipe") or "urut", _free,
                 strict=_check_strict)
             if _resolved is not None:
                 if _switched:
@@ -10041,6 +10645,13 @@ def show_dynamic_qris(chat_id, order, orders):
                 order["status"] = "cancelled"
                 save_orders(orders)
                 return False
+    # Audit mendalam 7 Des 2026, S10: gerbang lolos — jawab callback
+    # polos SEKARANG (sebelum pembuatan transaksi Karuhun/iPaymu
+    # yang lambat), supaya spinner pembeli langsung tertutup dan
+    # callback tidak kedaluwarsa. Popup maintenance di atas tetap
+    # bisa menang kalau gerbang gagal, karena jawaban ini hanya
+    # berjalan kalau gerbang lolos. No-op kalau bukan dari callback.
+    _answer_callback_plain_once()
     if KARUHUN_ENABLED:
         return show_karuhun_qris(chat_id, order, orders)
     pay_total = order.get("pay_total") or order.get("sell_total") or 0
@@ -10402,6 +11013,58 @@ def show_static_qris(chat_id, order, orders):
     product_name = order.get("product_name") or "GSuite"
     quantity = order.get("quantity") or 0
     manual_total = order.get("manual_total") or order.get("sell_total") or 0
+    # Gerbang stok (audit mendalam 7 Des 2026, #7): QRIS Manual
+    # sebelumnya TANPA gerbang stok sama sekali — pembeli bisa kirim
+    # bukti bayar untuk stok yang sudah habis, lalu admin harus
+    # menolak manual. Jalur ini dormant (MANUAL_QRIS_ENABLED=false),
+    # tapi gerbang tetap dipasang supaya kalau diaktifkan lagi tidak
+    # ada celah. Disamakan dengan gerbang dinamis: available + stok
+    # live (saldo live − cadangan PO) + _resolve_tipe strict untuk
+    # Regular. Pre-Order (is_po) dan produk pre_order (GXP):
+    # gerbang dilewati, seperti jalur dinamis.
+    if not order.get("is_po"):
+        _products = get_products(force=True)
+        _product = find_product(_products, order.get("product")) if _products else None
+        if _product is None:
+            send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
+            return
+        if not _product.get("available"):
+            send_message(chat_id, "⚠️ %s sedang maintenance, tidak bisa dibeli." % (
+                _product.get("name") or product_name))
+            order["status"] = "cancelled"
+            save_orders(orders)
+            if order.get("product") in PO_REGULAR_PRODUCTS:
+                _show_order_screen_for_order(chat_id, order)
+            return
+        if not _product.get("pre_order"):
+            _acc = mm_get_account()
+            if not _acc.get("ok"):
+                send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.")
+                return
+            _live = ((_acc.get("json") or {}).get("data") or {}).get("balance") or 0
+            _free = max(0, int(_live) - po_committed_modal(
+                exclude_order_id=order_id,
+                before_created_at=order.get("created_at")))
+            if order.get("product") in PO_REGULAR_PRODUCTS:
+                _resolved, _switched = _resolve_tipe(
+                    _product, quantity, order.get("tipe") or "urut", _free,
+                    strict=True)
+                if _resolved is None:
+                    _answer_maintenance_popup(
+                        _product.get("name") or product_name)
+                    order["status"] = "cancelled"
+                    save_orders(orders)
+                    _show_order_screen_for_order(chat_id, order)
+                    return
+                if _switched:
+                    order["tipe"] = _resolved
+                    save_one_order(order)
+                    _send_tipe_switch_line(chat_id, order, _switched)
+            elif effective_stock(_product, _free, order.get("tipe")) < quantity:
+                send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % product_name)
+                order["status"] = "cancelled"
+                save_orders(orders)
+                return
     # Hapus pesan pilihan cara bayar supaya tombolnya tidak bisa ditekan lagi.
     choice_id = order.get("qris_buttons_message_id")
     if choice_id:
@@ -10488,16 +11151,21 @@ def crypto_qr_image_local(address, order_id):
 
 
 def _crypto_stock_gate(chat_id, order, orders=None):
-    """Gerbang stok live untuk crypto (audit 2 Des 2026, T13): sama
-    seperti show_dynamic_qris — get_products(force=True) + available +
-    stock (dibatasi saldo) >= quantity. Tanpa gerbang ini pembeli
-    crypto bisa bayar untuk stok yang sudah habis (modal hangus di
-    2328, refund manual). Pesan HABIS panjang DIHAPUS 6 Des 2026
-    (Tipe Otomatis + PO Regular). Pengaman Maintenance (Sendy,
-    6 Des 2026 01:57 WIB): Regular yang stoknya habis — popup alert
-    ala MM + order dibatalkan + layar order tampil ulang (Habis +
-    tombol Pre-Order). Maintenance / produk tanpa PO: pesan pendek +
-    order dibatalkan. Pre-Order (is_po): gerbang dilewati."""
+    """Gerbang stok live untuk crypto (audit 2 Des 2026, T13).
+    Audit mendalam 7 Des 2026, #1: gerbang ini sebelumnya hanya
+    memakai stok total + snapshot saldo mentah — tanpa strict,
+    tanpa per-tipe, tanpa cadangan PO — jadi pembeli crypto bisa
+    lolos untuk tipe yang stoknya tidak ada (kasus yang sama dengan
+    6 Des 21:58 WIB di jalur QRIS). Sekarang disamakan dengan
+    gerbang dinamis show_dynamic_qris: saldo live mm_get_account()
+    dikurangi cadangan PO, lalu _resolve_tipe strict untuk Regular
+    (kunci campuran). Pre-Order (is_po) dan produk pre_order (GXP):
+    gerbang dilewati, seperti jalur dinamis. Pesan HABIS panjang
+    DIHAPUS 6 Des 2026 (Tipe Otomatis + PO Regular). Pengaman
+    Maintenance (Sendy, 6 Des 2026 01:57 WIB): Regular yang stoknya
+    habis — popup alert ala MM + order dibatalkan + layar order
+    tampil ulang (Habis + tombol Pre-Order). Maintenance / produk
+    tanpa PO: pesan pendek + order dibatalkan."""
     if order.get("is_po"):
         return True
     products = get_products(force=True)
@@ -10505,8 +11173,6 @@ def _crypto_stock_gate(chat_id, order, orders=None):
         send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
         return False
     product = find_product(products, order.get("product"))
-    if product is not None:
-        product["stock"] = effective_stock(product, load_balance_snapshot())
     if not product or not product.get("available"):
         order["status"] = "cancelled"
         save_one_order(order)
@@ -10515,14 +11181,36 @@ def _crypto_stock_gate(chat_id, order, orders=None):
         if order.get("product") in PO_REGULAR_PRODUCTS:
             _show_order_screen_for_order(chat_id, order)
         return False
-    if (product.get("stock") or 0) < (order.get("quantity") or 0):
-        if order.get("product") in PO_REGULAR_PRODUCTS:
+    if product.get("pre_order"):
+        return True
+    # Saldo live (fail-closed: kalau tidak bisa dibaca, jangan
+    # tawarkan crypto — pembeli bisa bayar untuk stok yang tidak
+    # bisa dibuktikan).
+    acc = mm_get_account()
+    if not acc.get("ok"):
+        send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.")
+        return False
+    _live = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
+    _free = max(0, int(_live) - po_committed_modal(
+        exclude_order_id=order.get("order_id"),
+        before_created_at=order.get("created_at")))
+    _qty = int(order.get("quantity") or 0)
+    if order.get("product") in PO_REGULAR_PRODUCTS:
+        _resolved, _switched = _resolve_tipe(
+            product, _qty, order.get("tipe") or "urut", _free, strict=True)
+        if _resolved is None:
             _answer_maintenance_popup(
                 product.get("name") or order.get("product_name") or "Produk")
             order["status"] = "cancelled"
             save_one_order(order)
             _show_order_screen_for_order(chat_id, order)
             return False
+        if _switched:
+            order["tipe"] = _resolved
+            save_one_order(order)
+            _send_tipe_switch_line(chat_id, order, _switched)
+        return True
+    if effective_stock(product, _free, order.get("tipe")) < _qty:
         order["status"] = "cancelled"
         save_one_order(order)
         send_message(chat_id, "⚠️ %s sedang HABIS. Coba lagi nanti." % (
@@ -10544,6 +11232,11 @@ def show_crypto_choices(chat_id, order, orders):
     # tambahan.
     if not _crypto_stock_gate(chat_id, order, orders):
         return False
+    # Audit mendalam 7 Des 2026, S10: gerbang lolos — jawab callback
+    # polos SEKARANG (sebelum hitung tarif + kirim pilihan yang
+    # lambat). Popup maintenance di gerbang tetap bisa menang kalau
+    # gerbang gagal. No-op kalau bukan dari callback.
+    _answer_callback_plain_once()
     choice_id = order.get("qris_buttons_message_id")
     if choice_id:
         delete_message(chat_id, choice_id)
@@ -10605,6 +11298,11 @@ def show_crypto_payment(chat_id, order, orders, choice_key):
     # (tidak kirim pesan fallback crypto).
     if not _crypto_stock_gate(chat_id, order, orders):
         return False
+    # Audit mendalam 7 Des 2026, S10: gerbang lolos — jawab callback
+    # polos SEKARANG (sebelum buat invoice 2328 yang lambat).
+    # Popup maintenance di gerbang tetap bisa menang kalau gerbang
+    # gagal. No-op kalau bukan dari callback.
+    _answer_callback_plain_once()
     # Jangan ganti jaringan kalau invoice live sudah ada (T14):
     # tampilkan ulang invoice yang sudah ada.
     _now = int(time.time())
@@ -10941,6 +11639,11 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
                          err.get("code"), err.get("message")),
                      reply_markup=main_menu_keyboard(chat_id))
         return
+    # Audit mendalam 7 Des 2026, S10: semua gerbang lolos — jawab
+    # callback polos SEKARANG (sebelum hitung harga + buat QRIS yang
+    # lambat). Popup maintenance di atas tetap bisa menang kalau
+    # gerbang gagal. No-op kalau bukan dari callback.
+    _answer_callback_plain_once()
     # 10 pcs promo price (Sendy, 2 Dec 2026): qty 10 + new user
     # -> promo price per account; otherwise the normal price. The
     # rejection gate above already rejected 10-pcs orders from
@@ -11017,9 +11720,17 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
     save_orders(orders)
     if _coupon_id:
         # Reservasi kupon untuk order ini (satu kupon per order).
+        # Audit mendalam 7 Des 2026, F3: kalau reservasi gagal
+        # (kupon sudah dipakai order lain di antara hitung harga dan
+        # simpan), JANGAN biarkan order tetap memakai harga kupon
+        # tanpa kupon terpakai. Hitung ulang harga ke cabang
+        # berikutnya SEBELUM layar bayar tampil.
         if not _referral_reserve_coupon(_coupon_id, order_id):
-            log("referral: kupon %s gagal direservasi untuk order %s"
-                % (_coupon_id, order_id))
+            log("referral: kupon %s gagal direservasi untuk order %s, "
+                "harga dihitung ulang tanpa kupon" % (_coupon_id, order_id))
+            order["coupon_id"] = None
+            _reprice_order_without_coupon(order)
+            save_orders(orders)
     clear_state(chat_id)
     # Pembeli pilih cara bayar (keputusan Sendy 29 Nov 2026, kedua
     # fitur tetap nyala): QRIS Otomatis (dinamis, cepat, total sudah
@@ -11591,28 +12302,42 @@ def fulfill_paid_order(order_id, source):
     bersamaan dan modal terpotong dua kali / akun terkirim dua kali.
     Klaim dibersihkan di finally supaya tidak nyangkut kalau worker
     melempar."""
+    _missing = False
     with DATA_LOCK:
         orders = load_orders()
         order = find_order(orders, order_id)
         if not order:
-            if ADMIN_CHAT_ID:
-                send_message(ADMIN_CHAT_ID, "Order %s tidak ditemukan." % order_id)
-            return False
-        if order.get("status") not in ("awaiting_admin", "awaiting_ipaymu",
-                                       "awaiting_karuhun", "awaiting_2328"):
-            return False
-        # Order delivery-parked (T3): akun sudah dibuat, jangan fulfill
-        # ulang (modal dobel). Admin kirim manual lewat admin_confirm.
-        if order.get("delivery_parked"):
-            return False
-        if order_id in FULFILL_IN_PROGRESS:
-            log("fulfill %s ditolak: sudah ada fulfill yang berjalan" % order_id)
-            return False
-        FULFILL_IN_PROGRESS.add(order_id)
-        order["status"] = "placing_order"
-        order["placing_since"] = int(time.time())
-        order["fulfill_claimed_by"] = source
-        save_one_order(order)
+            # Audit mendalam 7 Des 2026, S8: pesan JANGAN dikirim
+            # sambil memegang DATA_LOCK — tandai saja, kirim di luar.
+            _missing = True
+        else:
+            if order.get("status") not in ("awaiting_admin", "awaiting_ipaymu",
+                                           "awaiting_karuhun", "awaiting_2328"):
+                return False
+            # Order delivery-parked (T3): akun sudah dibuat, jangan fulfill
+            # ulang (modal dobel). Admin kirim manual lewat admin_confirm.
+            if order.get("delivery_parked"):
+                return False
+            if order_id in FULFILL_IN_PROGRESS:
+                log("fulfill %s ditolak: sudah ada fulfill yang berjalan" % order_id)
+                return False
+            FULFILL_IN_PROGRESS.add(order_id)
+            order["status"] = "placing_order"
+            order["placing_since"] = int(time.time())
+            order["fulfill_claimed_by"] = source
+            # Audit mendalam 7 Des 2026, F6: konfirmasi admin = bukti bayar
+            # untuk QRIS Manual (satu-satunya jalur bayar yang tidak
+            # menandai auto_paid saat deteksi). Tanpa ini, order manual
+            # yang gagal di supplier tidak lolos gerbang _is_wallet_paid_order
+            # dan tidak bisa dikredit. Jalur lain sudah menandai auto_paid
+            # sebelum antre (Karuhun/iPaymu/2328/saldo/PO sweep).
+            if source == "admin":
+                order["auto_paid"] = True
+            save_one_order(order)
+    if _missing:
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID, "Order %s tidak ditemukan." % order_id)
+        return False
     try:
         return _fulfill_paid_order_inner(order_id, source)
     finally:
@@ -11926,10 +12651,14 @@ def _fulfill_paid_order_inner(order_id, source):
             fade_order_admin_msgs(order)
             save_one_order(order)
             return
-        if _is_po and str(code or "").strip().lower() == "out_of_stock":
-            # PO Regular: MM bilang stok tidak cukup (409) — catat
-            # batas belajar, order kembali antre, bukan gagal. Sapuan
-            # berikut coba lagi begitu stok kembali.
+        if _is_po and _is_mm_out_of_stock(code, msg):
+            # PO Regular: MM bilang stok tidak cukup — catat batas
+            # belajar, order kembali antre, bukan gagal. Sapuan
+            # berikut coba lagi begitu stok kembali. Audit mendalam
+            # 7 Des 2026, #3: sebelumnya hanya varian kode yang
+            # persis "out_of_stock" yang kembali antre; varian lain
+            # ("Out of stock", "stok ... tidak cukup (tersedia N)")
+            # salah dikredit sehingga antrean PO hilang.
             note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"),
                                  product.get("raw_stock") if product else None)
             _po_back_to_waiting(order, "%s %s" % (code, msg))
@@ -12334,6 +13063,12 @@ def handle_input_state(chat_id, username, text):
                          "Ketik jumlah %s atau lebih, atau /start untuk kembali." % (
                              min_qty, qty, min_qty))
             return True
+        # Audit mendalam 7 Des 2026, S12: batas atas jumlah per order.
+        if qty > MAX_ORDER_QTY:
+            send_message(chat_id, "❌ Maksimal pembelian adalah %s akun (kamu ketik %s).\n"
+                         "Ketik jumlah %s atau kurang, atau /start untuk kembali." % (
+                             MAX_ORDER_QTY, qty, MAX_ORDER_QTY))
+            return True
         # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): 10 yang
         # diketik manual di durasi 3/7 ditolak juga, bukan diam-diam
         # diubah.
@@ -12499,7 +13234,7 @@ def handle_message(msg):
         if _st in ("placing_order", "done", "delivery_failed"):
             _refuse = "Order %s sudah %s, tidak bisa direset." % (order["order_id"], _st)
         elif _st == "awaiting_karuhun":
-            _pstate, _ = _karuhun_check_any_paid(order)
+            _pstate, _, _ = _karuhun_check_any_paid(order)
             if _pstate != "unpaid":
                 _refuse = ("Order %s tidak bisa direset: pembayaran %s. "
                            "Cek dulu ke Karuhun/admin." % (
@@ -12852,6 +13587,14 @@ def handle_callback(query):
         except ValueError:
             return
         draft = get_state(chat_id).get("draft") or {}
+        # Audit mendalam 7 Des 2026, S12: callback buatan bisa minta
+        # jumlah di atas batas tombol (maks 500). Tolak + tampilkan
+        # layar jumlah dengan 500.
+        if qty > MAX_ORDER_QTY:
+            send_message(chat_id, "❌ Maksimal pembelian adalah %s akun." % MAX_ORDER_QTY)
+            show_gsuite_order(chat_id, qty=MAX_ORDER_QTY, dur=draft.get("dur") or "7",
+                              tipe=draft.get("tipe") or "otomatis", message=msg)
+            return
         # Promo 10 pcs (Sendy, 2 Des 2026): tombol 10 dari keyboard
         # lama yang masih tampil di HP pembeli lama ditolak di sini,
         # sebelum layar jumlah dimuat ulang tanpa 10. Penjaga ini
@@ -12878,6 +13621,11 @@ def handle_callback(query):
         return
     if data.startswith("odur:"):
         dur = data.split(":", 1)[1]
+        # Audit mendalam 7 Des 2026, S12: durasi tak dikenal (callback
+        # buatan) sebelumnya jatuh diam-diam ke default — tolak.
+        if dur not in ("1", "3", "7", "35"):
+            log("callback odur tak dikenal: %s" % dur)
+            return
         draft = get_state(chat_id).get("draft") or {}
         if dur == draft.get("dur"):
             return
@@ -12899,6 +13647,11 @@ def handle_callback(query):
         return
     if data.startswith("otipe:"):
         tipe = data.split(":", 1)[1]
+        # Audit mendalam 7 Des 2026, S12: tipe tak dikenal (callback
+        # buatan) sebelumnya jatuh diam-diam ke default — tolak.
+        if tipe not in ("urut", "acak", "otomatis"):
+            log("callback otipe tak dikenal: %s" % tipe)
+            return
         draft = get_state(chat_id).get("draft") or {}
         if tipe == draft.get("tipe"):
             return
@@ -13012,27 +13765,49 @@ def handle_callback(query):
         return
     if data.startswith("po_cancel_yes:"):
         order_id = data.split(":", 1)[1]
-        orders = load_orders()
-        order = find_order(orders, order_id)
-        if not order or order.get("buyer_chat_id") != chat_id:
-            return
-        if order.get("status") != "preorder_waiting" or not order.get("po_regular"):
+        # Audit mendalam 7 Des 2026, #10: cek status + kredit + tandai
+        # refunded WAJIB dalam satu DATA_LOCK (satu kunci dengan klaim
+        # fulfill dan flip sapuan PO). Sebelumnya cek di luar lock:
+        # sapuan bisa mengantrekan PO ke fulfill di antara cek dan
+        # kredit, lalu pembeli dapat uang kembali DAN akun tetap
+        # dibuat. Pesan ke pembeli dikirim SETELAH lock dilepas.
+        _cancel_outcome = None  # None = berhasil; "gone" / "credit_failed"
+        _cancel_status = None
+        _cancel_amount = 0
+        with DATA_LOCK:
+            orders = load_orders()
+            order = find_order(orders, order_id)
+            if not order or order.get("buyer_chat_id") != chat_id:
+                _cancel_outcome = "gone"
+                _cancel_status = None
+            elif order.get("status") != "preorder_waiting" or not order.get("po_regular"):
+                _cancel_outcome = "gone"
+                _cancel_status = order.get("status")
+            else:
+                _cancel_amount = _po_paid_amount(order)
+                # Kredit penuh via low-level _refund_balance_order (bukan
+                # _refund_balance_order_terminal — fungsi itu mengirim pesan
+                # generiknya sendiri; teks batal PO di sini memakai draf
+                # desain persis).
+                if _refund_balance_order(
+                        order, _cancel_amount,
+                        "pre-order Regular dibatalkan pembeli"):
+                    fresh = find_order(load_orders(), order_id)
+                    if fresh:
+                        fresh["status"] = "refunded"
+                        save_one_order(fresh)
+                else:
+                    _cancel_outcome = "credit_failed"
+        if _cancel_outcome == "gone":
+            if _cancel_status is None:
+                return
             send_message(chat_id, "Pre-order ini sudah tidak bisa dibatalkan (status: %s)." % (
-                STATUS_LABEL.get(order.get("status"), order.get("status"))))
+                STATUS_LABEL.get(_cancel_status, _cancel_status)))
             return
-        amount = _po_paid_amount(order)
-        # Kredit penuh via low-level _refund_balance_order (bukan
-        # _refund_balance_order_terminal — fungsi itu mengirim pesan
-        # generiknya sendiri; teks batal PO di sini memakai draf
-        # desain persis).
-        if not _refund_balance_order(
-                order, amount, "pre-order Regular dibatalkan pembeli"):
+        if _cancel_outcome == "credit_failed":
             send_message(chat_id, "Pre-order ini tidak bisa dibatalkan sekarang, coba lagi sebentar lagi.")
             return
-        fresh = find_order(load_orders(), order_id)
-        if fresh:
-            fresh["status"] = "refunded"
-            save_one_order(fresh)
+        amount = _cancel_amount
         bal = get_user_balance(chat_id)
         hello = ("@" + username) if username else (first_name or "kamu")
         send_message(chat_id,
@@ -13157,6 +13932,19 @@ def handle_callback(query):
                                  "at": int(time.time())})
                 order["karuhun_old_tokens"] = old_list[-3:]
             order["karuhun_regen_count"] = int(order.get("karuhun_regen_count") or 0) + 1
+            # Audit mendalam 7 Des 2026, F4: order ini memakai kupon
+            # referral (coupon_id). Saat order kedaluwarsa, kupon
+            # dilepas (expired_karuhun = terminal) supaya bisa dipakai
+            # order lain. Regen harus memesan ulang kuponnya; kalau
+            # sudah dipakai order lain, harga order ini dihitung ulang
+            # ke cabang berikutnya (jangan biarkan diskon 15% tanpa
+            # kupon yang terpakai).
+            if order.get("coupon_id"):
+                if not _referral_reserve_coupon(order["coupon_id"], order_id):
+                    log("referral: kupon %s tidak bisa dipesan ulang "
+                        "untuk regen order %s, harga dihitung ulang"
+                        % (order.get("coupon_id"), order_id))
+                    _reprice_order_without_coupon(order)
             save_orders(orders)
             if show_dynamic_qris(chat_id, order, orders):
                 return
@@ -13373,6 +14161,10 @@ def handle_callback(query):
             return
         admin_reject(data.split(":", 1)[1], chat_id, button_message_id=message_id)
         return
+    # Audit mendalam 7 Des 2026, R1: callback tak dikenal sebelumnya
+    # diabaikan diam-diam — tidak ada jejak di log kalau ada tombol
+    # usang / callback buatan yang ditekan. Catat supaya bisa dilacak.
+    log("callback tak dikenal dari %s: %r" % (chat_id, data))
 
 
 # ---------------- Guard single-instance + heartbeat thread ----------------
@@ -13618,8 +14410,34 @@ def main():
         try:
             res = tg_call("getUpdates", {"offset": offset, "timeout": 30}, timeout=40)
             if not res.get("ok"):
-                time.sleep(5)
+                # Audit mendalam 7 Des 2026, K1: kegagalan getUpdates
+                # TIDAK BOLEH diam. Sebelumnya loop hanya tidur 5 detik
+                # dan lanjut tanpa log/alert, sementara heartbeat tetap
+                # segar — bot mati diam-diam tanpa ada yang tahu.
+                # Hitung gagal berurutan, log, dan kabari admin
+                # (throttle 15 menit). 409 Conflict = ada proses lain
+                # yang polling token yang sama: jangan retry buta,
+                # tidur lebih lama + alert supaya ketahuan.
+                _GETUPDATES_FAIL_STREAK[0] += 1
+                _streak = _GETUPDATES_FAIL_STREAK[0]
+                _ecode = res.get("error_code")
+                _edesc = str(res.get("description") or "")[:160]
+                if _streak == 1 or _streak % 12 == 0:
+                    log("getUpdates gagal ke-%s (code %s): %s"
+                        % (_streak, _ecode, _edesc))
+                if _ecode == 409 or _streak == 6:
+                    if time.time() - _GETUPDATES_ALERT_AT[0] > 900:
+                        _GETUPDATES_ALERT_AT[0] = time.time()
+                        if ADMIN_CHAT_ID:
+                            send_message(ADMIN_CHAT_ID,
+                                         "⚠️ Bot tidak bisa mengambil pesan "
+                                         "Telegram (%s gagal berurutan, code %s). "
+                                         "Pesan pembeli mungkin tidak terjawab. "
+                                         "Cek bot/log." % (_streak, _ecode))
+                time.sleep(30 if _ecode == 409 else 5)
                 continue
+            _GETUPDATES_FAIL_STREAK[0] = 0
+            _GETUPDATES_LAST_OK[0] = time.time()
             for upd in res.get("result") or []:
                 # Satu update error tidak boleh membuang sisa batch
                 # (audit 2 Des 2026, K7): tiap update diproses dalam
@@ -13627,19 +14445,45 @@ def main():
                 # PER UPDATE setelah handler sukses. Update yang gagal
                 # di-log dengan update_id-nya (lalu dilewati supaya
                 # loop tidak macet di update beracun yang sama).
-                _uid = upd.get("update_id")
+                try:
+                    _uid = upd.get("update_id")
+                except Exception:
+                    # Audit mendalam 7 Des 2026, S11: elemen batch
+                    # bukan dict (respons malformasi) sebelumnya
+                    # melempar ke except luar dan mengulang batch yang
+                    # sama selamanya tanpa memajukan offset. Lewati
+                    # elemen ini; elemen berikutnya yang valid akan
+                    # memajukan offset melewatinya (update_id urut).
+                    log("update batch bukan dict, dilewati: %r" % (upd,)[:200])
+                    continue
                 try:
                     if "callback_query" in upd:
                         handle_callback(upd["callback_query"])
                     elif "message" in upd:
                         handle_message(upd["message"])
+                    else:
+                        # Audit mendalam 7 Des 2026, R2: update bukan
+                        # message/callback (mis. my_chat_member,
+                        # channel_post, edited_message) sebelumnya
+                        # diabaikan tanpa jejak — log jenisnya supaya
+                        # perilaku aneh (mis. bot dikeluarkan dari
+                        # grup) tidak hilang diam-diam.
+                        log("update %s bukan message/callback, dilewati: %s"
+                            % (_uid, sorted(upd.keys())))
                 except Exception as e:
                     log("update %s gagal diproses: %s" % (_uid, e))
                 offset = (_uid if _uid is not None else offset) + 1
                 # Simpan offset SETELAH handler selesai, bukan sebelum:
                 # kalau proses mati di tengah handler, update itu tidak
                 # hilang dan akan diproses ulang (audit, catatan N1).
-                save_offset(offset)
+                # Audit mendalam 7 Des 2026, S11: gagal simpan offset
+                # jangan diam-diam — offset di memori tetap maju, tapi
+                # log supaya restart nanti (yang memproses ulang
+                # update itu) bisa dijelaskan.
+                try:
+                    save_offset(offset)
+                except Exception as e:
+                    log("save_offset gagal (offset memori %s): %s" % (offset, e))
         except KeyboardInterrupt:
             break
         except Exception as e:
