@@ -1,10 +1,12 @@
 """Logic tests for the /start price list (Sendy 3 Des 2026, opsi B;
-GXP push Sendy 5 Des 2026): 3 Hari + 7 Hari menonjolkan hemat persen
-(tebal + miring). Harga tidak berubah. Aturan baru 5 Des 2026: baris
-GXP PALING ATAS (list Rp1.500, promo Rp1.350 hemat 10% Jumat-Minggu),
-emoji Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA supaya GXP
-menonjol, baris lembut GXP di bawah Harga, caption tetap <= 1024
-karakter supaya /start tetap terkirim sebagai foto banner.
+GXP push Sendy 5 Des 2026; harga baru Sendy 6 Des 2026): 3 Hari +
+7 Hari menonjolkan hemat persen (tebal + miring). Aturan baru 5 Des
+2026: baris GXP PALING ATAS (list Rp1.580, promo Rp1.350 hemat 15%
+Jumat-Minggu), emoji Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA
+supaya GXP menonjol, baris lembut GXP di bawah Harga, caption tetap
+<= 1024 karakter supaya /start tetap terkirim sebagai foto banner.
+Harga baru (tier default): 1 Hari Rp240, 3 Hari Rp560 (hemat 22%),
+7 Hari Rp870 (hemat 48%), Hotmail Rp1.270.
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_price_list.py
 """
 import os
@@ -40,27 +42,27 @@ b.get_user_balance = lambda cid: 0
 b.is_paused = lambda pid: pid == "youtube_b_35d"
 
 text = b.welcome_text(12345, "testuser", _fake_products())
-check("P1 1 Hari Rp200, tanpa emoji petir (dihapus sementara 5 Des)",
-      "◈ Regular 1 Hari: <b>Rp200</b>" in text
-      and "◈ Regular 1 Hari: <b>Rp200</b> ⚡" not in text, text[-600:])
-check("P2 3 Hari Rp470 + hemat 22% tebal miring, tanpa petir",
-      "◈ Regular 3 Hari: <b>Rp470</b> <b><i>(hemat 22%)</i></b>" in text
-      and "Rp470</b> <b><i>(hemat 22%)</i></b> ⚡" not in text)
-check("P3 7 Hari Rp800 + hemat 43% tebal miring, tanpa petir",
-      "◈ Regular 7 Hari: <b>Rp800</b> <b><i>(hemat 43%)</i></b>" in text
-      and "Rp800</b> <b><i>(hemat 43%)</i></b> ⚡" not in text)
-check("P4 Hotmail mulai Rp1.050, tanpa kotak surat (dihapus sementara)",
-      "◈ Hotmail/Outlook: mulai <b>Rp1.050</b>" in text
-      and "Rp1.050</b> 📬" not in text)
+check("P1 1 Hari Rp240, tanpa emoji petir (dihapus sementara 5 Des)",
+      "◈ Regular 1 Hari: <b>Rp240</b>" in text
+      and "◈ Regular 1 Hari: <b>Rp240</b> ⚡" not in text, text[-600:])
+check("P2 3 Hari Rp560 + hemat 22% tebal miring, tanpa petir",
+      "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in text
+      and "Rp560</b> <b><i>(hemat 22%)</i></b> ⚡" not in text)
+check("P3 7 Hari Rp870 + hemat 48% tebal miring, tanpa petir",
+      "◈ Regular 7 Hari: <b>Rp870</b> <b><i>(hemat 48%)</i></b>" in text
+      and "Rp870</b> <b><i>(hemat 48%)</i></b> ⚡" not in text)
+check("P4 Hotmail mulai Rp1.270, tanpa kotak surat (dihapus sementara)",
+      "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in text
+      and "Rp1.270</b> 📬" not in text)
 check("P5 tidak ada kata dibanding",
       "dibanding" not in text.lower())
 check("P6 tidak ada kata lebih hemat",
       "lebih hemat" not in text.lower())
-check("P7 harga jual tidak berubah",
-      b.SELL_PRICE_PER_ACCOUNT["regular_1d"] == 200
-      and b.SELL_PRICE_PER_ACCOUNT["regular_3d"] == 470
-      and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 800
-      and b.SELL_PRICE_PER_ACCOUNT["hotmail"] == 1050)
+check("P7 harga jual baru (tier default 6 Des 2026)",
+      b.SELL_PRICE_PER_ACCOUNT["regular_1d"] == 240
+      and b.SELL_PRICE_PER_ACCOUNT["regular_3d"] == 560
+      and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 870
+      and b.SELL_PRICE_PER_ACCOUNT["hotmail"] == 1270)
 # GXP paling atas (Sendy 5 Des 2026, push GXP).
 _gxp_idx = text.find("GSuite X Payment GPY")
 _reg1_idx = text.find("Regular 1 Hari")
