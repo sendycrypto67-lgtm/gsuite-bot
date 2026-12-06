@@ -613,21 +613,21 @@ check("L-a pengguna baru (promo gagal) -> PO 10 pcs 1 Hari Rp190",
       _po_price_for(NEW, [{"order_id": "GSB-OLD1", "status": "failed_api",
                            "buyer_chat_id": NEW, "product": "regular_1d",
                            "quantity": 10}]) == 190)
-# (b) pengguna lama (sudah ada order done) -> PO 10 pcs = Rp200.
-check("L-b pengguna lama (ada done) -> PO 10 pcs 1 Hari Rp200",
+# (b) pengguna lama (sudah ada order done) -> PO 10 pcs = Rp240.
+check("L-b pengguna lama (ada done) -> PO 10 pcs 1 Hari Rp240",
       _po_price_for(OLD, [{"order_id": "GSB-OLD2", "status": "done",
                            "buyer_chat_id": OLD, "product": "regular_1d",
-                           "quantity": 10}]) == 200)
+                           "quantity": 10}]) == 240)
 # (c) modularbase -> PO 10 pcs selalu Rp190 (walau sudah ada done).
 check("L-c modularbase (ada done) -> PO 10 pcs 1 Hari tetap Rp190",
       _po_price_for(MOD, [{"order_id": "GSB-OLD3", "status": "done",
                            "buyer_chat_id": MOD, "product": "regular_1d",
                            "quantity": 10}]) == 190)
 # (d) setelah PO promo "done", pengguna itu tidak dapat promo kedua.
-check("L-d sesudah PO promo done -> harga kembali Rp200 (bukan promo)",
+check("L-d sesudah PO promo done -> harga kembali Rp240 (bukan promo)",
       _po_price_for(NEW, [{"order_id": "GSB-PO-DONE", "status": "done",
                            "buyer_chat_id": NEW, "product": "regular_1d",
-                           "quantity": 10, "sell_each": 190}]) == 200)
+                           "quantity": 10, "sell_each": 190}]) == 240)
 check("L-d2 modularbase sesudah PO promo done -> tetap Rp190",
       _po_price_for(MOD, [{"order_id": "GSB-PO-DONE2", "status": "done",
                            "buyer_chat_id": MOD, "product": "regular_1d",
