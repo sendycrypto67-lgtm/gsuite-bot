@@ -6370,9 +6370,13 @@ def po_regular_resume_once():
     """Satu putaran sapuan PO Regular (Sendy, 6 Des 2026): ambil order
     preorder_waiting + po_regular=True (tanpa trx — yang ber-trx
     dipoll _resolve_preorder_waiting), urut FIFO per (produk, tipe),
-    SATU order per produk+tipe per putaran. PO Otomatis (6 Des 2026
-    03:08 WIB) dikirim tipe mana dulu yang ready (Urut dulu, kalau
-    belum cukup Random) — tidak stuck menunggu Urut saja. Kalau stok
+    SATU order per produk+tipe per putaran. Rotasi cepat (Sendy,
+    6 Des 2026 17:30-17:32 WIB): tiap 1 menit cari Urut dan Acak
+    sampai dapat (Urut dulu, kalau belum cukup Random; PO Acak
+    sebaliknya). Kalau yang dapat tidak sesuai pilihan pembeli, tidak
+    apa-apa — pembeli dikabari permintaan maaf sekali per order,
+    karena akunnya sama saja. PO Otomatis tidak perlu dikabari
+    (pembeli memang pilih fleksibel). Kalau stok
     + saldo reseller cukup untuk order paling awal, antrekan ke
     fulfill biasa (_queue_fulfill, sumber po_sweep). Kalau stok
     kurang, tetap menunggu. Kalau saldo kurang, tetap menunggu +
@@ -6421,18 +6425,16 @@ def po_regular_resume_once():
                 exclude_order_id=o.get("order_id"),
                 before_created_at=o.get("created_at"))
             _free = max(0, _free)
-            # PO Otomatis (Sendy, 6 Des 2026 03:08 WIB): tipe mana
-            # dulu yang ready (Urut dulu, kalau belum cukup Random).
-            # PO Urut/Acak tetap menunggu tipenya sendiri. Pilihan
+            # Rotasi cepat (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap
+            # 1 menit cari Urut dan Acak sampai dapat (Urut dulu,
+            # kalau belum cukup Random; PO Acak sebaliknya). Pilihan
             # pembeli dibaca dari tipe_selected (order lama tanpa
-            # field itu jatuh ke tipe tercatat).
+            # field itu jatuh ke tipe tercatat). PO Otomatis (Sendy,
+            # 6 Des 2026 03:08 WIB) sudah fleksibel sejak awal.
             _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
-            if _sel == "otomatis":
-                _po_tipe, _sw = _resolve_tipe(product, qty, "otomatis", _free)
-                if _po_tipe is None:
-                    continue
-            else:
-                _po_tipe = o.get("tipe") or "urut"
+            _po_tipe, _sw = _resolve_tipe(product, qty, _sel, _free)
+            if _po_tipe is None:
+                continue
             _eff = effective_stock(product, _free, _po_tipe)
             if _eff < qty:
                 continue
@@ -6453,7 +6455,17 @@ def po_regular_resume_once():
             if not fresh.get("paid_source"):
                 fresh["paid_source"] = "po_sweep"
             save_one_order(fresh)
-            if not _queue_fulfill(fresh["order_id"], "po_sweep"):
+            if _queue_fulfill(fresh["order_id"], "po_sweep"):
+                # Tipe yang dapat tidak sesuai pilihan pembeli: kirim
+                # permintaan maaf saja (Sendy, 6 Des 2026 17:32 WIB),
+                # sekali per order (flag tipe_switch_noted dipakai
+                # ulang supaya pembeli tidak dikabari dua kali kalau
+                # gerbang bayar sudah kirim kalimat pindah tipe).
+                # PO Otomatis tidak perlu dikabari.
+                if _sw and _sel != "otomatis":
+                    _send_po_tipe_apology(
+                        fresh.get("buyer_chat_id"), fresh, _sw, _po_tipe)
+            else:
                 # Fulfill tidak jadi diantrekan: kembalikan ke
                 # antrean, KECUALI order sudah diantrekan/diproses
                 # thread lain (jangan rebut gilirannya).
@@ -8508,6 +8520,37 @@ def _send_tipe_switch_line(chat_id, order, switched_from):
     except Exception:
         pass
     send_message(chat_id, line)
+    return True
+
+
+def _po_tipe_apology_text(switched_from, delivered):
+    """Teks permintaan maaf sapuan PO Regular (Sendy, 6 Des 2026
+    17:32 WIB): tipe yang dapat tidak sesuai pilihan pembeli, tidak
+    apa-apa karena akunnya sama saja. switched_from = tipe yang
+    diminta tapi habis ('urut'/'acak'), delivered = tipe yang
+    akhirnya dikirim ('urut'/'acak')."""
+    _want = "Berurutan" if switched_from == "urut" else "Random"
+    _got = "Random" if delivered == "acak" else "Berurutan"
+    return ("Mohon maaf, akun yang dikirim tipe %s karena akun %s "
+            "sedang habis. Akunnya sama saja dan bisa langsung dipakai."
+            % (_got, _want))
+
+
+def _send_po_tipe_apology(chat_id, order, switched_from, delivered):
+    """Kirim permintaan maaf sapuan PO ke pembeli, sekali per order.
+    Flag tipe_switch_noted dipakai ulang supaya pembeli tidak
+    dikabari dua kali kalau gerbang bayar sudah kirim kalimat
+    pindah tipe. Balik True kalau pesan dikirim."""
+    if not order:
+        return False
+    if order.get("tipe_switch_noted"):
+        return False
+    order["tipe_switch_noted"] = True
+    try:
+        save_one_order(order)
+    except Exception:
+        pass
+    send_message(chat_id, _po_tipe_apology_text(switched_from, delivered))
     return True
 
 
