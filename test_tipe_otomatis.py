@@ -283,9 +283,9 @@ check("T26 kedua tipe habis -> ada peringatan PO di ringkasan",
 reset_ceiling()
 install_stubs([])
 b.show_gsuite_order(OLD, qty=50, dur="7")
-check("T27 harga 50pcs 7 Hari tetap Rp40.000",
-      "Total Produk: Rp40.000" in summary_of_last_edit()
-      and "✦ Bayar • Rp40.000" in [t for row in rows_of_last_edit()
+check("T27 harga 50pcs 7 Hari tetap Rp43.500",
+      "Total Produk: Rp43.500" in summary_of_last_edit()
+      and "✦ Bayar • Rp43.500" in [t for row in rows_of_last_edit()
                                    for (t, _, _) in row])
 install_stubs([])
 b.show_gsuite_order(NEW, qty=10, dur="1")
@@ -294,8 +294,8 @@ check("T28 harga promo 10pcs 1 Hari pengguna baru tetap Rp1.900",
 reset_ceiling()
 install_stubs([])
 b.show_gsuite_order(OLD, qty=20, dur="3")
-check("T29b 20pcs 3 Hari = Rp9.400, durasi 3 hari",
-      "Total Produk: Rp9.400" in summary_of_last_edit()
+check("T29b 20pcs 3 Hari = Rp11.200, durasi 3 hari",
+      "Total Produk: Rp11.200" in summary_of_last_edit()
       and "Durasi: 3 hari" in summary_of_last_edit())
 
 # ---------- 9. peringatan panjang lama hilang di mana-mana ----------
