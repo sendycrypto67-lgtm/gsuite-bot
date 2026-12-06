@@ -10,8 +10,9 @@ Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
    08:18 — dobel dengan tombol 7 Hari di baris durasi.)
 2. After 1 Hari accounts are delivered: ONE message per order
    "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\nBuat order
-   berikutnya, coba 7 Hari: Rp800 buat seminggu, jatuhnya Rp114 per
-   hari. Beli 1 Hari 7 kali habis Rp1.400, jadi hemat Rp600."
+   berikutnya, coba 7 Hari: Rp870 buat seminggu, jatuhnya Rp124 per
+   hari. Beli 1 Hari 7 kali habis Rp1.680, jadi hemat Rp810."
+   (tier baru; tier lama Rp800/Rp114/Rp1.400/hemat Rp600)
    with a "⚡ Lihat 7 Hari" button (oview7:<qty>). Only for
    regular_1d done orders, exactly once (flag upsell_7d_sent guards
    delivery resends / manual resends). Never for 3d/7d/Hotmail/GXP,
@@ -143,9 +144,9 @@ check("U2 tidak ada lagi teks '7 Hari ×' di kode bot",
 check("U3 teks tawaran setelah terkirim TIDAK disentuh (masih live)",
       b.UPSELL_7D_AFTER_DELIVERY_TEXT ==
       "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
-      "Buat order berikutnya, coba 7 Hari: Rp800 buat seminggu, "
-      "jatuhnya Rp114 per hari. Beli 1 Hari 7 kali habis Rp1.400, "
-      "jadi hemat Rp600.")
+      "Buat order berikutnya, coba 7 Hari: Rp870 buat seminggu, "
+      "jatuhnya Rp124 per hari. Beli 1 Hari 7 kali habis Rp1.680, "
+      "jadi hemat Rp810.")
 check("U5 GXP empty line is the exact approved text, no price",
       b.STOCK_EMPTY_GXP_LINE ==
       "Kalau tidak mau menunggu restock, GSuite X Payment (Pre-Order) "
