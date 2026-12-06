@@ -4897,6 +4897,21 @@ def _parse_available_count(msg):
     return int(m.group(1)) if m else None
 
 
+def _mm_shortage_domain(msg):
+    """Domain tempat MM bilang stok kurang, atau None kalau errornya
+    menyeluruh (bukan per-domain). Contoh: 'Stok Regular 1 Hari di
+    kutleas.com tidak cukup (tersedia 6)' -> 'kutleas.com'. Angka
+    'tersedia N' pada error seperti itu hanya stok DOMAIN itu, bukan
+    stok seluruh tipe — jadi tidak boleh dicatat sebagai batas tipe
+    (kejadian 6 Des 2026 17:25 WIB: acak 1d dicatat 6 dari kutleas.com
+    padahal xitmg.com/galrut.com ready, sapuan PO 20 akun tertahan
+    lebih dari 1 jam sampai batas dihapus manual 18:24 WIB)."""
+    import re as _re
+    m = _re.search(r"di\s+([a-z0-9][a-z0-9.\-]*\.[a-z]{2,})\s+tidak cukup",
+                   str(msg or ""), _re.IGNORECASE)
+    return m.group(1).lower() if m else None
+
+
 def load_stock_ceiling():
     """Baca batas stok belajar dari file (cache 30 detik di memori)."""
     now = time.time()
@@ -5067,8 +5082,20 @@ def _is_mm_out_of_stock(code, msg):
 
 
 def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
-    """Catat batas stok dari error MM (dipakai fulfill saat create gagal)."""
+    """Catat batas stok dari error MM (dipakai fulfill saat create gagal).
+    Error yang menyebut SATU domain ('di kutleas.com tidak cukup')
+    TIDAK dicatat: angka 'tersedia N'-nya hanya stok domain itu,
+    bukan seluruh tipe. Mencatatnya sebagai batas tipe memblokir
+    seluruh tipe padahal domain lain masih ready (6 Des 2026 17:25
+    WIB: acak 1d = 6 dari kutleas.com, PO 20 akun tertahan >1 jam
+    padahal xitmg.com/galrut.com ready; beres setelah batas dihapus
+    manual 18:24 WIB dan kedua PO langsung done sebagai acak)."""
     if not _is_mm_out_of_stock(code, msg):
+        return
+    dom = _mm_shortage_domain(msg)
+    if dom:
+        log("batas stok TIDAK dicatat: kekurangan hanya di domain %s "
+            "(bukan seluruh tipe)" % dom)
         return
     n = _parse_available_count(msg)
     if n is not None:
