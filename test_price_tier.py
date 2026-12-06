@@ -30,6 +30,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
+# Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
+# tes tidak pernah menyentuh file data asli di folder repo.
+b.REFERRALS_FILE = "/tmp/test_price_tier_referrals.json"
 
 PASS = []
 FAIL = []
@@ -489,26 +492,26 @@ check("F2 pay_with_balance tier lama: potong 3810 (sell 3600 + 7%, Promo Setia)"
 
 # ================= G. wallet reserve per tier =================
 reset_files()
-check("G1 worst pair baru: GXP promo (1000, 1350)",
-      b._wallet_worst_modal_paid_pair("new") == (1000, 1350))
-check("G2 worst pair lama: Hotmail (800, 1106)",
-      b._wallet_worst_modal_paid_pair("old") == (800, 1106))
-check("G3 ekuivalen baru 1350 -> 1000; lama 1106 -> 800; 0 -> 0",
-      b._wallet_modal_equivalent(1350, "new") == 1000
-      and b._wallet_modal_equivalent(1106, "old") == 800
+check("G1 worst pair baru: 1 Hari kupon (150, 200)",
+      b._wallet_worst_modal_paid_pair("new") == (150, 200))
+check("G2 worst pair lama: Hotmail kupon (800, 946)",
+      b._wallet_worst_modal_paid_pair("old") == (800, 946))
+check("G3 ekuivalen baru 1350 -> 1013; lama 1106 -> 936; 0 -> 0",
+      b._wallet_modal_equivalent(1350, "new") == 1013
+      and b._wallet_modal_equivalent(1106, "old") == 936
       and b._wallet_modal_equivalent(0, "new") == 0)
 # G4 yang benar: OLD harus grandfathered + saldo >=200 supaya tier old.
 reset_files()
 set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 1106)
 set_balance(NEW, 1350)
-check("G4 reserve entries per-tier: baru 1350->1000 + lama 1106->800 = 1800",
-      b._wallet_reserve_required_entries([(NEW, 1350), (OLD, 1106)]) == 1800,
+check("G4 reserve entries per-tier: baru 1350->1013 + lama 1106->936 = 1949",
+      b._wallet_reserve_required_entries([(NEW, 1350), (OLD, 1106)]) == 1949,
       "got %s" % b._wallet_reserve_required_entries([(NEW, 1350), (OLD, 1106)]))
-check("G5 reserve user baru 4212 -> 3120 (ceil 4212*1000/1350)",
-      b._wallet_modal_equivalent(4212, "new") == 3120)
-check("G6 reserve user lama 4212 -> 3047 (ceil 4212*800/1106)",
-      b._wallet_modal_equivalent(4212, "old") == 3047)
+check("G5 reserve user baru 4212 -> 3159 (ceil 4212*150/200)",
+      b._wallet_modal_equivalent(4212, "new") == 3159)
+check("G6 reserve user lama 4212 -> 3562 (ceil 4212*800/946)",
+      b._wallet_modal_equivalent(4212, "old") == 3562)
 
 # ================= H. summary + upsell per tier =================
 reset_files()
@@ -522,8 +525,11 @@ set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
 install_stubs(orders_with("done"))
 text, _pid = b.gsuite_summary_text(OLD, 20, "1", "urut")
-check("H2 summary tier lama 20pcs 1d Promo Setia: Rp180 / Rp3.600",
-      "Harga Satuan: Rp180" in text and "Total Produk: Rp3.600" in text,
+# Audit mendalam 7 Des 2026, F5: total ringkasan tier lama = yang
+# benar-benar ditagih (manual_total 3600 + 7% modal 210 = 3810),
+# bukan sell_total saja.
+check("H2 summary tier lama 20pcs 1d Promo Setia: Rp180 / Rp3.810",
+      "Harga Satuan: Rp180" in text and "Total Produk: Rp3.810" in text,
       "got %r" % text)
 check("H3 upsell 7d tier baru: Rp870/Rp124/Rp1.680/hemat Rp810",
       b.upsell_7d_after_delivery_text(NEW) ==
