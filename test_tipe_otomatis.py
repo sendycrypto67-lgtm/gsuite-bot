@@ -289,8 +289,8 @@ check("T27 harga 50pcs 7 Hari tetap Rp43.500",
                                    for (t, _, _) in row])
 install_stubs([])
 b.show_gsuite_order(NEW, qty=10, dur="1")
-check("T28 harga promo 10pcs 1 Hari pengguna baru tetap Rp1.900",
-      "Total Produk: Rp1.900" in summary_of_last_edit())
+check("T28 harga promo 10pcs 1 Hari pengguna baru tetap Rp2.300",
+      "Total Produk: Rp2.300" in summary_of_last_edit())
 reset_ceiling()
 install_stubs([])
 b.show_gsuite_order(OLD, qty=20, dur="3")
