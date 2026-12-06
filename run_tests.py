@@ -55,6 +55,13 @@ def main():
     grand_pass = grand_fail = 0
     for path in sorted(glob.glob(os.path.join(HERE, "test_*.py"))):
         name = os.path.basename(path)
+        # Audit mendalam 7 Des 2026, area 5: file *_live_once.py
+        # memanggil API Telegram asli (test_start_live_once.py kirim
+        # send_menu_photo + deleteMessage dengan BOT_TOKEN asli tiap
+        # run) dan menyumbang 0 tes — keluarkan dari suite.
+        if name.endswith("_live_once.py"):
+            print("%-32s SKIP (live_once, bukan tes suite)" % name)
+            continue
         p, f = run_file(path)
         print("%-32s PASS %d FAIL %d" % (name, p, f))
         grand_pass += p
