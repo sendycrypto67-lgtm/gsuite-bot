@@ -443,15 +443,16 @@ check("P22b Hotmail not in promo products", "hotmail" not in b.PROMO10_PRODUCTS)
 check("P22c promo line never in Hotmail summary",
       b.PROMO10_LINE not in edits[-1][1])
 
-# ---------- promo PRICE (Sendy 4 Des 2026: promo HANYA 1 Hari Rp190) ----------
+# ---------- promo PRICE (Sendy 4 Des 2026: promo HANYA 1 Hari; NAIK 7 Des 2026: Rp230 tier baru / Rp190 tier lama) ----------
 check("Q0 PROMO10_PRICE exact",
-      b.PROMO10_PRICE == {"regular_1d": 190},
-      "got %s" % b.PROMO10_PRICE)
+      b.PROMO10_PRICE == {"regular_1d": 230}
+      and b.PROMO10_PRICE_OLD == {"regular_1d": 190},
+      "got %s / %s" % (b.PROMO10_PRICE, b.PROMO10_PRICE_OLD))
 
 # ---------- sell_price_for_user helper ----------
 install_stubs([])
-check("Q1 helper new user 10pcs 1d -> promo 190; 3d/7d -> NORMAL",
-      b.sell_price_for_user("regular_1d", 10, NEW) == 190
+check("Q1 helper new user 10pcs 1d -> promo 230; 3d/7d -> NORMAL",
+      b.sell_price_for_user("regular_1d", 10, NEW) == 230
       and b.sell_price_for_user("regular_3d", 10, NEW) == 560
       and b.sell_price_for_user("regular_7d", 10, NEW) == 870)
 install_stubs(orders_with("done"))
@@ -473,7 +474,7 @@ check("Q4b helper Hotmail returning user also normal",
       b.sell_price_for_user("hotmail", 200, OLD) == 1270)
 
 # ---------- full create: new user 10 pcs ----------
-# 1 Hari: promo (190/1900/0/1900, tier baru tanpa 7%). 3/7 Hari:
+# 1 Hari: promo (230/2300/0/2300, tier baru tanpa 7%). 3/7 Hari:
 # TIDAK ADA 10 pcs — create ditolak, tidak ada order, pesan
 # "10 pcs hanya 1 Hari".
 setup_create([])
@@ -481,13 +482,13 @@ state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 o = created_order(NEW)
-exp_pay, _fee = expected_pay(1900)
-check("Q5 new user 10pcs 1d: sell_each 190",
-      o is not None and o.get("sell_each") == 190,
+exp_pay, _fee = expected_pay(2300)
+check("Q5 new user 10pcs 1d: sell_each 230",
+      o is not None and o.get("sell_each") == 230,
       "got %s" % (o or None))
-check("Q5b new user 10pcs 1d: sell_total 1900, topup 0, manual_total 1900",
-      o is not None and o.get("sell_total") == 1900
-      and o.get("topup_cost") == 0 and o.get("manual_total") == 1900,
+check("Q5b new user 10pcs 1d: sell_total 2300, topup 0, manual_total 2300",
+      o is not None and o.get("sell_total") == 2300
+      and o.get("topup_cost") == 0 and o.get("manual_total") == 2300,
       "got %s" % (o or None))
 check("Q5c new user 10pcs 1d: pay_total %d" % exp_pay,
       o is not None and o.get("pay_total") == exp_pay,
@@ -497,7 +498,7 @@ check("Q5d new user 10pcs 1d: modal UNCHANGED (modal_total 1500)",
       and o.get("modal_total") == 1500,
       "got %s" % (o or None))
 check("Q5e new user 10pcs 1d: payment screen shows promo amount",
-      any(b.rp(1900) in t or b.rp(exp_pay) in t for _, t in sent),
+      any(b.rp(2300) in t or b.rp(exp_pay) in t for _, t in sent),
       "sent=%s" % [t for _, t in sent])
 for pid, dur in (("regular_3d", "3"), ("regular_7d", "7")):
     setup_create([])
@@ -512,8 +513,8 @@ for pid, dur in (("regular_3d", "3"), ("regular_7d", "7")):
 # ---------- summary shows promo total ----------
 install_stubs([])
 text, _pid = b.gsuite_summary_text(NEW, 10, "1", "urut")
-check("Q6 summary new user 10pcs 1d shows promo Rp190 / Rp1.900",
-      "Harga Satuan: Rp190" in text and "Total Produk: Rp1.900" in text,
+check("Q6 summary new user 10pcs 1d shows promo Rp230 / Rp2.300",
+      "Harga Satuan: Rp230" in text and "Total Produk: Rp2.300" in text,
       "got %r" % text)
 text, _pid = b.gsuite_summary_text(NEW, 10, "3", "urut")
 check("Q6b summary new user 10pcs 3d shows NORMAL Rp560 / Rp5.600",
@@ -595,8 +596,8 @@ check("U4 akun biasa dengan order selesai tetap 'lama' untuk promo",
 install_stubs(orders_with("done", who=UNLIMITED))
 check("U5 modularbase dengan order selesai tetap lihat jumlah 10",
       b.gsuite_quantities_for_user(UNLIMITED, "1") == [10, 20, 50, 100, 200, 300, 500])
-check("U6 modularbase dengan order selesai tetap harga promo Rp190",
-      b.sell_price_for_user("regular_1d", 10, UNLIMITED) == 190)
+check("U6 modularbase dengan order selesai tetap harga promo Rp230",
+      b.sell_price_for_user("regular_1d", 10, UNLIMITED) == 230)
 check("U7 modularbase harga normal di qty 20 (promo hanya qty 10)",
       b.sell_price_for_user("regular_1d", 20, UNLIMITED) == 240)
 
@@ -625,10 +626,10 @@ state_store[str(UNLIMITED)] = {"draft": {"product": "regular_1d", "quantity": 10
                                          "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(UNLIMITED, "Modularbase")
 o = created_order(UNLIMITED)
-exp_pay, _fee = expected_pay(1900)
-check("U10 modularbase order 10pcs 1d kedua dst: promo totals 190/1900/0/1900",
-      o is not None and o.get("sell_each") == 190 and o.get("sell_total") == 1900
-      and o.get("topup_cost") == 0 and o.get("manual_total") == 1900
+exp_pay, _fee = expected_pay(2300)
+check("U10 modularbase order 10pcs 1d kedua dst: promo totals 230/2300/0/2300",
+      o is not None and o.get("sell_each") == 230 and o.get("sell_total") == 2300
+      and o.get("topup_cost") == 0 and o.get("manual_total") == 2300
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
