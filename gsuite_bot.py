@@ -4418,7 +4418,8 @@ def pay_with_balance(chat_id, order_id):
             return False
         if not _is_po_pay and not _product.get("pre_order"):
             _resolved, _switched = _resolve_tipe(
-                _product, _qty, order.get("tipe") or "urut", None)
+                _product, _qty, order.get("tipe") or "urut", None,
+                strict=True)
             if _resolved is not None:
                 if _switched:
                     order["tipe"] = _resolved
@@ -4964,7 +4965,7 @@ def refresh_balance_snapshot():
     return load_balance_snapshot()
 
 
-def effective_stock(product, balance=None, tipe=None):
+def effective_stock(product, balance=None, tipe=None, strict=False):
     """Stok yang benar-benar bisa dibeli pembeli (Sendy 1 Des 2026):
     yang lebih kecil antara stok MM dan saldo dibagi modal per akun.
     Kalau saldo belum diketahui (None), pakai stok MM apa adanya
@@ -4981,7 +4982,15 @@ def effective_stock(product, balance=None, tipe=None):
     tipe punya batas; kalau satu tipe tidak punya batas, tipe itu
     tidak terbatas dan menu tidak ikut terkunci (Sendy 5 Des 2026).
     Batas belajar KEDALUWARSA 12 jam tanpa bukti gagal baru, dan
-    naiknya katalog TIDAK lagi menghapus batas (katalog itu noise)."""
+    naiknya katalog TIDAK lagi menghapus batas (katalog itu noise).
+    strict=True (gerbang bayar, Sendy 6 Des 2026 22:08 WIB): katalog
+    MM menampilkan TOTAL campuran Urut+Random; satu tipe yang belum
+    punya batas belajar TIDAK BOLEH dianggap punya seluruh total itu
+    — tanpa bukti, paling banyak setengah total (total terbagi dua
+    tipe). Kalau stok memang penuh di satu tipe, pembeli tetap bisa
+    lewat Pre-Order dan sapuan yang membuktikan (sapuan TIDAK strict,
+    supaya antrean tetap bisa dipenuhi). Produk satu pool (Hotmail,
+    YouTube B, GXP) tidak kena cap ini."""
     mm_stock = product.get("raw_stock")
     if mm_stock is None:
         mm_stock = product.get("stock") or 0
@@ -5004,6 +5013,15 @@ def effective_stock(product, balance=None, tipe=None):
     ceiling = get_stock_ceiling(product.get("id"), tipe, catalog_stock=mm_stock)
     if ceiling is not None:
         mm_stock = min(mm_stock, ceiling)
+    elif (strict and tipe in ("urut", "acak")
+          and product.get("id") in PO_REGULAR_PRODUCTS):
+        # Kunci campuran (Sendy 6 Des 2026 22:08 WIB): total katalog
+        # terbagi dua tipe; tanpa batas belajar, satu tipe paling
+        # banyak setengah total. Contoh nyata 6 Des 21:58 WIB: katalog
+        # 1 Hari = 11, Urut batas 0, Random tanpa batas -> gerbang
+        # menganggap Random punya 11, padahal MM bilang Random cuma
+        # punya 6 ("tersedia 6"), order 10 akun gagal lalu jadi PO.
+        mm_stock = mm_stock // 2
     if balance is None:
         return mm_stock
     price_each = product.get("price_per_account") or 0
@@ -8811,7 +8829,7 @@ TIPE_SWITCH_LINES = {
 # _convert_paid_to_po (di bawah, bagian PO Regular).
 
 
-def _resolve_tipe(product, qty, selected, balance=None):
+def _resolve_tipe(product, qty, selected, balance=None, strict=False):
     """Pilih tipe konkret untuk order Regular (Tipe Otomatis, Sendy
     6 Des 2026). selected: 'otomatis' | 'urut' | 'acak' (pilihan
     pembeli). Balik (tipe, switched_from): tipe = 'urut'/'acak'
@@ -8822,7 +8840,11 @@ def _resolve_tipe(product, qty, selected, balance=None):
     manual Random utamakan Random, kalau habis pindah ke Urut.
     Stok diukur dengan effective_stock per tipe (katalog + batas
     belajar + saldo - cadangan PO). product None (katalog gagal
-    dimuat) -> tipe pilihan apa adanya, tanpa pindah."""
+    dimuat) -> tipe pilihan apa adanya, tanpa pindah.
+    strict=True (gerbang bayar): satu tipe tanpa batas belajar hanya
+    dianggap punya setengah total katalog (kunci campuran, Sendy
+    6 Des 2026). Sapuan PO dan fulfill TIDAK strict: mereka yang
+    membuktikan stok lewat percobaan create ke supplier."""
     if product is None:
         if selected == "acak":
             return "acak", None
@@ -8830,7 +8852,7 @@ def _resolve_tipe(product, qty, selected, balance=None):
 
     def _enough(t):
         try:
-            return effective_stock(product, balance, t) >= qty
+            return effective_stock(product, balance, t, strict=strict) >= qty
         except Exception:
             return False
 
@@ -9055,7 +9077,7 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
                 and not is_paused(_po_pid)):
             _po_bal = _available_reseller_balance()
             _resolved_tipe, _switched_from = _resolve_tipe(
-                _po_prod, qty, _selected_tipe, _po_bal)
+                _po_prod, qty, _selected_tipe, _po_bal, strict=True)
             if _switched_from:
                 _switch_line = _tipe_switch_line(_switched_from)
             if ((_po_prod.get("stock") or 0) < qty
@@ -9489,9 +9511,17 @@ def show_dynamic_qris(chat_id, order, orders):
     if not _is_po and not product.get("pre_order"):
         _ceiling = get_stock_ceiling(product_id, order.get("tipe"),
                                      catalog_stock=product.get("raw_stock"))
-        if _ceiling is not None and _ceiling < quantity:
+        # Kunci campuran (Sendy 6 Des 2026): Regular SELALU dicek
+        # ulang secara strict sesaat sebelum QRIS dibuat — total
+        # katalog campuran tidak boleh dianggap penuh di satu tipe
+        # (kasus 21:58 WIB: katalog 11, Random tanpa batas, order
+        # 10 akun lolos lalu gagal "tersedia 6"). Produk lain tetap
+        # seperti dulu: hanya dicek kalau batasnya kurang.
+        _check_strict = product_id in PO_REGULAR_PRODUCTS
+        if _check_strict or (_ceiling is not None and _ceiling < quantity):
             _resolved, _switched = _resolve_tipe(
-                product, quantity, order.get("tipe") or "urut", None)
+                product, quantity, order.get("tipe") or "urut", None,
+                strict=_check_strict)
             if _resolved is not None:
                 if _switched:
                     order["tipe"] = _resolved
@@ -10330,7 +10360,8 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
     _switched_from = None
     if not product.get("pre_order"):
         _resolved_tipe, _switched_from = _resolve_tipe(
-            product, quantity, _selected_tipe, _available_reseller_balance())
+            product, quantity, _selected_tipe, _available_reseller_balance(),
+            strict=True)
         if _resolved_tipe is None:
             if _is_po_regular:
                 pass  # PO: kedua tipe habis, tetap antre
