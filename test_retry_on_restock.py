@@ -28,6 +28,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
+# Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
+# tes tidak pernah menyentuh file data asli di folder repo.
+b.PRICE_TIER_FILE = "/tmp/test_retry_on_restock_tier.json"
+b.REFERRALS_FILE = "/tmp/test_retry_on_restock_referrals.json"
 
 # Section A stubs credit_failed_order / _resolve_failed_paid_order with
 # lambdas; section B needs the real functions back, so keep references
@@ -60,6 +64,11 @@ def paid_failed(oid, product="regular_1d", count=0, err="http_502",
     if karuhun_amount is None:
         o.pop("karuhun_amount")
         o.pop("karuhun_transaction_id")
+    else:
+        # Order berbayar Karuhun: poll menandai auto_paid saat
+        # pembayaran terdeteksi. Tanpa ini gerbang kredit (audit
+        # mendalam 7 Des 2026, F6) menolak mengkredit order ini.
+        o["auto_paid"] = True
     return o
 
 
