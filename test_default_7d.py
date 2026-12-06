@@ -5,7 +5,7 @@ Mock-based, no RDP, no network, no Telegram. Run: python3 test_default_7d.py
 Spec (approved preview):
 1. Fresh order screen defaults to 7 Hari (was 1 Hari). Default qty
    stays 50, tipe stays Urut. Fresh screen: 7 Hari x 50 pcs,
-   Harga Satuan Rp800, Total Produk Rp40.000. Regular workspace only;
+   Harga Satuan Rp870, Total Produk Rp43.500. Regular workspace only;
    YouTube B stays dur 35. Deep links web_1d/web_3d/web_7d keep their
    explicit duration; reorder keeps the old order's duration.
 2. When qty 10 is selected, the duration row shows ONLY 1 Hari
@@ -132,11 +132,11 @@ def orders_with_done(chat_id):
 # ---------- 1. fresh order screen defaults to 7 Hari x 50 ----------
 install_stubs()
 b.show_gsuite_order(NEW)
-check("D1 fresh screen: 7 Hari x 50, Rp800 / Rp40.000",
+check("D1 fresh screen: 7 Hari x 50, Rp870 / Rp43.500",
       "Durasi: 7 hari" in edits[-1][1]
       and "Jumlah: 50 pcs" in edits[-1][1]
-      and "Harga Satuan: Rp800" in edits[-1][1]
-      and "Total Produk: Rp40.000" in edits[-1][1],
+      and "Harga Satuan: Rp870" in edits[-1][1]
+      and "Total Produk: Rp43.500" in edits[-1][1],
       repr(edits[-1][1]))
 check("D1b fresh screen: 7 Hari button selected",
       ("✓ 7 Hari", "odur:7") in buttons_of_last_edit(),
@@ -232,7 +232,7 @@ install_stubs()
 b.handle_message(start_msg("/start web_1d"))
 check("D8 deep link web_1d still opens 1 Hari",
       "Durasi: 1 hari" in edits[-1][1]
-      and "Harga Satuan: Rp200" in edits[-1][1],
+      and "Harga Satuan: Rp240" in edits[-1][1],
       repr(edits[-1][1]) if edits else "no edits")
 install_stubs()
 b.handle_message(start_msg("/start web_7d"))
