@@ -17,6 +17,11 @@ Spec (draf po_regular_design_draft.md):
 - Promo PO: pengguna baru yang order promonya gagal BOLEH PO ulang
   10 pcs Rp190; pengguna lama PO 10 pcs Rp200 (normal); modularbase
   selalu Rp190; promo baru hangus SETELAH order/PO "done".
+- Rotasi cepat sapuan PO (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap 1 menit
+  sapuan cari Urut dan Acak sampai dapat (Urut dulu, kalau belum cukup
+  Random; PO Acak sebaliknya). Kalau yang dapat tidak sesuai pilihan
+  pembeli, tidak apa-apa — pembeli dikabari permintaan maaf sekali per
+  order, karena akunnya sama saja. PO Otomatis tidak perlu dikabari.
 - Pesan HABIS panjang DIHAPUS: tidak ada lagi "Coba paket lain",
   "stok live", "minimum order", "Tapi 3/7 Hari masih ada", "/stok".
 - Push GXP TIDAK DIUBAH (Sendy 01:31 WIB): STOCK_EMPTY_GXP_LINE +
@@ -755,7 +760,9 @@ check("O4 sapuan: PO Otomatis + dua-duanya habis -> tetap menunggu",
       orders_now[0]["status"] == "preorder_waiting"
       and queue_calls == [], repr((orders_now, queue_calls)))
 
-# O5: PO Urut konkret + cuma Random ready -> tetap menunggu (tidak pindah tipe).
+# O5: PO Urut konkret + cuma Random ready -> dikirim Random + pembeli
+# dikabari permintaan maaf (aturan baru Sendy 6 Des 2026 17:30-17:32 WIB;
+# dulu O5 menegaskan PO Urut tetap menunggu Urut).
 reset_ceiling()
 install_stubs([
     po_order("GSB-PO-O5", NEW, product="regular_1d", qty=10, tipe="urut",
@@ -763,9 +770,17 @@ install_stubs([
 ], stock1d=100)
 b.record_stock_ceiling("regular_1d", 0, tipe="urut")
 b.po_regular_resume_once()
-check("O5 sapuan: PO Urut + cuma Random ready -> tetap menunggu Urut",
-      orders_now[0]["status"] == "preorder_waiting"
-      and queue_calls == [], repr((orders_now, queue_calls)))
+_by_id = {o["order_id"]: o for o in orders_now}
+check("O5 sapuan: PO Urut + cuma Random ready -> dikirim Random",
+      ("GSB-PO-O5", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-O5"]["status"] == "awaiting_admin"
+      and _by_id["GSB-PO-O5"]["tipe"] == "acak",
+      repr((queue_calls, _by_id["GSB-PO-O5"])))
+check("O5b sapuan: PO Urut pindah ke Random -> pembeli dikabari permintaan maaf",
+      len(sent) == 1 and sent[0][0] == NEW
+      and "Mohon maaf" in sent[0][1] and "Random" in sent[0][1]
+      and "sama saja" in sent[0][1],
+      repr(sent))
 
 # O6: PO hasil konversi dari order Otomatis (tipe urut + tipe_selected
 # otomatis) + cuma Random ready -> dikirim Random.
@@ -789,6 +804,121 @@ _label = b._po_product_label(po_order("GSB-PO-O7", NEW, product="regular_1d",
 check("O7 label PO Otomatis tampil '(Otomatis)'",
       "Otomatis" in _label and "Urut" not in _label and "Random" not in _label,
       repr(_label))
+
+# ---------- U. Rotasi cepat sapuan PO: cari Urut dan Acak sampai dapat (Sendy 6 Des 2026 17:30-17:32 WIB) ----------
+# Tiap 1 menit sapuan cari Urut dulu, kalau belum cukup Random (PO Acak
+# sebaliknya). Kalau yang dapat tidak sesuai pilihan pembeli, tidak
+# apa-apa — pembeli dikabari permintaan maaf sekali per order, karena
+# akunnya sama saja. PO Otomatis tidak perlu dikabari.
+
+# U1: PO Urut + dua-duanya habis -> tetap menunggu, tanpa kabar.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-U1", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.record_stock_ceiling("regular_1d", 0, tipe="acak")
+b.po_regular_resume_once()
+check("U1 sapuan: PO Urut + dua-duanya habis -> tetap menunggu",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [] and sent == [],
+      repr((orders_now, queue_calls, sent)))
+
+# U2: PO Urut + Urut ready -> dikirim Urut, tanpa kabar.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-U2", NEW, product="regular_1d", qty=10, tipe="urut",
+             created_at=1000),
+], stock1d=100)
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("U2 sapuan: PO Urut + Urut ready -> dikirim Urut, tanpa kabar",
+      ("GSB-PO-U2", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-U2"]["tipe"] == "urut" and sent == [],
+      repr((queue_calls, _by_id["GSB-PO-U2"], sent)))
+
+# U3: PO Acak + cuma Urut ready -> dikirim Urut + permintaan maaf.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-U3", NEW, product="regular_1d", qty=10, tipe="acak",
+             created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="acak")
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("U3 sapuan: PO Acak + cuma Urut ready -> dikirim Urut",
+      ("GSB-PO-U3", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-U3"]["status"] == "awaiting_admin"
+      and _by_id["GSB-PO-U3"]["tipe"] == "urut",
+      repr((queue_calls, _by_id["GSB-PO-U3"])))
+check("U3b sapuan: PO Acak pindah ke Urut -> pembeli dikabari permintaan maaf",
+      len(sent) == 1 and sent[0][0] == NEW
+      and "Mohon maaf" in sent[0][1] and "Berurutan" in sent[0][1]
+      and "sama saja" in sent[0][1],
+      repr(sent))
+
+# U4: PO Acak + Acak ready -> dikirim Acak, tanpa kabar.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-U4", NEW, product="regular_1d", qty=10, tipe="acak",
+             created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("U4 sapuan: PO Acak + Acak ready -> dikirim Acak, tanpa kabar",
+      ("GSB-PO-U4", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-U4"]["tipe"] == "acak" and sent == [],
+      repr((queue_calls, _by_id["GSB-PO-U4"], sent)))
+
+# U5: PO Otomatis + cuma Random ready -> dikirim Random, TANPA kabar
+# (pembeli memang pilih fleksibel).
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-U5", NEW, product="regular_1d", qty=10, tipe="otomatis",
+             tipe_selected="otomatis", created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("U5 sapuan: PO Otomatis + cuma Random ready -> dikirim Random, tanpa kabar",
+      ("GSB-PO-U5", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-U5"]["tipe"] == "acak" and sent == [],
+      repr((queue_calls, _by_id["GSB-PO-U5"], sent)))
+
+# U6: permintaan maaf sekali saja — antre gagal putaran pertama
+# (kembali menunggu, tanpa kabar), berhasil putaran kedua -> tepat 1 kabar.
+reset_ceiling()
+install_stubs([
+    po_order("GSB-PO-U6", NEW, product="regular_1d", qty=10, tipe="urut",
+             tipe_selected="urut", created_at=1000),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+_qcalls = [0]
+
+
+def _flaky_q(oid, src):
+    _qcalls[0] += 1
+    if _qcalls[0] == 1:
+        return False
+    queue_calls.append((oid, src))
+    return True
+
+
+b._queue_fulfill = _flaky_q
+b.po_regular_resume_once()
+check("U6a sapuan: antre gagal putaran pertama -> kembali menunggu, tanpa kabar",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [] and sent == [],
+      repr((orders_now, queue_calls, sent)))
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("U6b sapuan: putaran kedua berhasil -> dikirim Random + tepat 1 permintaan maaf",
+      queue_calls == [("GSB-PO-U6", "po_sweep")]
+      and _by_id["GSB-PO-U6"]["tipe"] == "acak"
+      and len(sent) == 1 and "Mohon maaf" in sent[0][1],
+      repr((queue_calls, _by_id["GSB-PO-U6"], sent)))
 
 if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
