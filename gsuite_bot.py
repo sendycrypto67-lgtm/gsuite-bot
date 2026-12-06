@@ -434,18 +434,25 @@ QTY10_FORBIDDEN_PRODUCTS = ("regular_3d", "regular_7d")
 QTY10_ONLY_1D_MSG = ("10 pcs hanya tersedia untuk 1 Hari. "
                      "Silakan pilih 20 ke atas.")
 # HARGA PROMO 10 PCS (Sendy, 2 Des 2026; dibatasi ke 1 Hari saja 4 Des
-# 2026): harga per akun khusus pengguna baru yang beli 10 pcs 1 Hari
-# (qty 10 only, new users only, Regular 1 Hari only). Profit is cut
-# a little from normal: 1 Hari 190 (normal 240, modal 150).
+# 2026; NAIK 7 Des 2026 atas kata Sendy: promo harus ikut naik seperti
+# harga lain, fokus promo adalah jumlah 10 pcs, bukan harga murah):
+# harga per akun khusus pengguna baru yang beli 10 pcs 1 Hari
+# (qty 10 only, new users only, Regular 1 Hari only). Tier baru
+# Rp230 (normal 240, modal 150); tier lama tetap Rp190 (normal 200).
 # MODAL DOES NOT CHANGE: the topup cost and the balance/stock checks
-# still use modal; only the sell price per account drops. Save Rp500
-# per 10 pcs (total paid for 1 Hari Rp1.900, new tier).
+# still use modal; only the sell price per account drops. Save Rp100
+# per 10 pcs (total paid for 1 Hari Rp2.300, new tier).
 PROMO10_PRICE = {
+    "regular_1d": 230,
+}
+# Harga promo tier lama (grandfathered): harga mereka tidak naik
+# 6 Des 2026, jadi promonya tetap Rp190 (normal 200).
+PROMO10_PRICE_OLD = {
     "regular_1d": 190,
 }
 # Pengecualian promo 10 pcs TANPA BATAS (Sendy, 6 Des 2026 01:24 WIB):
 # @modularbase (5310306538, akun kedua Sendy) boleh beli 10 pcs 1 Hari
-# harga promo Rp190/akun BERULANG KALI, tanpa batas 1 kali. Akun lain
+# harga promo Rp230/akun tier baru (Rp190 tier lama) BERULANG KALI, tanpa batas 1 kali. Akun lain
 # tetap 1 kali seperti biasa. Yang dikecualikan hanya batas 1 kali —
 # aturan lain tetap jalan: hanya 1 Hari, hanya qty 10, harga promo sama.
 PROMO10_UNLIMITED_USERS = {5310306538}
@@ -6995,9 +7002,11 @@ def gsuite_quantities_for_user(chat_id, dur):
 
 def sell_price_for_user(product_id, quantity, chat_id):
     """Sell price per account for this order (tier-aware, Sendy 6 Dec 2026).
-    10 pcs promo (Sendy, 2 Dec 2026, narrowed to 1 Hari only 4 Dec 2026):
+    10 pcs promo (Sendy, 2 Des 2026, narrowed to 1 Hari only 4 Dec 2026,
+    raised 7 Des 2026: Rp230 new tier / Rp190 old tier):
     qty 10 + new user (never had a completed order) + Regular 1 Hari
-    -> promo price (PROMO10_PRICE, Rp190 in both tiers); otherwise the
+    -> promo price (PROMO10_PRICE new tier / PROMO10_PRICE_OLD old
+    tier); otherwise the
     user's tier price (SELL_PRICE_PER_ACCOUNT new /
     SELL_PRICE_PER_ACCOUNT_OLD old). Hotmail is never promo.
     GXP follows the WIB day + tier (gxp_sell_price).
@@ -7014,8 +7023,8 @@ def sell_price_for_user(product_id, quantity, chat_id):
         return gxp_sell_price(tier=tier)
     if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
             and promo10_is_new(chat_id)):
-        return PROMO10_PRICE.get(product_id,
-                                 tier_sell_price(product_id, tier))
+        _promo = (PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD)
+        return _promo.get(product_id, tier_sell_price(product_id, tier))
     return tier_sell_price(product_id, tier)
 
 
@@ -10301,8 +10310,9 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
     # Pre-Order (Sendy, 6 Des 2026 01:53 WIB): gerbang penolakan ini
     # Does NOT apply to PO — returning users MAY Pre-Order 10 pcs,
     # at the NORMAL price Rp240/account new tier (Rp200 old tier, not
-    # promo); the Rp190 promo price is only for new users /
-    # modularbase, computed by the same helper (sell_price_for_user).
+    # promo); the promo price (Rp230 new tier / Rp190 old tier) is only
+    # for new users / modularbase, computed by the same helper
+    # (sell_price_for_user).
     # So a PO is never rejected here, only its price follows the
     # promo gate.
     if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
