@@ -98,7 +98,7 @@ check("O1 urutan baris: judul JUMLAH, jumlah 2 baris, judul DURASI, "
       [r[0][0] for r in rows] == [
           "📦 ── JUMLAH ──", "✓ 20pcs", "200pcs", "⏱ ── DURASI ──",
           "✓ 1 Hari", "🔀 ── TIPE ──", "✓ Otomatis", "Urut",
-          "✦ Bayar • Rp4.800", "« Kembali"],
+          "✦ Bayar • Rp4.400", "« Kembali"],
       repr(rows))
 check("O2 jumlah: 2 baris x 3 tombol (20/50/100, 200/300/500)",
       [t for t, _, _ in rows[1]] == ["✓ 20pcs", "50pcs", "100pcs"]
@@ -118,7 +118,7 @@ check("O5 judul kelompok transparan (tanpa style), callback noop",
           for r in (rows[0], rows[3], rows[5]) for btn in r),
       repr([rows[0], rows[3], rows[5]]))
 check("O6 Bayar SATU BARIS PENUH sendiri, hijau, label total dinamis",
-      len(rows[8]) == 1 and rows[8][0] == ("✦ Bayar • Rp4.800", "bayar", "success"),
+      len(rows[8]) == 1 and rows[8][0] == ("✦ Bayar • Rp4.400", "bayar", "success"),
       repr(rows[8]))
 check("O7 Kembali SATU BARIS PENUH sendiri di bawah Bayar, transparan",
       len(rows[9]) == 1 and rows[9][0] == ("« Kembali", "order", None),
@@ -137,13 +137,13 @@ check("O9 yang dipilih hijau ✓, yang lain biru",
 # ---------- 3. total Bayar dinamis ikut jumlah + durasi ----------
 install_stubs()
 b.show_gsuite_order(OLD, qty=50, dur="7")
-check("O10 Bayar 50pcs 7 Hari = Rp43.500",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp43.500",
+check("O10 Bayar 50pcs 7 Hari = Rp39.000 (Promo Setia)",
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp39.000",
       repr(rows_of_last_edit()[8]))
 install_stubs()
 b.show_gsuite_order(OLD, qty=20, dur="3")
-check("O11 Bayar 20pcs 3 Hari = Rp11.200",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp11.200",
+check("O11 Bayar 20pcs 3 Hari = Rp10.000 (Promo Setia)",
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp10.000",
       repr(rows_of_last_edit()[8]))
 install_stubs()
 b.load_orders = lambda: []  # pengguna baru -> promo 10 pcs Rp230
@@ -168,8 +168,8 @@ install_stubs()
 b.show_gsuite_order(OLD, qty=20, dur="1")
 check("O14 ringkasan + harga + peringatan stok tetap seperti biasa",
       "Jumlah: 20 pcs" in edits[-1][1]
-      and "Total Produk: Rp4.800" in edits[-1][1]
-      and "Harga Satuan: Rp240" in edits[-1][1],
+      and "Total Produk: Rp4.400" in edits[-1][1]
+      and "Harga Satuan: Rp220" in edits[-1][1],
       edits[-1][1][:300])
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
