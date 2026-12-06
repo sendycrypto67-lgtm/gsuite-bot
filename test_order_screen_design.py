@@ -146,10 +146,10 @@ check("O11 Bayar 20pcs 3 Hari = Rp11.200",
       rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp11.200",
       repr(rows_of_last_edit()[8]))
 install_stubs()
-b.load_orders = lambda: []  # pengguna baru -> promo 10 pcs Rp190
+b.load_orders = lambda: []  # pengguna baru -> promo 10 pcs Rp230
 b.show_gsuite_order(NEW, qty=10, dur="1")
-check("O12 Bayar promo 10pcs 1 Hari pengguna baru = Rp1.900",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp1.900",
+check("O12 Bayar promo 10pcs 1 Hari pengguna baru = Rp2.300",
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp2.300",
       repr(rows_of_last_edit()[8]))
 
 # ---------- 4. judul noop tidak mengubah apa pun saat diketuk ----------
