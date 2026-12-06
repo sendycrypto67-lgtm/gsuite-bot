@@ -108,9 +108,9 @@ install_stubs()
 b.handle_message(start_msg("/start web_1d"))
 check("W1 web_1d masuk layar ringkasan order",
       "Ringkasan Pesanan" in last_edit_text(), last_edit_text()[:200])
-check("W2 web_1d durasi 1 hari, harga Rp200",
+check("W2 web_1d durasi 1 hari, harga Rp240",
       "Durasi: 1 hari" in last_edit_text()
-      and "Harga Satuan: Rp200" in last_edit_text(), last_edit_text()[:400])
+      and "Harga Satuan: Rp240" in last_edit_text(), last_edit_text()[:400])
 check("W3 web_1d draft produk regular_1d",
       draft().get("product") == "regular_1d", str(draft()))
 check("W4 web_1d tombol 1 Hari terpilih",
@@ -121,9 +121,9 @@ check("W5 web_1d tidak tampil menu sambutan",
 # ---------- web_3d ----------
 install_stubs()
 b.handle_message(start_msg("/start web_3d"))
-check("W6 web_3d durasi 3 hari, harga Rp470",
+check("W6 web_3d durasi 3 hari, harga Rp560",
       "Durasi: 3 hari" in last_edit_text()
-      and "Harga Satuan: Rp470" in last_edit_text(), last_edit_text()[:400])
+      and "Harga Satuan: Rp560" in last_edit_text(), last_edit_text()[:400])
 check("W7 web_3d draft produk regular_3d",
       draft().get("product") == "regular_3d", str(draft()))
 check("W8 web_3d tombol 3 Hari terpilih",
@@ -132,9 +132,9 @@ check("W8 web_3d tombol 3 Hari terpilih",
 # ---------- web_7d ----------
 install_stubs()
 b.handle_message(start_msg("/start web_7d"))
-check("W9 web_7d durasi 7 hari, harga Rp800",
+check("W9 web_7d durasi 7 hari, harga Rp870",
       "Durasi: 7 hari" in last_edit_text()
-      and "Harga Satuan: Rp800" in last_edit_text(), last_edit_text()[:400])
+      and "Harga Satuan: Rp870" in last_edit_text(), last_edit_text()[:400])
 check("W10 web_7d draft produk regular_7d",
       draft().get("product") == "regular_7d", str(draft()))
 
@@ -143,8 +143,8 @@ install_stubs()
 b.handle_message(start_msg("/start web_hotmail"))
 check("W11 web_hotmail masuk layar Hotmail",
       last_edit_text().startswith("◈ HOTMAIL/OUTLOOK"), last_edit_text()[:200])
-check("W12 web_hotmail harga Rp1.050 dan minimal 200",
-      "Rp1.050" in last_edit_text()
+check("W12 web_hotmail harga Rp1.270 dan minimal 200",
+      "Rp1.270" in last_edit_text()
       and "Minimal order: 200 akun" in last_edit_text(), last_edit_text()[:300])
 
 # ---------- web_gxp (Sendy 5 Des 2026, push GXP) ----------
