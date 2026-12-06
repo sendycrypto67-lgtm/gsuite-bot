@@ -22,6 +22,10 @@ Spec:
   across tipes ONLY if EVERY tipe has a fresh entry; if one tipe has
   no entry, that tipe is unbounded and the menu is NOT locked by the
   other tipe (Sendy 5 Des 2026).
+- Error per-domain (6 Des 2026 18:24 WIB): 'di kutleas.com tidak
+  cukup (tersedia N)' TIDAK dicatat sebagai batas tipe — angka itu
+  hanya stok domain itu, sementara domain lain bisa ready. Error
+  menyeluruh (tanpa nama domain) tetap dicatat.
 - Pesan HABIS panjang DIHAPUS (Sendy 6 Des 2026): _stock_out_message
   dan _other_available_text sudah tidak ada. Kalau satu tipe habis,
   bot PINDAH OTOMATIS ke tipe satunya (_resolve_tipe) + satu baris
@@ -163,6 +167,44 @@ check("note: code match is case-insensitive",
 b.note_mm_out_of_stock("hotmail", "out_of_stock", "stok habis.")
 check("note: no number in message -> nothing recorded",
       b.get_stock_ceiling("hotmail") is None)
+
+# ---------- note: error per-domain TIDAK dicatat sebagai batas tipe ----------
+# Kejadian 6 Des 2026 17:25 WIB: 'di kutleas.com tidak cukup (tersedia 6)'
+# dicatat sebagai batas acak 1d = 6, padahal xitmg.com/galrut.com ready.
+# Sapuan PO 20 akun tertahan >1 jam; beres begitu batas dihapus manual.
+if os.path.exists(TMP):
+    os.remove(TMP)
+reset_cache()
+b.note_mm_out_of_stock("regular_1d", "out_of_stock",
+                       "Stok Regular 1 Hari di kutleas.com tidak cukup "
+                       "(tersedia 6). Domain yang ready: xitmg.com, galrut.com.",
+                       "acak")
+check("note domain: kekurangan di kutleas.com -> batas acak TIDAK dicatat",
+      b.get_stock_ceiling("regular_1d", "acak") is None)
+check("domain: _mm_shortage_domain kenal kutleas.com",
+      b._mm_shortage_domain(
+          "Stok Regular 1 Hari di kutleas.com tidak cukup (tersedia 6).")
+      == "kutleas.com")
+check("domain: varian huruf kecil juga dikenali",
+      b._mm_shortage_domain(
+          "out_of_stock stok regular 1 hari di kutleas.com tidak cukup "
+          "(tersedia 6). domain yang ready: xitmg.com, galrut.com.")
+      == "kutleas.com")
+check("domain: error menyeluruh -> None",
+      b._mm_shortage_domain(
+          "Stok email berurut Regular 3 Hari tidak cukup (tersedia 0).")
+      is None)
+b.note_mm_out_of_stock("regular_3d", "out_of_stock",
+                       "Stok email berurut Regular 3 Hari tidak cukup "
+                       "(tersedia 0).", "urut")
+check("note domain: error menyeluruh tetap dicatat (urut 3d = 0)",
+      b.get_stock_ceiling("regular_3d", "urut") == 0)
+b.note_mm_out_of_stock("regular_1d", "out_of_stock",
+                       "Stok Regular 1 Hari di cirlangka.com tidak cukup "
+                       "(tersedia 9). Domain yang ready: xitmg.com.",
+                       "acak")
+check("note domain: kekurangan di cirlangka.com (9) juga TIDAK dicatat",
+      b.get_stock_ceiling("regular_1d", "acak") is None)
 
 # ---------- effective_stock applies the ceiling ----------
 # Start from a clean slate: earlier sections recorded ceilings.
