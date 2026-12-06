@@ -450,6 +450,24 @@ PROMO10_PRICE = {
 PROMO10_PRICE_OLD = {
     "regular_1d": 190,
 }
+# PROMO SETIA / REPEAT BUYER (Sendy, 7 Des 2026 05:24 WIB, desain
+# promo_repeat_buyer_design.md): pembeli yang sudah pernah ada order
+# "done" dapat hemat 10% tiap pembelian ulang, min qty 20 akun,
+# Regular 1/3/7 Hari + Hotmail (GXP tidak ikut, sudah punya promo
+# sendiri Jumat-Minggu). Diskon 10% dari harga jual tier
+# masing-masing, dibulatkan ke kelipatan Rp10 (setengah ke atas:
+# 945 -> 950). Harga hasil: baru 220/500/780/1140,
+# lama 180/420/720/950. Qty 10 TIDAK dapat promo ini (jatah promo
+# pengguna baru); pembeli lama yang order qty 10 bayar normal.
+# Berlaku untuk SEMUA pengguna dengan aturan tier yang sama seperti
+# harga lain (Sendy, 7 Des 2026 05:25 WIB): tier lama (saldo dompet
+# >= Rp200) pakai harga promo lama, begitu saldo < Rp200 pindah ke
+# harga promo baru dan tidak balik lagi. Tidak ada gerbang penolakan:
+# yang tidak memenuhi syarat cukup bayar harga normal.
+REPEAT_DISCOUNT_PCT = 10
+REPEAT_MIN_QTY = 20
+REPEAT_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
+REPEAT_LINE = "🎉 Promo Setia: hemat 10% untuk pembelian ulang ini!"
 # Pengecualian promo 10 pcs TANPA BATAS (Sendy, 6 Des 2026 01:24 WIB):
 # @modularbase (5310306538, akun kedua Sendy) boleh beli 10 pcs 1 Hari
 # harga promo Rp230/akun tier baru (Rp190 tier lama) BERULANG KALI, tanpa batas 1 kali. Akun lain
@@ -6986,6 +7004,25 @@ def promo10_is_new(chat_id):
     return not has_completed_order(chat_id) or promo10_unlimited(chat_id)
 
 
+def repeat_buyer_price(product_id, tier):
+    """Harga jual per akun dengan diskon Promo Setia (10%), dibulatkan
+    ke kelipatan Rp10 (setengah ke atas: 945 -> 950). None kalau produk
+    tidak punya harga jual."""
+    base = tier_sell_price(product_id, tier)
+    if base is None:
+        return None
+    discounted = base * (100 - REPEAT_DISCOUNT_PCT) // 100
+    return ((discounted + 5) // 10) * 10
+
+
+def repeat_buyer_applies(product_id, quantity, chat_id):
+    """True kalau order ini dapat harga Promo Setia: produk ikut promo,
+    qty >= min, dan pembeli sudah pernah ada order done."""
+    return (product_id in REPEAT_PRODUCTS
+            and quantity >= REPEAT_MIN_QTY
+            and has_completed_order(chat_id))
+
+
 def gsuite_quantities_for_user(chat_id, dur):
     """Daftar jumlah GSuite yang ditampilkan ke pengguna ini.
     10 pcs adalah promo pengguna baru (Regular 1 Hari). Sejak 4 Des
@@ -7025,6 +7062,12 @@ def sell_price_for_user(product_id, quantity, chat_id):
             and promo10_is_new(chat_id)):
         _promo = (PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD)
         return _promo.get(product_id, tier_sell_price(product_id, tier))
+    # Promo Setia (Sendy, 7 Des 2026): pembeli lama (pernah ada order
+    # done) dapat hemat 10% tiap pembelian ulang, min qty 20. Cabang
+    # ini SETELAH promo 10 pcs supaya @modularbase qty 10 tetap dapat
+    # harga promo 10 pcs, bukan harga repeat buyer.
+    if repeat_buyer_applies(product_id, quantity, chat_id):
+        return repeat_buyer_price(product_id, tier)
     return tier_sell_price(product_id, tier)
 
 
@@ -8719,6 +8762,11 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
             and is_new_user):
         lines.append(PROMO10_LINE)
         _promo_shown = True
+    # Promo Setia (Sendy, 7 Des 2026): baris promo HANYA tampil kalau
+    # harga repeat buyer benar-benar berlaku untuk order ini — gerbang
+    # yang sama seperti sell_price_for_user.
+    if repeat_buyer_applies(product_id, qty, chat_id):
+        lines.append(REPEAT_LINE)
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if product_id == "youtube_b_35d" or not avail:
