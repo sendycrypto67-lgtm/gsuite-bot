@@ -5077,8 +5077,9 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
 
 # True sampai putaran pertama stock sync selesai setelah bot nyala.
 # Dipakai supaya restart/perbaikan bot tidak broadcast ke pembeli.
-# Debounce broadcast restock (S1): maks 1x per jam.
-RESTOCK_BROADCAST_DEBOUNCE = 3600
+# Debounce broadcast restock (S1): maks 1x per 6 jam (Sendy 6 Des 2026
+# 12:15 WIB: "Maksimal per 6 jam saja").
+RESTOCK_BROADCAST_DEBOUNCE = 21600
 _LAST_RESTOCK_BROADCAST_AT = [0]
 # Debounce broadcast stok habis ke pembeli (Sendy 2 Des 2026):
 # maks 1x per jam, timer terpisah dari timer broadcast restock.
@@ -5100,6 +5101,13 @@ STOCK_EMPTY_DISPLAY_NAMES = {
     "hotmail": "Hotmail/Outlook",
 }
 _TRACKED_STOCK_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
+# Produk yang menjadi syarat broadcast ready (Sendy 6 Des 2026 12:10 WIB:
+# "Hotmail biarin kosong dulu modalnya gede untuk Hotmail") — Hotmail
+# TIDAK lagi menghalangi notifikasi STOK READY; syaratnya hanya Regular
+# 1/3/7 Hari semuanya bisa dibeli. _TRACKED_STOCK_PRODUCTS tetap dipakai
+# untuk pemicu restock dan sapuan order gagal (Hotmail restock tetap
+# menyapu order Hotmail yang gagal).
+_BROADCAST_READY_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d")
 
 
 def sync_stock_once():
@@ -5111,11 +5119,13 @@ def sync_stock_once():
     bot tidak memicu broadcast "STOK GSUITE READY" ke semua pembeli
     (keputusan Sendy 29 Nov 2026). Restock beneran saat bot sedang jalan
     tetap di-broadcast seperti biasa.
-    ATURAN BROADCAST BARU (Sendy 5 Des 2026 06:30 WIB): TIDAK ADA lagi
-    broadcast habis per produk; broadcast ready HANYA kalau SEMUA produk
-    (Regular 1/3/7 Hari + Hotmail) sudah bisa dibeli lagi — kalau cuma
-    satu-satu restock, DIAM saja. Tawaran GXP di pesan stok habis tetap
-    ada di kode (tidak dihapus), tapi pesan habis tidak lagi dikirim.
+    ATURAN BROADCAST BARU (Sendy 5 Des 2026 06:30 WIB, diubah 6 Des 2026
+    12:10 WIB): TIDAK ADA lagi broadcast habis per produk; broadcast
+    ready HANYA kalau Regular 1/3/7 Hari SEMUANYA sudah bisa dibeli lagi
+    — kalau cuma satu-satu restock, DIAM saja. Hotmail TIDAK lagi jadi
+    syarat (Sendy 6 Des 2026: modal Hotmail besar, biarin kosong dulu).
+    Tawaran GXP di pesan stok habis tetap ada di kode (tidak dihapus),
+    tapi pesan habis tidak lagi dikirim.
     Perbandingan pakai stok ASLI supplier (raw_stock), BUKAN stok yang
     sudah dibatasi saldo, supaya topup/order tidak memicu broadcast
     berkali-kali (Sendy 1 Des 2026).
@@ -5201,26 +5211,28 @@ def _sync_stock_once_inner(_first):
             changes.append("⛔ %s tidak tersedia (maintenance dari supplier)." % name)
     if changes and ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID, "📦 Perubahan Stok Supplier\n\n" + "\n".join(changes))
-    # Broadcast ready HANYA kalau SEMUA produk tracked sudah bisa dibeli
-    # lagi (Sendy 5 Des 2026 06:30 WIB): restock satu-satu = diam saja.
-    # Syarat: ada transisi restock di putaran ini (restocked) DAN sesudah
-    # putaran ini keempat produk eff_stock-nya > 0.
+    # Broadcast ready HANYA kalau Regular 1/3/7 Hari semuanya sudah bisa
+    # dibeli lagi (Sendy 5 Des 2026 06:30 WIB, Hotmail dikeluarkan
+    # 6 Des 2026 12:10 WIB): restock satu-satu = diam saja. Syarat: ada
+    # transisi restock di putaran ini (restocked) DAN sesudah putaran ini
+    # ketiga Regular eff_stock-nya > 0. Hotmail kosong tidak menghalangi.
     _all_buyable = all(
         ((snap.get(pid) or {}).get("eff_stock") or 0) > 0
-        for pid in _TRACKED_STOCK_PRODUCTS)
+        for pid in _BROADCAST_READY_PRODUCTS)
     if restocked and _all_buyable and not _first:
         # Debounce broadcast restock (audit 2 Des 2026, S1): maks 1x per
-        # jam. Stok MM berfluktuasi (0 -> restock -> 0) dan tanpa debounce
-        # pembeli dibanjiri broadcast. Broadcast otomatis tidak menunggu
-        # preview Sendy (restock sering terjadi saat dia tidur); debounce
-        # + kirim bertahap (0,05 detik/pesan di broadcast_message) adalah
+        # 6 jam (Sendy 6 Des 2026 12:15 WIB). Stok MM berfluktuasi
+        # (0 -> restock -> 0) dan tanpa debounce pembeli dibanjiri
+        # broadcast. Broadcast otomatis tidak menunggu preview Sendy
+        # (restock sering terjadi saat dia tidur); debounce + kirim
+        # bertahap (0,05 detik/pesan di broadcast_message) adalah
         # pengaman yang disetujui remediasi.
         _now = time.time()
         if _now - _LAST_RESTOCK_BROADCAST_AT[0] >= RESTOCK_BROADCAST_DEBOUNCE:
             _LAST_RESTOCK_BROADCAST_AT[0] = _now
             all_names = [
                 STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
-                for pid in _TRACKED_STOCK_PRODUCTS if pid in snap]
+                for pid in _BROADCAST_READY_PRODUCTS if pid in snap]
             broadcast_stock_ready(products, all_names)
         else:
             log("restock broadcast di-debounce (terakhir %ss lalu)"
