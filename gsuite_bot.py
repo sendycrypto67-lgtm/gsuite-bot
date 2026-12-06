@@ -475,6 +475,45 @@ REPEAT_LINE = "🎉 Promo Setia: hemat 10% untuk pembelian ulang ini!"
 # aturan lain tetap jalan: hanya 1 Hari, hanya qty 10, harga promo sama.
 PROMO10_UNLIMITED_USERS = {5310306538}
 
+# ---------- PROGRAM REFERRAL MODEL C (Sendy, 7 Des 2026, pilih Model C) ----------
+# Rancangan: drafts/referral_program_design.md. Teman baru yang /start
+# pakai kode referral hemat 10% di order pertama (min qty 20, Regular
+# 1/3/7 Hari + Hotmail, GXP tidak ikut); pemberi dapat 1 kupon hemat
+# 15% untuk 1 order berikutnya (min qty 20, berlaku 30 hari) setelah
+# order pertama teman berstatus done (akun terkirim). Kupon berupa
+# diskon persen, BUKAN kredit dompet. Tanpa batas keras jumlah kupon
+# aktif per pengguna (hanya kedaluwarsa 30 hari + pantauan admin
+# >10 referral dalam 7 hari, di layar admin saja).
+# Diskon 10% teman baru memakai harga yang sama dengan Promo Setia
+# (repeat_buyer_price). Diskon 15% kupon: baru 200/480/740/1080,
+# lama 170/400/680/890 (pembulatan ke kelipatan Rp10 seperti Promo
+# Setia). Harga diskon paling rendah (1 Hari tier lama kupon 15%
+# Rp170) masih di atas biaya all-in Rp162,30 — order referral tidak
+# pernah rugi. Aturan tier SAMA seperti harga lain: tier lama (saldo
+# dompet >= Rp200) pakai harga promo lama, begitu saldo < Rp200
+# pindah ke harga promo baru dan tidak balik lagi.
+REFERRALS_FILE = os.path.join(BASE_DIR, "referrals.json")
+REFERRAL_FRIEND_DISCOUNT_PCT = 10
+REFERRAL_COUPON_DISCOUNT_PCT = 15
+REFERRAL_MIN_QTY = 20
+REFERRAL_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
+REFERRAL_FRIEND_WINDOW = 30 * 86400  # diskon teman baru berlaku 30 hari sejak daftar
+REFERRAL_COUPON_TTL = 30 * 86400  # kupon berlaku 30 hari sejak terbit
+# Kode 6 karakter acak, tanpa yang membingungkan (tanpa 0/O/1/I).
+REFERRAL_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+REFERRAL_FRIEND_LINE = "🎁 Diskon referral: hemat 10% untuk order pertamamu!"
+REFERRAL_COUPON_LINE = "🎁 Kupon referral: hemat 15% untuk order ini!"
+REFERRAL_COUPON_ISSUED_TEXT = (
+    "🎉 Temanmu selesai order pertama! Kamu dapat kupon hemat 15% buat "
+    "order berikutnya (min. 20 akun, berlaku 30 hari). Kupon otomatis "
+    "dipakai saat kamu order.")
+REFERRAL_DELIVERY_LINE = "Bagikan kodemu ke teman, kamu dapat kupon hemat 15%."
+# Status order yang menutup pemakaian kupon (kupon dilepas supaya bisa
+# dipakai lagi, satu kali percobaan ulang — lihat kupon_aktif).
+_REFERRAL_COUPON_TERMINAL = ("refunded", "cancelled", "failed_stock",
+                             "failed_api", "failed_balance", "rejected",
+                             "expired", "expired_ipaymu")
+
 
 
 
@@ -1327,6 +1366,9 @@ def main_menu_keyboard(chat_id=None):
         [("⏳ Pre-Order", "preorder_list", "success")],
         [("◈ Info", "info", "primary"), ("◈ S&K", "sk", "primary")],
         [("💰 Saldo Saya", "saldo", "primary")],
+        # Ajak Teman (Program Referral Model C, Sendy 7 Des 2026):
+        # kode referral + hadiah, di menu utama supaya gampang ketemu.
+        [("🎁 Ajak Teman", "referral", "primary")],
         [("◈ Settings", "settings", "primary")],
     ]
     rows.append([("↻ Refresh Stok", "stock", "primary")])
@@ -4152,6 +4194,10 @@ def _refund_balance_order_terminal(order, reason):
                          order.get("order_id"), _via, rp(amount), _label))
     # Anomali ke admin (Sendy 5 Des 2026): pembeli yang sama gagal 2x.
     _maybe_alert_repeat_failure(order)
+    # Referral Model C (Sendy, 7 Des 2026): order yang sudah done lalu
+    # di-refund penuh -> referral batal + kupon yang belum dipakai
+    # dicabut (kalau kupon sudah dipakai, hanya dicatat untuk ditinjau).
+    _referral_on_order_refunded(fresh or order)
     return True
 
 
@@ -7023,6 +7069,357 @@ def repeat_buyer_applies(product_id, quantity, chat_id):
             and has_completed_order(chat_id))
 
 
+# ---------- PROGRAM REFERRAL MODEL C (Sendy, 7 Des 2026) ----------
+# File referrals.json:
+#   {"codes": {KODE: chat_id pemberi, ...},
+#    "user_codes": {str(chat_id): KODE, ...},
+#    "referrals": [{"pengguna_baru": chat_id, "kode": ..., "pemberi": ...,
+#                   "status": "pending"/"done"/"batal",
+#                   "dibuat": epoch, "selesai": epoch|None,
+#                   "order_id": order pertama teman yang done|None}, ...],
+#    "coupons": [{"id": "CPN-XXXXXX", "pemilik": chat_id,
+#                 "status": "aktif"/"dipakai"/"kedaluwarsa"/"dicabut",
+#                 "diterbitkan": epoch, "kedaluwarsa": epoch,
+#                 "order_id": order yang sedang memakai kupon|None,
+#                 "used_order_id": order yang memakai kupon sampai done|None,
+#                 "failed_uses": 0,
+#                 "referral_pengguna_baru": chat_id teman|None}, ...]}
+def _load_referrals():
+    """Load referrals.json; tolerates a missing/empty/corrupt file."""
+    d = _load_json(REFERRALS_FILE, {})
+    if not isinstance(d, dict):
+        return {"codes": {}, "user_codes": {}, "referrals": [], "coupons": []}
+    for k in ("codes", "user_codes"):
+        if not isinstance(d.get(k), dict):
+            d[k] = {}
+    for k in ("referrals", "coupons"):
+        if not isinstance(d.get(k), list):
+            d[k] = []
+    return d
+
+
+def _save_referrals(data):
+    _save_json(REFERRALS_FILE, data)
+
+
+def buat_kode_referral(chat_id):
+    """Kode referral pengguna (dibuat sekali saat pertama kali buka
+    layar Ajak Teman, tidak berubah-ubah)."""
+    data = _load_referrals()
+    key = str(chat_id)
+    code = (data.get("user_codes") or {}).get(key)
+    if code:
+        return code
+    codes = data.setdefault("codes", {})
+    for _ in range(20):
+        code = "".join(secrets.choice(REFERRAL_CODE_ALPHABET)
+                       for _ in range(6))
+        if code not in codes:
+            break
+    else:
+        code = "R" + secrets.token_hex(3).upper()
+    codes[code] = chat_id
+    data.setdefault("user_codes", {})[key] = code
+    _save_referrals(data)
+    return code
+
+
+def catat_referral(chat_id, code):
+    """Catat pengguna baru yang /start pakai kode referral. Diam-diam
+    abaikan (balik False) kalau: kode tidak ada, kode milik sendiri,
+    pengguna sudah pernah ada order done, atau pengguna sudah pernah
+    pakai kode lain (kode pertama yang menang). Balik True kalau
+    dicatat."""
+    try:
+        data = _load_referrals()
+        owner = (data.get("codes") or {}).get(code)
+        if owner is None:
+            return False
+        try:
+            owner = int(owner)
+        except Exception:
+            return False
+        if owner == chat_id:
+            return False
+        if has_completed_order(chat_id):
+            return False
+        for r in data.get("referrals") or []:
+            if r.get("pengguna_baru") == chat_id:
+                return False
+        data.setdefault("referrals", []).append({
+            "pengguna_baru": chat_id, "kode": code, "pemberi": owner,
+            "status": "pending", "dibuat": int(time.time()),
+            "selesai": None, "order_id": None})
+        _save_referrals(data)
+        return True
+    except Exception:
+        return False
+
+
+def _referral_record_for_new_user(chat_id):
+    """Catatan referral pengguna baru ini (kalau pernah /start pakai
+    kode), atau None."""
+    try:
+        data = _load_referrals()
+        for r in data.get("referrals") or []:
+            if r.get("pengguna_baru") == chat_id:
+                return r
+    except Exception:
+        pass
+    return None
+
+
+def referral_friend_applies(product_id, quantity, chat_id):
+    """True kalau order ini dapat diskon referral teman baru (10%):
+    produk ikut referral, qty >= min, pengguna pernah daftar pakai
+    kode referral dalam 30 hari terakhir, dan belum pernah ada order
+    done yang memakai diskon referral ini. Order pertama qty 10
+    (promo 10 pcs) TIDAK menghabiskan diskon ini — diskon tetap bisa
+    dipakai di order berikutnya yang qty >= 20 dalam 30 hari itu."""
+    if product_id not in REFERRAL_PRODUCTS or quantity < REFERRAL_MIN_QTY:
+        return False
+    rec = _referral_record_for_new_user(chat_id)
+    if not rec:
+        return False
+    if int(time.time()) - int(rec.get("dibuat") or 0) > REFERRAL_FRIEND_WINDOW:
+        return False
+    for o in load_orders():
+        if (o.get("buyer_chat_id") == chat_id and o.get("status") == "done"
+                and o.get("referral_friend_discount")):
+            return False
+    return True
+
+
+def referral_coupon_price(product_id, tier):
+    """Harga jual per akun dengan kupon referral (15%), dibulatkan ke
+    kelipatan Rp10 (setengah ke atas). None kalau produk tidak punya
+    harga jual."""
+    base = tier_sell_price(product_id, tier)
+    if base is None:
+        return None
+    discounted = base * (100 - REFERRAL_COUPON_DISCOUNT_PCT) // 100
+    return ((discounted + 5) // 10) * 10
+
+
+def kupon_aktif(chat_id):
+    """Kupon referral aktif tertua milik pengguna ini (belum dipakai,
+    belum kedaluwarsa, tidak sedang dipakai order lain yang belum
+    selesai), atau None. Efek samping: kupon yang kedaluwarsa ditandai,
+    kupon yang order pemakainya berakhir gagal/batal dilepas di sini
+    (lazy) supaya bisa dipakai lagi satu kali percobaan ulang; kalau
+    pemakai kedua juga gagal, kupon kedaluwarsa."""
+    try:
+        data = _load_referrals()
+    except Exception:
+        return None
+    now = int(time.time())
+    changed = False
+    active = None
+    orders = None
+    for c in data.get("coupons") or []:
+        if c.get("pemilik") != chat_id or c.get("status") != "aktif":
+            continue
+        if now > int(c.get("kedaluwarsa") or 0):
+            c["status"] = "kedaluwarsa"
+            changed = True
+            continue
+        oid = c.get("order_id")
+        if oid:
+            if orders is None:
+                orders = load_orders()
+            o = find_order(orders, oid)
+            if o is None:
+                c["order_id"] = None
+                changed = True
+            elif o.get("status") == "done":
+                c["status"] = "dipakai"
+                c["used_order_id"] = oid
+                c["order_id"] = None
+                changed = True
+                continue
+            elif o.get("status") in _REFERRAL_COUPON_TERMINAL:
+                c["order_id"] = None
+                c["failed_uses"] = int(c.get("failed_uses") or 0) + 1
+                if c["failed_uses"] >= 2:
+                    c["status"] = "kedaluwarsa"
+                changed = True
+                if c.get("status") != "aktif":
+                    # Kupon kedaluwarsa (pemakai kedua juga gagal):
+                    # jangan kembalikan sebagai kupon aktif.
+                    continue
+            else:
+                # Order pemakai masih jalan: kupon sedang dipakai.
+                continue
+        if active is None:
+            active = c
+    if changed:
+        try:
+            _save_referrals(data)
+        except Exception:
+            pass
+    return active
+
+
+def referral_coupon_applies(product_id, quantity, chat_id):
+    """True kalau order ini dapat harga kupon referral (15%): produk
+    ikut referral, qty >= min, dan pengguna punya kupon aktif."""
+    if product_id not in REFERRAL_PRODUCTS or quantity < REFERRAL_MIN_QTY:
+        return False
+    return kupon_aktif(chat_id) is not None
+
+
+def referral_price_kind(product_id, quantity, chat_id):
+    """Cabang harga referral mana yang dipakai order ini: "coupon"
+    (kupon 15% pemberi) atau "friend" (diskon 10% teman baru), atau
+    None. Kupon menang atas diskon teman (15% > 10%); keduanya
+    setelah promo 10 pcs (qty 10 tidak pernah sampai sini karena
+    min qty referral 20). Dipakai sell_price_for_user, ringkasan
+    order, dan create_order supaya ketiganya sepakat."""
+    if product_id not in REFERRAL_PRODUCTS or quantity < REFERRAL_MIN_QTY:
+        return None
+    if kupon_aktif(chat_id) is not None:
+        return "coupon"
+    if referral_friend_applies(product_id, quantity, chat_id):
+        return "friend"
+    return None
+
+
+def _referral_reserve_coupon(coupon_id, order_id):
+    """Tandai kupon sedang dipakai order ini (reservasi saat order
+    dibuat). Balik False kalau kupon sudah tidak aktif / sudah
+    dipakai order lain."""
+    try:
+        data = _load_referrals()
+        for c in data.get("coupons") or []:
+            if (c.get("id") == coupon_id and c.get("status") == "aktif"
+                    and not c.get("order_id")):
+                c["order_id"] = order_id
+                _save_referrals(data)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _terbitkan_kupon(pemberi, referral_rec):
+    """Terbitkan 1 kupon hemat 15% (berlaku 30 hari) ke pemberi
+    referral + kirim pesan ke pemberi (teks persis rancangan)."""
+    if not pemberi:
+        return None
+    try:
+        data = _load_referrals()
+        codes = {c.get("id") for c in data.get("coupons") or []}
+        for _ in range(20):
+            cid = "CPN-" + "".join(secrets.choice(REFERRAL_CODE_ALPHABET)
+                                   for _ in range(6))
+            if cid not in codes:
+                break
+        else:
+            cid = "CPN-" + secrets.token_hex(3).upper()
+        now = int(time.time())
+        coupon = {"id": cid, "pemilik": pemberi, "status": "aktif",
+                  "diterbitkan": now, "kedaluwarsa": now + REFERRAL_COUPON_TTL,
+                  "order_id": None, "used_order_id": None, "failed_uses": 0,
+                  "referral_pengguna_baru": (
+                      referral_rec.get("pengguna_baru") if referral_rec else None)}
+        data.setdefault("coupons", []).append(coupon)
+        _save_referrals(data)
+        send_message(pemberi, REFERRAL_COUPON_ISSUED_TEXT)
+        log("referral: kupon %s terbit untuk %s (teman %s)"
+            % (cid, pemberi,
+               referral_rec.get("pengguna_baru") if referral_rec else "-"))
+        return coupon
+    except Exception as e:
+        log("referral: terbitkan kupon gagal %s" % e)
+        return None
+
+
+def _referral_on_order_delivered(order):
+    """Order pertama teman referral selesai (akun terkirim): tandai
+    referral done + terbitkan kupon 15% ke pemberi. Idempotent:
+    hanya jalan sekali (status referral pending -> done). Dipanggil
+    dari deliver_accounts (semua jalur done lewat sana)."""
+    try:
+        buyer = order.get("buyer_chat_id")
+        if not buyer:
+            return
+        data = _load_referrals()
+        rec = None
+        for r in data.get("referrals") or []:
+            if r.get("pengguna_baru") == buyer and r.get("status") == "pending":
+                rec = r
+                break
+        if not rec:
+            return
+        rec["status"] = "done"
+        rec["selesai"] = int(time.time())
+        rec["order_id"] = order.get("order_id")
+        _save_referrals(data)
+        _terbitkan_kupon(rec.get("pemberi"), rec)
+    except Exception as e:
+        log("referral: hook done gagal %s" % e)
+
+
+def _referral_on_order_refunded(order):
+    """Order yang sudah done lalu di-refund penuh: batalkan referral
+    yang diselesaikan order itu + cabut kupon yang sudah terbit kalau
+    belum dipakai. Kalau kupon sudah dipakai, tidak ditarik paksa —
+    dicatat (log) untuk ditinjau admin."""
+    try:
+        buyer = order.get("buyer_chat_id")
+        if not buyer:
+            return
+        data = _load_referrals()
+        changed = False
+        for r in data.get("referrals") or []:
+            if (r.get("pengguna_baru") == buyer and r.get("status") == "done"
+                    and r.get("order_id") == order.get("order_id")):
+                r["status"] = "batal"
+                changed = True
+                for c in data.get("coupons") or []:
+                    if c.get("referral_pengguna_baru") != buyer:
+                        continue
+                    if c.get("status") == "aktif":
+                        c["status"] = "dicabut"
+                        c["order_id"] = None
+                        changed = True
+                        log("referral: kupon %s dicabut (order %s di-refund)"
+                            % (c.get("id"), order.get("order_id")))
+                    elif c.get("status") == "dipakai":
+                        log("referral: order %s di-refund tapi kupon %s SUDAH "
+                            "dipakai — tinjau manual"
+                            % (order.get("order_id"), c.get("id")))
+        if changed:
+            _save_referrals(data)
+    except Exception as e:
+        log("referral: hook refund gagal %s" % e)
+
+
+def _referral_admin_line():
+    """Satu-dua baris statistik referral untuk panel admin (Sendy,
+    7 Des 2026): referral berhasil 7 hari terakhir + peringatan kalau
+    satu pemberi dapat >10 dalam 7 hari (ditinjau manual, bukan
+    diblokir otomatis)."""
+    try:
+        data = _load_referrals()
+        now = int(time.time())
+        week = [r for r in data.get("referrals") or []
+                if r.get("status") == "done"
+                and int(r.get("selesai") or 0) >= now - 7 * 86400]
+        counts = {}
+        for r in week:
+            counts[r.get("pemberi")] = counts.get(r.get("pemberi"), 0) + 1
+        line = "\nReferral 7 hari: %s berhasil" % len(week)
+        for pemberi, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+            if n > 10:
+                line += ("\n⚠️ Referral: pemberi %s dapat %s referral "
+                         "berhasil 7 hari terakhir — tinjau manual"
+                         % (pemberi, n))
+        return line
+    except Exception:
+        return ""
+
+
 def gsuite_quantities_for_user(chat_id, dur):
     """Daftar jumlah GSuite yang ditampilkan ke pengguna ini.
     10 pcs adalah promo pengguna baru (Regular 1 Hari). Sejak 4 Des
@@ -7062,6 +7459,15 @@ def sell_price_for_user(product_id, quantity, chat_id):
             and promo10_is_new(chat_id)):
         _promo = (PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD)
         return _promo.get(product_id, tier_sell_price(product_id, tier))
+    # Referral Model C (Sendy, 7 Des 2026): kupon 15% pemberi menang
+    # atas diskon 10% teman baru (15% > 10%); keduanya SETELAH promo
+    # 10 pcs dan SEBELUM Promo Setia (kupon tidak ditumpuk dengan
+    # Promo Setia — kupon yang dipakai, bukan 10% + 15%).
+    _ref_kind = referral_price_kind(product_id, quantity, chat_id)
+    if _ref_kind == "coupon":
+        return referral_coupon_price(product_id, tier)
+    if _ref_kind == "friend":
+        return repeat_buyer_price(product_id, tier)
     # Promo Setia (Sendy, 7 Des 2026): pembeli lama (pernah ada order
     # done) dapat hemat 10% tiap pembelian ulang, min qty 20. Cabang
     # ini SETELAH promo 10 pcs supaya @modularbase qty 10 tetap dapat
@@ -7247,6 +7653,31 @@ def show_saldo(chat_id, message=None):
             for a in TOPUP_AMOUNTS]
     rows.append([("◈ Order", "order", "primary")])
     rows.append([("« Kembali", "menu", "primary")])
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
+
+# Layar 🎁 Ajak Teman (Program Referral Model C, Sendy 7 Des 2026):
+# kode + link referral pengguna + tombol salin (pola tombol salin sama
+# seperti "📋 Salin Nominal" di layar bayar — copy_text Bot API 7.0+,
+# satu-satunya cara salin satu ketuk di HP Android). Teks persis
+# rancangan (drafts/referral_program_design.md bagian 5).
+REFERRAL_SCREEN_TEXT = (
+    "🎁 Ajak Teman, Dapat Hadiah\n"
+    "\n"
+    "Bagikan kode referral kamu ke teman. Temanmu hemat 10%% di order "
+    "pertamanya (min. 20 akun), kamu dapat kupon hemat 15%% buat order "
+    "berikutnya begitu order pertama temanmu selesai.\n"
+    "\n"
+    "Kode kamu: %s\n"
+    "Link kamu: https://t.me/Bahangarapan_bot?start=ref_%s")
+
+
+def show_referral_screen(chat_id, message=None):
+    """Layar 🎁 Ajak Teman: kode + link referral + tombol salin."""
+    code = buat_kode_referral(chat_id)
+    text = REFERRAL_SCREEN_TEXT % (code, code)
+    rows = [[("📋 Salin Kode", code, "copy")],
+            [("« Kembali", "menu", "primary")]]
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
@@ -7575,6 +8006,9 @@ def show_admin_panel(chat_id):
                 fmt_n((ytb or {}).get("stock") or 0),
                 fmt_n((hot or {}).get("stock") or 0),
                 len(pending), manual_status, _prov_name, n_users))
+    # Referral Model C (Sendy, 7 Des 2026): statistik + peringatan
+    # perujuk >10 referral/7 hari, di layar admin saja.
+    text += _referral_admin_line()
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("💰 Cadangan Dompet", "admin_wallet"), ("📈 Keuntungan Bersih", "admin_profit")],
@@ -8762,10 +9196,19 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
             and is_new_user):
         lines.append(PROMO10_LINE)
         _promo_shown = True
-    # Promo Setia (Sendy, 7 Des 2026): baris promo HANYA tampil kalau
-    # harga repeat buyer benar-benar berlaku untuk order ini — gerbang
-    # yang sama seperti sell_price_for_user.
-    if repeat_buyer_applies(product_id, qty, chat_id):
+    # Referral Model C (Sendy, 7 Des 2026): baris promo referral HANYA
+    # tampil kalau harga referral benar-benar berlaku untuk order ini —
+    # gerbang yang sama seperti sell_price_for_user (helper
+    # referral_price_kind, jangan hitung ulang). Kupon 15% menang atas
+    # Promo Setia, jadi barisnya saling lepas: kupon -> baris kupon,
+    # teman baru -> baris teman, kalau tidak ada keduanya -> baris
+    # Promo Setia.
+    _ref_kind = referral_price_kind(product_id, qty, chat_id)
+    if _ref_kind == "coupon":
+        lines.append(REFERRAL_COUPON_LINE)
+    elif _ref_kind == "friend":
+        lines.append(REFERRAL_FRIEND_LINE)
+    elif repeat_buyer_applies(product_id, qty, chat_id):
         lines.append(REPEAT_LINE)
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
@@ -10535,6 +10978,18 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
         pay_total, pay_fee = net_target, 0
     else:
         pay_total, pay_fee = ipaymu_gross_up(net_target)
+    # Referral Model C (Sendy, 7 Des 2026): tandai cabang harga referral
+    # yang dipakai order ini (helper yang sama seperti
+    # sell_price_for_user, jangan hitung ulang). Kupon dicatat supaya
+    # bisa ditandai dipakai saat order done / dilepas saat order gagal;
+    # diskon teman baru dicatat supaya diskon itu tidak dipakai dua
+    # kali di order yang selesai.
+    _ref_kind = referral_price_kind(product_id, quantity, chat_id)
+    _coupon_id = None
+    if _ref_kind == "coupon":
+        _c = kupon_aktif(chat_id)
+        if _c is not None:
+            _coupon_id = _c.get("id")
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
@@ -10546,6 +11001,8 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
         "topup_cost": topup_cost, "manual_total": net_target,
         "pay_total": pay_total, "pay_fee": pay_fee,
         "price_tier": _tier,
+        "coupon_id": _coupon_id,
+        "referral_friend_discount": bool(_ref_kind == "friend"),
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
         "tipe": _order_tipe,
@@ -10558,6 +11015,11 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
     }
     orders.append(order)
     save_orders(orders)
+    if _coupon_id:
+        # Reservasi kupon untuk order ini (satu kupon per order).
+        if not _referral_reserve_coupon(_coupon_id, order_id):
+            log("referral: kupon %s gagal direservasi untuk order %s"
+                % (_coupon_id, order_id))
     clear_state(chat_id)
     # Pembeli pilih cara bayar (keputusan Sendy 29 Nov 2026, kedua
     # fitur tetap nyala): QRIS Otomatis (dinamis, cepat, total sudah
@@ -10845,8 +11307,9 @@ def deliver_accounts(order):
                              len(accounts)))
         return False
     send_message(chat_id,
-                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar.\n\n%s" % (
-                     dur if dur else "-", DELIVERY_GUIDE_TEXT),
+                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar.\n\n%s\n\n%s" % (
+                     dur if dur else "-", DELIVERY_GUIDE_TEXT,
+                     REFERRAL_DELIVERY_LINE),
                  reply_markup=inline_keyboard([
                      [("👁 Lihat Email Saja", "emails:%s" % order["order_id"], "primary")],
                      [("🔄 Beli Lagi", "reorder:%s" % order["order_id"], "success")],
@@ -10855,6 +11318,9 @@ def deliver_accounts(order):
     # Upsell 7 Hari (Sendy 4 Des 2026): satu pesan tawaran setelah
     # akun 1 Hari terkirim (hanya regular_1d, sekali per order).
     _send_upsell_7d_after_delivery(order)
+    # Referral Model C (Sendy, 7 Des 2026): order pertama teman
+    # selesai (akun terkirim) -> referral done + kupon terbit.
+    _referral_on_order_delivered(order)
     return True
 
 
@@ -11941,6 +12407,14 @@ def handle_message(msg):
             # langsung layar intro GXP.
             show_gxp_intro(chat_id)
             return
+        if _payload.startswith("ref_"):
+            # Deep link referral (Model C, Sendy 7 Des 2026): catat
+            # pengguna baru ini (diam-diam kalau kode tidak valid /
+            # kode sendiri / sudah pernah order / sudah pakai kode
+            # lain), lalu tampilkan menu biasa.
+            catat_referral(chat_id, _payload[4:].upper())
+            show_menu(chat_id, username)
+            return
         show_menu(chat_id, username)
         return
     if cmd == "/info":
@@ -12166,6 +12640,9 @@ def handle_callback(query):
         return
     if data == "saldo":
         show_saldo(chat_id, message=msg)
+        return
+    if data == "referral":
+        show_referral_screen(chat_id, message=msg)
         return
     if data == "sk":
         show_sk(chat_id, 1, message=msg)
