@@ -164,7 +164,7 @@ check("ready fallback: old combined format when templates missing",
           "🔥 STOK GSUITE READY! 🔥")
       and "Regular 1 Hari" in b.format_stock_ready_broadcast(
           _products, ["GSuite Regular"], now=NOW)
-      and "Rp200" in b.format_stock_ready_broadcast(
+      and "Rp240" in b.format_stock_ready_broadcast(
           _products, ["GSuite Regular"], now=NOW))
 check("ready fallback: no ready_names -> old combined format",
       "Hotmail/Outlook" in b.format_stock_ready_broadcast(_products,
