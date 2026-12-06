@@ -380,10 +380,10 @@ state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(OLD, "olduser")
 o = created_order(OLD)
-check("E2 tier lama 20pcs 1d: sell 200/4000, topup 210, manual 4210, tier old",
-      o is not None and o.get("sell_each") == 200
-      and o.get("sell_total") == 4000 and o.get("topup_cost") == 210
-      and o.get("manual_total") == 4210 and o.get("price_tier") == "old",
+check("E2 tier lama 20pcs 1d Promo Setia: sell 180/3600, topup 210, manual 3810, tier old",
+      o is not None and o.get("sell_each") == 180
+      and o.get("sell_total") == 3600 and o.get("topup_cost") == 210
+      and o.get("manual_total") == 3810 and o.get("price_tier") == "old",
       "got %s" % (o or None))
 
 # E3: tier baru, Hotmail 200pcs -> 1270/254000/0/254000.
@@ -399,7 +399,7 @@ check("E3 tier baru Hotmail 200pcs: 1270/254000, topup 0, tier new",
       and o.get("manual_total") == 254000 and o.get("price_tier") == "new",
       "got %s" % (o or None))
 
-# E4: tier lama, Hotmail 200pcs -> 1050/210000/11200/221200.
+# E4: tier lama, Hotmail 200pcs Promo Setia -> 950/190000/11200/201200.
 reset_files()
 set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
@@ -408,10 +408,10 @@ state_store[str(OLD)] = {"draft": {"product": "hotmail", "quantity": 200,
                                    "dur": None, "tipe": "urut"}}
 b.create_order_and_show_qris(OLD, "olduser")
 o = created_order(OLD)
-check("E4 tier lama Hotmail 200pcs: 1050/210000, topup 11200, tier old",
-      o is not None and o.get("sell_each") == 1050
-      and o.get("sell_total") == 210000 and o.get("topup_cost") == 11200
-      and o.get("manual_total") == 221200 and o.get("price_tier") == "old",
+check("E4 tier lama Hotmail 200pcs Promo Setia: 950/190000, topup 11200, tier old",
+      o is not None and o.get("sell_each") == 950
+      and o.get("sell_total") == 190000 and o.get("topup_cost") == 11200
+      and o.get("manual_total") == 201200 and o.get("price_tier") == "old",
       "got %s" % (o or None))
 
 # E5: tier baru, promo 10pcs 1d -> 230/2300/0/2300, tier new.
@@ -428,8 +428,8 @@ check("E5 tier baru promo 10pcs: 230/2300, topup 0, tier new",
       "got %s" % (o or None))
 
 # E6: order tier lama TIDAK di-repricing setelah pembeli flip ke baru:
-# order dibuat saat old (manual 4210), saldo turun <200 -> flip new,
-# order tetap manual_total 4210 + price_tier old.
+# order dibuat saat old (manual 3810, Promo Setia), saldo turun <200
+# -> flip new, order tetap manual_total 3810 + price_tier old.
 reset_files()
 set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
@@ -442,13 +442,13 @@ _old_manual = o.get("manual_total") if o else None
 set_balance(OLD, 100)
 check("E6a setelah flip saldo<200: user_price_tier -> new",
       b.user_price_tier(OLD) == "new")
-check("E6b order lama TIDAK di-repricing: manual tetap 4210, tier old",
-      o is not None and _old_manual == 4210
-      and o.get("manual_total") == 4210
-      and o.get("sell_total") == 4000
+check("E6b order lama TIDAK di-repricing: manual tetap 3810, tier old",
+      o is not None and _old_manual == 3810
+      and o.get("manual_total") == 3810
+      and o.get("sell_total") == 3600
       and o.get("price_tier") == "old", "got %s" % (o or None))
-check("E6c order BARU setelah flip pakai harga baru (240)",
-      b.sell_price_for_user("regular_1d", 20, OLD) == 240)
+check("E6c order BARU setelah flip pakai harga baru (220, Promo Setia)",
+      b.sell_price_for_user("regular_1d", 20, OLD) == 220)
 
 # ================= F. pay_with_balance: tagihan = manual_total tersimpan =================
 # F1: tier baru, saldo cukup -> dipotong manual_total baru (4800).
@@ -482,9 +482,9 @@ b._credit_balance(OLD, 10000, "test")
 _store = {oo["order_id"]: dict(oo) for oo in orders_now}
 b.load_orders = lambda: [dict(x) for x in _store.values()]
 b.save_one_order = lambda oo: _store.__setitem__(oo["order_id"], dict(oo))
-check("F2 pay_with_balance tier lama: potong 4210 (sell 4000 + 7%)",
+check("F2 pay_with_balance tier lama: potong 3810 (sell 3600 + 7%, Promo Setia)",
       o is not None and b.pay_with_balance(OLD, o["order_id"]) is True
-      and b.get_user_balance(OLD) == 10500 - 4210,
+      and b.get_user_balance(OLD) == 10500 - 3810,
       "bal=%s" % b.get_user_balance(OLD))
 
 # ================= G. wallet reserve per tier =================
@@ -522,8 +522,8 @@ set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
 install_stubs(orders_with("done"))
 text, _pid = b.gsuite_summary_text(OLD, 20, "1", "urut")
-check("H2 summary tier lama 20pcs 1d: Rp200 / Rp4.000",
-      "Harga Satuan: Rp200" in text and "Total Produk: Rp4.000" in text,
+check("H2 summary tier lama 20pcs 1d Promo Setia: Rp180 / Rp3.600",
+      "Harga Satuan: Rp180" in text and "Total Produk: Rp3.600" in text,
       "got %r" % text)
 check("H3 upsell 7d tier baru: Rp870/Rp124/Rp1.680/hemat Rp810",
       b.upsell_7d_after_delivery_text(NEW) ==
