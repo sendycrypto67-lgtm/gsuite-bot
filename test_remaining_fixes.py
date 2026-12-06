@@ -10,6 +10,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
+# Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
+# tes tidak pernah menyentuh file data asli di folder repo.
+b.PRICE_TIER_FILE = "/tmp/test_remaining_fixes_tier.json"
+b.REFERRALS_FILE = "/tmp/test_remaining_fixes_referrals.json"
 
 PASS = []
 FAIL = []
@@ -199,10 +203,38 @@ check("T8 queue has 1 item", b._FULFILL_QUEUE.qsize() == 1)
 b._save_json(b.ORDERS_FILE, [{"order_id": "GSB-Q2", "status": "done", "buyer_chat_id": 1}])
 check("T8 done order not queued", not b._queue_fulfill("GSB-Q2", "karuhun"))
 
-# ---------- S13: countdown floor ----------
-check("S13 floor 870s -> 14", max(1, 870 // 60) == 14)
-check("S13 floor 900s -> 15", max(1, 900 // 60) == 15)
-check("S13 floor 5s -> 1", max(1, 5 // 60) == 1)
+# ---------- S13: countdown floor (audit mendalam 7 Des 2026, area 5) ----------
+# Dulu tes ini hanya aritmetika Python murni (max(1, x // 60)) — tes
+# palsu. Sekarang jalankan jalur poll ASLI (karuhun_poll_once) dengan
+# order awaiting_karuhun: floor 870 detik -> 14 menit (bukan ceil 15),
+# 5 detik -> 1 menit (bukan 0).
+_s13_orders = os.path.join(tmpdir, "orders_s13.json")
+b.ORDERS_FILE = _s13_orders
+b._karuhun_check_any_paid = lambda order, timeout=10: ("unpaid", None, None)
+b.edit_message_caption = lambda *a, **k: {"ok": True}
+_now = int(time.time())
+b._save_json(b.ORDERS_FILE, [
+    {"order_id": "GSB-S13A", "status": "awaiting_karuhun",
+     "buyer_chat_id": 1, "karuhun_expired_at": _now + 870,
+     "karuhun_countdown_min": 15, "_v": 1},
+    {"order_id": "GSB-S13B", "status": "awaiting_karuhun",
+     "buyer_chat_id": 1, "karuhun_expired_at": _now + 5,
+     "karuhun_countdown_min": 15, "_v": 1},
+    {"order_id": "GSB-S13C", "status": "awaiting_karuhun",
+     "buyer_chat_id": 1, "karuhun_expired_at": _now + 900,
+     "karuhun_countdown_min": 15, "_v": 1},
+])
+b.karuhun_poll_once()
+_after = {o["order_id"]: o for o in b.load_orders()}
+check("S13 poll asli: sisa 870s -> countdown 14 (floor, bukan ceil 15)",
+      _after["GSB-S13A"].get("karuhun_countdown_min") == 14,
+      "got %r" % _after["GSB-S13A"].get("karuhun_countdown_min"))
+check("S13 poll asli: sisa 5s -> countdown 1 (floor, bukan 0)",
+      _after["GSB-S13B"].get("karuhun_countdown_min") == 1,
+      "got %r" % _after["GSB-S13B"].get("karuhun_countdown_min"))
+check("S13 poll asli: sisa 900s -> countdown 15",
+      _after["GSB-S13C"].get("karuhun_countdown_min") == 15,
+      "got %r" % _after["GSB-S13C"].get("karuhun_countdown_min"))
 
 # ---------- T3: delivery-parked orders must NOT be re-fulfilled ----------
 b._save_json(b.ORDERS_FILE, [{"order_id": "GSB-DP1", "status": "awaiting_admin",
@@ -289,7 +321,7 @@ def _load_race():
                 _o["status"] = "failed_api"
     return _orders
 b.load_orders = _load_race
-b._karuhun_check_any_paid = lambda order, timeout=10: ("unpaid", None)
+b._karuhun_check_any_paid = lambda order, timeout=10: ("unpaid", None, None)
 b.cancel_pending_order(456)
 b.load_orders = _orig_load
 check("Cancel failed_api: buyer message has no 'hubungi admin'",
