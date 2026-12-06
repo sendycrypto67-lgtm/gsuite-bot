@@ -7507,7 +7507,7 @@ def show_admin_panel(chat_id):
                 len(pending), manual_status, _prov_name, n_users))
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
-        [("💰 Cadangan Dompet", "admin_wallet")],
+        [("💰 Cadangan Dompet", "admin_wallet"), ("📈 Keuntungan Bersih", "admin_profit")],
         [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
@@ -7806,6 +7806,105 @@ def show_wallet_reserve(chat_id):
                 [("← Kembali ke Panel Admin", "admin_panel")]]))
         else:
             send_message(chat_id, m)
+
+
+PROFIT_PRODUCT_LABELS = {
+    "regular_1d": "Regular 1 Hari",
+    "regular_3d": "Regular 3 Hari",
+    "regular_7d": "Regular 7 Hari",
+    "hotmail": "Hotmail/Outlook",
+    "gxp_gpy": "GSuite X Payment",
+    "topnod": "TopNod (jasa referral, sudah ditutup)",
+    "youtube_b_35d": "YouTube B",
+}
+
+
+def profit_summary():
+    """Keuntungan bersih kumulatif (Sendy 6 Des 2026): dari order
+    selesai saja — total yang dibayar pembeli dikurangi total modal
+    ke supplier. Order batal/gagal/refund tidak dihitung (uangnya
+    sudah dikembalikan ke pembeli). Saldo dompet pembeli yang belum
+    dibelanjakan dicatat terpisah (uang titipan, bukan untung). Biaya
+    topup MM, langganan Karuhun, dan VPS tidak masuk hitungan ini
+    (dibayar di luar bot)."""
+    done = [o for o in load_orders() if o.get("status") == "done"]
+    revenue = 0
+    modal = 0
+    qty = 0
+    per_product = {}
+    first_at = None
+    for o in done:
+        paid = int(o.get("pay_total") or o.get("manual_total") or 0)
+        cost = int(o.get("modal_total") or 0)
+        revenue += paid
+        modal += cost
+        qty += int(o.get("quantity") or 0)
+        pid = o.get("product") or "lainnya"
+        e = per_product.setdefault(pid, {"n": 0, "revenue": 0, "modal": 0})
+        e["n"] += 1
+        e["revenue"] += paid
+        e["modal"] += cost
+        try:
+            ts = int(o.get("created_at") or 0)
+        except Exception:
+            ts = 0
+        if ts and (first_at is None or ts < first_at):
+            first_at = ts
+    bals = _load_balances().get("users") or {}
+    wallet_total = sum(int((rec or {}).get("balance") or 0)
+                       for rec in bals.values())
+    return {"n_done": len(done), "qty": qty, "revenue": revenue,
+            "modal": modal, "profit": revenue - modal,
+            "per_product": per_product, "first_at": first_at,
+            "wallet_total": wallet_total}
+
+
+def show_profit_summary(chat_id):
+    """Layar admin: keuntungan bersih kumulatif dari order selesai,
+    sejak order selesai pertama sampai sekarang. Angka dihitung live
+    dari orders.json, jadi bertambah sendiri begitu ada order baru
+    yang selesai."""
+    s = profit_summary()
+    if not s["n_done"]:
+        send_message(chat_id,
+                     "📈 Keuntungan Bersih\n\nBelum ada order selesai.",
+                     reply_markup=inline_keyboard([
+                         [("← Kembali ke Panel Admin", "admin_panel")]]))
+        return
+    if s["first_at"]:
+        t = time.gmtime(s["first_at"] + WIB_OFFSET)
+        since = "Sejak %d %s %d sampai sekarang\n" % (
+            t.tm_mday, BULAN_ID[t.tm_mon - 1][:3], t.tm_year)
+    else:
+        since = ""
+    text = ("📈 Keuntungan Bersih\n"
+            "\n"
+            "%s"
+            "Order selesai: %s\n"
+            "Akun terjual: %s\n"
+            "\n"
+            "Total dibayar pembeli: %s\n"
+            "Total modal ke supplier: %s\n"
+            "Keuntungan bersih: %s\n" % (
+                since, fmt_n(s["n_done"]), fmt_n(s["qty"]),
+                rp(s["revenue"]), rp(s["modal"]), rp(s["profit"])))
+    if s["per_product"]:
+        lines = ["", "Rincian per produk:"]
+        for pid in sorted(s["per_product"],
+                          key=lambda p: -s["per_product"][p]["revenue"]):
+            e = s["per_product"][pid]
+            label = PROFIT_PRODUCT_LABELS.get(pid, pid)
+            lines.append("• %s — %s order, untung %s" % (
+                label, fmt_n(e["n"]), rp(e["revenue"] - e["modal"])))
+        text += "\n".join(lines) + "\n"
+    text += ("\n"
+             "Saldo dompet pembeli yang belum dibelanjakan: %s "
+             "(uang titipan, bukan untung)\n"
+             "Dihitung dari order yang selesai saja. Biaya topup MM, "
+             "langganan Karuhun, dan VPS tidak masuk hitungan ini."
+             % rp(s["wallet_total"]))
+    send_message(chat_id, text, reply_markup=inline_keyboard([
+        [("← Kembali ke Panel Admin", "admin_panel")]]))
 
 
 def _check_wallet_reserve_warn():
@@ -12077,6 +12176,12 @@ def handle_callback(query):
             send_message(chat_id, "Hanya admin yang bisa lihat cadangan dompet.")
             return
         show_wallet_reserve(chat_id)
+        return
+    if data == "admin_profit":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa lihat keuntungan bersih.")
+            return
+        show_profit_summary(chat_id)
         return
     if data.startswith("pause:"):
         if not _is_admin_callback(query):
