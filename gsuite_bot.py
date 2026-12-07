@@ -2988,6 +2988,14 @@ def karuhun_poll_once():
                 # beda kode unik sampai Rp98) — refund pakai angka ini.
                 if _paid_amt:
                     o["karuhun_paid_amount"] = int(_paid_amt)
+                # Insiden 8 Des 2026: tandai auto_paid di sini juga.
+                # Jalur bayar Karuhun normal ini satu-satunya penanda
+                # bayar sebelum antre — tanpa ini gerbang
+                # _is_wallet_paid_order melewatkan sapuan preorder +
+                # kredit order gagal untuk semua order bayar Karuhun.
+                if txid or _paid_amt:
+                    o["auto_paid"] = True
+                    o["paid_source"] = "karuhun"
                 if txid or _paid_amt:
                     save_one_order(o)
                 log("karuhun poll %s terbayar, penuhi order" % o["order_id"])
@@ -4579,6 +4587,14 @@ def _is_wallet_paid_order(order):
     if int(order.get("balance_paid") or 0) > 0:
         return True
     if order.get("auto_paid"):
+        return True
+    # Insiden 8 Des 2026: order GXP bayar Karuhun tidak pernah dapat
+    # auto_paid (karuhun_poll_once hanya menyimpan txid + nominal),
+    # jadi gerbang ketat F6 di atas diam-diam melewatkan sapuan
+    # preorder 40+ menit padahal MM sudah success. karuhun_paid_amount
+    # hanya ditulis saat API Karuhun positif bilang terbayar (F8),
+    # jadi ini bukti bayar yang sama kuatnya dengan auto_paid.
+    if int(order.get("karuhun_paid_amount") or 0) > 0:
         return True
     return False
 
@@ -7515,6 +7531,12 @@ def failed_order_credit_loop():
                             _resolve_failed_paid_order(order)
                         elif st == "preorder_waiting":
                             if not _is_wallet_paid_order(order):
+                                # Insiden 8 Des 2026: lewatan diam-diam di
+                                # sini menyembunyikan order GXP berbayar
+                                # yang tidak tersapu 40+ menit. Catat
+                                # supaya ketahuan di log, bukan diam.
+                                log("sapuan preorder %s: belum ada bukti bayar, lewati"
+                                    % order.get("order_id"))
                                 continue
                             _resolve_preorder_waiting(order)
                     # Sapuan PO Regular (Sendy, 6 Des 2026): jalan juga di
