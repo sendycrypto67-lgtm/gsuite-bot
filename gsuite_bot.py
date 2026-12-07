@@ -11042,18 +11042,22 @@ def admin_status(chat_id):
 
 
 def admin_log(chat_id):
-    """Kirim 15 baris terakhir bot.log ke admin."""
-    path = os.path.join(BASE_DIR, "bot.log")
+    """Kirim 15 baris terakhir log bot ke admin.
+    Dulu baca bot.log (file redirect nohup lama) — file itu sudah
+    tidak ada sejak bot jalan via systemd, jadi tombol Log selalu
+    menjawab 'tidak ditemukan' (Sendy, 7 Des 2026 13:53 WIB).
+    Sekarang baca LOG_FILE (gsuite_bot.log), tempat log() menulis."""
+    path = LOG_FILE
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
     except OSError:
-        send_message(chat_id, "📋 Log bot.log tidak ditemukan di server.")
+        send_message(chat_id, "📋 Log gsuite_bot.log tidak ditemukan di server.")
         return
     tail = "".join(lines[-15:]).strip() or "(log kosong)"
     if len(tail) > 3500:
         tail = "...\n" + tail[-3500:]
-    send_message(chat_id, "📋 Log Terakhir (bot.log)\n\n" + tail)
+    send_message(chat_id, "📋 Log Terakhir (gsuite_bot.log)\n\n" + tail)
 
 
 # ---------------- CADANGAN DOMPET / SALDO WAJIB (Sendy 4 Des 2026) ----------------
