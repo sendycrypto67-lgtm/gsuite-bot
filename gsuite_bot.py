@@ -1498,38 +1498,49 @@ def inline_keyboard(rows):
     return {"inline_keyboard": kb}
 
 
-def main_menu_keyboard(chat_id=None):
-    # Button layout exactly like the supplier bot @mmproject_gsuite_bot
-    # (UI baru 29 Nov 2026). No renewal button: the MM reseller portal
-    # has no renewal feature. No Gabung Reseller: this bot IS a reseller
-    # of MM, it does not recruit resellers. Tombol Saldo KEMBALI 2 Des
-    # 2026 atas kata Sendy (fitur saldo pembeli / deposit disetujui
-    # 22:53 WIB): pembeli top up saldo, bayar pakai saldo, dan refund
-    # otomatis masuk ke saldo. Warna tombol (Bot API 9.4+): aksi utama
-    # hijau (success), sisanya biru (primary), persis pola supplier.
+def _regular_out_of_stock(products):
+    """True kalau ada Regular 1/3/7 Hari yang bisa di-pre-order tapi
+    stoknya habis (perapihan beranda, Sendy 7 Des 2026 22:00 WIB):
+    produk tersedia, tidak dijeda, dan stok efektif di bawah minimum
+    order. Produk maintenance/dijeda tidak dihitung, karena Pre-Order
+    tidak bisa dibuat untuknya. products=None -> False (tanpa data
+    katalog, tombol Pre-Order tidak ditampilkan)."""
+    if not products:
+        return False
+    for pid in ("regular_1d", "regular_3d", "regular_7d"):
+        p = find_product(products, pid)
+        if not p or not p.get("available"):
+            continue
+        if is_paused(pid):
+            continue
+        if (p.get("stock") or 0) < MIN_GSUITE_QTY:
+            return True
+    return False
+
+
+def main_menu_keyboard(chat_id=None, products=None):
+    # Beranda dirapikan (Sendy 7 Des 2026 22:00 WIB): dari 10+ tombol
+    # jadi 6 — Order, Saldo Saya, Ajak Teman, Testimoni, Info,
+    # Akun Saya. Tombol GSuite X Payment DIHAPUS dari beranda (GXP
+    # sudah ada di dalam layar Order). History, Langganan, Settings,
+    # dan Refresh Stok pindah ke menu "Akun Saya". S&K pindah ke
+    # dalam Info. Pre-Order HANYA tampil kalau ada Regular yang
+    # stoknya habis (products harus dipasok pemanggil yang sudah
+    # punya katalog, mis. show_menu; tanpa products, tombol itu
+    # tidak tampil). Warna tombol (Bot API 9.4+): aksi utama hijau
+    # (success), sisanya biru (primary), persis pola supplier.
     rows = [
-        # GXP di BARIS PALING ATAS (Sendy 5 Des 2026, push GXP): tombol
-        # utama GSuite X Payment menonjol di atas Order/History.
-        [("🏷️ GSuite X Payment", "order_gxp", "primary")],
-        [("◈ Order", "order", "success"), ("◈ History", "riwayat", "primary")],
-        # Pre-Order di bawah Order (Sendy, 6 Des 2026 02:42 WIB,
-        # pindah dari layar Order): pembeli langsung lihat dari menu
-        # utama. HIJAU seperti Order (Sendy, 6 Des 2026 02:57 WIB).
-        [("⏳ Pre-Order", "preorder_list", "success")],
-        [("◈ Info", "info", "primary"), ("◈ S&K", "sk", "primary")],
-        [("💰 Saldo Saya", "saldo", "primary")],
-        # Ajak Teman (Program Referral Model C, Sendy 7 Des 2026):
-        # kode referral + hadiah, di menu utama supaya gampang ketemu.
-        [("🎁 Ajak Teman", "referral", "primary")],
-        # Testimoni Pembeli (Sendy, 7 Des 2026): layar testimoni terbit
-        # + kirim testimoni baru, di menu utama supaya gampang ketemu.
-        [("⭐ Testimoni", "testimoni", "primary")],
-        # Langganan Otomatis (Sendy, 7 Des 2026): order rutin dari
-        # saldo tiap habis masa aktif, di menu utama.
-        [("🔄 Langganan", "sub:list", "primary")],
-        [("◈ Settings", "settings", "primary")],
+        [("◈ Order", "order", "success")],
     ]
-    rows.append([("↻ Refresh Stok", "stock", "primary")])
+    if _regular_out_of_stock(products):
+        rows.append([("⏳ Pre-Order", "preorder_list", "success")])
+    rows += [
+        [("💰 Saldo Saya", "saldo", "primary"),
+         ("🎁 Ajak Teman", "referral", "primary")],
+        [("⭐ Testimoni", "testimoni", "primary"),
+         ("◈ Info", "info", "primary")],
+        [("👤 Akun Saya", "account", "primary")],
+    ]
     return inline_keyboard(rows)
 
 
@@ -10173,6 +10184,27 @@ def _stock_section(label, product, min_qty):
     return "◈ %s\n✦ Stok Tersedia\nTersedia: %s akun" % (label, fmt_n(stock))
 
 
+def order_price_lines(chat_id):
+    """Daftar harga LENGKAP untuk layar Order (perapihan beranda,
+    Sendy 7 Des 2026 22:00 WIB): harga lengkap PINDAH dari /start ke
+    sini. Harga yang tampil adalah harga JUAL, modal tidak pernah
+    tampil, dan ikut tier pengguna (tier baru vs tier lama
+    grandfathered, angka tidak diubah)."""
+    _tier = user_price_tier(chat_id)
+    _p1 = tier_sell_price("regular_1d", _tier)
+    _p3 = tier_sell_price("regular_3d", _tier)
+    _p7 = tier_sell_price("regular_7d", _tier)
+    _ph = tier_sell_price("hotmail", _tier)
+    return ["<blockquote>✦ Harga ❞</blockquote>",
+            gxp_price_line(chat_id=chat_id),
+            "◈ Regular 1 Hari: <b>%s</b>" % rp(_p1),
+            "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
+                rp(_p3), _hemat_vs_1d(_p3, 3, _p1)),
+            "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
+                rp(_p7), _hemat_vs_1d(_p7, 7, _p1)),
+            "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(_ph)]
+
+
 def welcome_text(chat_id, username, products):
     """Sambutan RINGKAS (Sendy 5 Des 2026, disetujui di main chat):
     ~14 baris, tombol langsung kelihatan tanpa scroll. Yang dihapus
@@ -10182,6 +10214,9 @@ def welcome_text(chat_id, username, products):
     Statistik). Yang tetap: Saldo Saya di bawah Halo. Label stok
     Regular ("Regular 1 HARI" dst), Hotmail PALING BAWAH di bawah
     GXP, GXP di Stok pakai ⭐ di awal kalimat.
+    Perapihan beranda (Sendy 7 Des 2026 22:00 WIB): daftar harga
+    lengkap PINDAH ke layar Order; di beranda tinggal SATU baris
+    ringkas harga (Regular mulai + Hotmail + GXP, ikut tier pengguna).
     Harga yang tampil adalah harga JUAL, modal tidak pernah tampil."""
     reg1 = find_product(products, "regular_1d")
     reg3 = find_product(products, "regular_3d")
@@ -10223,23 +10258,18 @@ def welcome_text(chat_id, username, products):
     else:
         lines.append("◈ Hotmail: ❌ Habis")
     # Prices follow the viewing user's tier (Sendy 6 Dec 2026): new
-    # 240/560/870/1270, old 200/470/800/1050. The save percent is
-    # COMPUTED from the tier prices (3 Hari 22% both tiers; 7 Hari
-    # 43% old / 48% new), never hardcoded.
+    # 240/560/870/1270, old 200/470/800/1050. Perapihan beranda
+    # (Sendy 7 Des 2026 22:00 WIB): di beranda tinggal SATU baris
+    # ringkas — Regular mulai (harga 1 Hari, yang termurah), Hotmail,
+    # dan GXP hari ini (promo Jumat-Minggu ikut gxp_sell_price);
+    # daftar lengkapnya ada di layar Order (order_price_lines).
     _tier = user_price_tier(chat_id)
     _p1 = tier_sell_price("regular_1d", _tier)
-    _p3 = tier_sell_price("regular_3d", _tier)
-    _p7 = tier_sell_price("regular_7d", _tier)
     _ph = tier_sell_price("hotmail", _tier)
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
-              gxp_price_line(chat_id=chat_id),
-              "◈ Regular 1 Hari: <b>%s</b>" % rp(_p1),
-              "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
-                  rp(_p3), _hemat_vs_1d(_p3, 3, _p1)),
-              "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
-                  rp(_p7), _hemat_vs_1d(_p7, 7, _p1)),
-              "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(_ph)]
+              "◈ Harga: Regular mulai <b>%s</b>/akun • Hotmail <b>%s</b>/akun • GXP <b>%s</b>/akun" % (
+                  rp(_p1), rp(_ph), rp(gxp_sell_price(chat_id=chat_id)))]
     return "\n".join(lines)
 
 
@@ -10250,8 +10280,9 @@ def send_menu_photo(chat_id, username, products=None):
     """Kirim /start sebagai foto banner + caption sambutan (ala MM).
     Kalau banner tidak ada atau caption kepanjangan (>1024 karakter),
     fallback kirim teks biasa."""
-    text = welcome_text(chat_id, username, products or get_products())
-    kb = main_menu_keyboard(chat_id)
+    products = products or get_products()
+    text = welcome_text(chat_id, username, products)
+    kb = main_menu_keyboard(chat_id, products)
     if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
         res = send_photo_cached(chat_id, BANNER_FILE, caption=text, reply_markup=kb,
                                 parse_mode="HTML")
@@ -10269,7 +10300,7 @@ def show_menu(chat_id, username, message=None, force=False):
     text = welcome_text(chat_id, username, products)
     if message and len(text) <= 1024:
         res = edit_nav(chat_id, message, text,
-                       reply_markup=main_menu_keyboard(chat_id), parse_mode="HTML",
+                       reply_markup=main_menu_keyboard(chat_id, products), parse_mode="HTML",
                        fallback_send=False)
         if res.get("ok"):
             return res
@@ -10304,6 +10335,28 @@ def show_saldo(chat_id, message=None):
             for a in TOPUP_AMOUNTS]
     rows.append([("◈ Order", "order", "primary")])
     rows.append([("« Kembali", "menu", "primary")])
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
+
+# ---------------- Menu 👤 Akun Saya (perapihan beranda, Sendy 7 Des 2026 22:00 WIB) ----------------
+# History, Langganan, Settings, dan Refresh Stok pindah dari beranda
+# ke menu ini. Refresh Stok tetap berarti refresh stok lalu tampilkan
+# beranda lagi (callback "stock" yang sudah ada), bukan layar baru.
+
+def show_account(chat_id, message=None):
+    """Menu Akun Saya: History, Langganan, Settings, Refresh Stok,
+    plus kembali ke beranda."""
+    text = ("👤 Akun Saya\n"
+            "\n"
+            "Riwayat pesanan, langganan otomatis, pengaturan akun, "
+            "dan refresh stok.")
+    rows = [
+        [("◈ History", "riwayat", "primary")],
+        [("🔄 Langganan", "sub:list", "primary")],
+        [("◈ Settings", "settings", "primary")],
+        [("↻ Refresh Stok", "stock", "primary")],
+        [("« Kembali", "menu", "primary")],
+    ]
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
@@ -10353,7 +10406,7 @@ def show_subscriptions(chat_id, message=None):
         rows.append([("❌ Batalkan %s" % _sub_label(s),
                       "sub:cancel:%s" % s.get("id"), "danger")])
     rows.append([("➕ Buat Langganan", "sub:new", "success")])
-    rows.append([("« Kembali", "menu", "primary")])
+    rows.append([("« Kembali", "account", "primary")])
     edit_nav(chat_id, message, "\n".join(lines), reply_markup=inline_keyboard(rows))
 
 
@@ -11069,7 +11122,7 @@ def show_sk(chat_id, page=1, message=None):
     rows = [[("«", "skpage:%s" % (page - 1), "primary"),
              ("%s/%s" % (page, len(SK_PAGES)), "noop", "primary"),
              ("»", "skpage:%s" % (page + 1), "primary")],
-            [("« Kembali", "menu", "primary")]]
+            [("« Kembali", "info", "primary")]]
     kb = inline_keyboard(rows)
     edit_nav(chat_id, message, text, kb)
 
@@ -11118,6 +11171,9 @@ def show_info(chat_id, username, message=None):
                 fmt_n(n_created), fmt_n(n_hotmail), format_uptime()))
     edit_nav(chat_id, message, text, parse_mode="HTML", reply_markup=inline_keyboard([
         [("◈ Profil", "profil", "primary")],
+        # S&K pindah ke dalam Info (perapihan beranda, Sendy 7 Des 2026
+        # 22:00 WIB): tombol S&K tidak lagi di beranda.
+        [("📄 Syarat & Ketentuan", "sk", "primary")],
         [("📢 Channel", "https://t.me/bahangarapan_channel", "url")],
         [("« Kembali", "menu", "primary")],
     ]))
@@ -11217,7 +11273,7 @@ def show_riwayat(chat_id, message=None):
             break
     if _last_done is not None:
         _rows.append([("🔄 Beli Lagi (pesanan terakhir)", "reorder:%s" % _last_done["order_id"], "success")])
-    _rows.append([("« Kembali", "menu", "primary")])
+    _rows.append([("« Kembali", "account", "primary")])
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(_rows))
 
 
@@ -11934,7 +11990,7 @@ def show_settings(chat_id, message=None):
           "success" if ws == "youtube_b_35d" else "primary")],
         [("◈ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain", "primary")],
         [("◈ Password: %s" % pw, "set_pass", "primary")],
-        [("« Kembali", "menu", "primary")],
+        [("« Kembali", "account", "primary")],
     ]
     kb = inline_keyboard(rows)
     edit_nav(chat_id, message, text, kb)
@@ -12020,10 +12076,13 @@ def _order_menu_keyboard(products):
 def show_order_menu(chat_id, message=None):
     """Layar Order ala supplier UI baru: pilih produk GSuite / Hotmail.
     YouTube B tidak ada di menu ini (supplier juga tidak menampilkannya);
-    YTB dipesan lewat workspace di Settings (durasi 35 hari)."""
+    YTB dipesan lewat workspace di Settings (durasi 35 hari).
+    Perapihan beranda (Sendy 7 Des 2026 22:00 WIB): daftar harga
+    lengkap tampil di sini (pindahan dari /start)."""
     products = get_products(force=True)
-    edit_nav(chat_id, message, "◈ Order",
-             reply_markup=_order_menu_keyboard(products))
+    text = "◈ Order\n\n" + "\n".join(order_price_lines(chat_id))
+    edit_nav(chat_id, message, text,
+             reply_markup=_order_menu_keyboard(products), parse_mode="HTML")
 
 
 def show_order_menu_with_banner(chat_id, message=None):
@@ -12039,9 +12098,14 @@ def show_order_menu_with_banner(chat_id, message=None):
     products = get_products(force=True)
     path = os.path.join(BASE_DIR, ORDER_BANNER_FILE)
     if os.path.isfile(path):
-        res = send_photo_cached(chat_id, path, caption="◈ Order",
+        # Caption banner memuat daftar harga lengkap (pindahan dari
+        # /start, Sendy 7 Des 2026 22:00 WIB) supaya harga terlihat
+        # di layar Order yang ber-banner ini.
+        caption = "◈ Order\n\n" + "\n".join(order_price_lines(chat_id))
+        res = send_photo_cached(chat_id, path, caption=caption,
                                 reply_markup=_order_menu_keyboard(products),
-                                message_effect_id=ORDER_BANNER_EFFECT_ID)
+                                message_effect_id=ORDER_BANNER_EFFECT_ID,
+                                parse_mode="HTML")
         if res.get("ok"):
             return res
         log("banner layar Order gagal (%s), fallback teks" % res.get("description"))
@@ -16704,6 +16768,10 @@ def handle_callback(query):
         return
     if data == "referral":
         show_referral_screen(chat_id, message=msg)
+        return
+    if data == "account":
+        # Menu Akun Saya (perapihan beranda, Sendy 7 Des 2026 22:00 WIB).
+        show_account(chat_id, message=msg)
         return
     # ---- Testimoni Pembeli (Sendy, 7 Des 2026) ----
     if data == "testimoni":
