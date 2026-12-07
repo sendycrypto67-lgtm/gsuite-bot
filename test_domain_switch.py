@@ -34,6 +34,17 @@ Fix:
   tetap ngotot, PO tetap antre seperti biasa (Sendy 12:24 WIB).
 - clear_domain_cap: order berhasil di satu domain menghapus batas
   domain itu.
+
+Perubahan 7 Des 2026 13:03 WIB (order -012, Sendy: "Aku muak"):
+cap domain berlaku untuk SEMUA tipe di domain itu, bukan per tipe.
+Bukti: galrut.com gagal acak (order -009, 12:29) dan urut (order
+-012, 13:01) dengan angka SAMA "tersedia 5" — jadi 'tersedia N' dari
+MM adalah stok DOMAIN itu. Dulu kuncinya per tipe, jadi cap acak
+tidak menahan order urut di domain yang sama dan pembeli kedua
+tetap bayar Rp4.401 lalu gagal dan jadi PO (akhirnya done juga
+25 akun dari tells.my.id setelah terima tawaran pindah domain,
+tapi pembeli sempat gagal dulu — itulah yang membuat Sendy muak).
+Sekarang satu cap menahan semua tipe di domain itu.
 """
 import json
 import os
@@ -144,25 +155,25 @@ def _save_order(order):
 
 # --- 1. Domain cap: record / get / clear / TTL ---
 _fresh_caps()
-b.record_domain_cap("regular_1d", "acak", "galrut.com", 5)
-check("cap tercatat 5", b.get_domain_cap("regular_1d", "acak", "galrut.com") == 5)
+b.record_domain_cap("regular_1d", "galrut.com", 5)
+check("cap tercatat 5", b.get_domain_cap("regular_1d", "galrut.com") == 5)
 check("cap domain lain None",
-      b.get_domain_cap("regular_1d", "acak", "geieml.my.id") is None)
-check("cap tipe lain None",
-      b.get_domain_cap("regular_1d", "urut", "galrut.com") is None)
+      b.get_domain_cap("regular_1d", "geieml.my.id") is None)
+check("cap berlaku untuk SEMUA tipe di domain itu (bukan per tipe)",
+      b.get_domain_cap("regular_1d", "galrut.com") == 5)
 check("cap produk lain None",
-      b.get_domain_cap("regular_3d", "acak", "galrut.com") is None)
-b.clear_domain_cap("regular_1d", "acak", "galrut.com")
+      b.get_domain_cap("regular_3d", "galrut.com") is None)
+b.clear_domain_cap("regular_1d", "galrut.com")
 check("cap terhapus setelah clear",
-      b.get_domain_cap("regular_1d", "acak", "galrut.com") is None)
+      b.get_domain_cap("regular_1d", "galrut.com") is None)
 
 _fresh_caps()
-b.record_domain_cap("regular_1d", "acak", "galrut.com", 5)
+b.record_domain_cap("regular_1d", "galrut.com", 5)
 _caps = b.load_domain_caps()
-_caps["regular_1d:acak:galrut.com"]["at"] = int(time.time()) - 13 * 3600
+_caps["regular_1d:galrut.com"]["at"] = int(time.time()) - 13 * 3600
 b._save_domain_caps(_caps)
 check("cap basi 13 jam -> None",
-      b.get_domain_cap("regular_1d", "acak", "galrut.com") is None)
+      b.get_domain_cap("regular_1d", "galrut.com") is None)
 
 # --- 2. note_mm_out_of_stock: error domain -> cap domain, BUKAN ceiling ---
 _fresh_caps()
@@ -172,7 +183,7 @@ b.note_mm_out_of_stock(
     "out_of_stock Stok Regular 1 Hari di galrut.com tidak cukup (tersedia 5).",
     "acak", 645)
 check("error domain: cap domain 5",
-      b.get_domain_cap("regular_1d", "acak", "galrut.com") == 5)
+      b.get_domain_cap("regular_1d", "galrut.com") == 5)
 check("error domain: TIDAK ada batas tipe",
       b.get_stock_ceiling("regular_1d", "acak") is None)
 
@@ -185,25 +196,25 @@ b.note_mm_out_of_stock(
 check("error umum: batas tipe 6",
       b.get_stock_ceiling("regular_1d", "acak") == 6)
 check("error umum: TIDAK ada cap domain",
-      b.get_domain_cap("regular_1d", "acak", "galrut.com") is None)
+      b.get_domain_cap("regular_1d", "galrut.com") is None)
 
 # --- 3. _domain_cap_blocks ---
 _fresh_caps()
-b.record_domain_cap("regular_1d", "acak", "galrut.com", 5)
+b.record_domain_cap("regular_1d", "galrut.com", 5)
 check("blokir: qty 50 > cap 5",
-      b._domain_cap_blocks("regular_1d", "acak", "galrut.com", 50) is True)
+      b._domain_cap_blocks("regular_1d", "galrut.com", 50) is True)
 check("lolos: qty 5 == cap 5",
-      b._domain_cap_blocks("regular_1d", "acak", "galrut.com", 5) is False)
+      b._domain_cap_blocks("regular_1d", "galrut.com", 5) is False)
 check("blokir: qty 6 > cap 5",
-      b._domain_cap_blocks("regular_1d", "acak", "galrut.com", 6) is True)
+      b._domain_cap_blocks("regular_1d", "galrut.com", 6) is True)
 check("lolos: domain otomatis tidak kena",
-      b._domain_cap_blocks("regular_1d", "acak", "otomatis", 50) is False)
+      b._domain_cap_blocks("regular_1d", "otomatis", 50) is False)
 check("lolos: domain lain tidak kena",
-      b._domain_cap_blocks("regular_1d", "acak", "geieml.my.id", 50) is False)
-check("lolos: tanpa cap tidak kena",
-      b._domain_cap_blocks("regular_1d", "urut", "galrut.com", 50) is False)
+      b._domain_cap_blocks("regular_1d", "geieml.my.id", 50) is False)
+check("lolos: domain tanpa cap tidak kena",
+      b._domain_cap_blocks("regular_1d", "kutleas.com", 50) is False)
 check("lolos: Hotmail bukan Regular",
-      b._domain_cap_blocks("hotmail", None, "galrut.com", 500) is False)
+      b._domain_cap_blocks("hotmail", "galrut.com", 500) is False)
 
 # --- 4. Tawaran pindah domain ---
 _fresh_caps()
@@ -310,6 +321,28 @@ ok6 = b._maybe_offer_domain_switch(
     dict(ORDER), "out_of_stock",
     "out_of_stock Stok Regular 1 Hari di galrut.com tidak cukup (tersedia 5).")
 check("setelah tolak: tidak ditawari lagi", ok6 is False and not _SENT)
+
+# --- 7. Regresi order -012 (7 Des 2026 13:01 WIB) ---
+# Cap yang dipelajari dari gagal ACAK di galrut.com HARUS menahan
+# order URUT di domain yang sama. Dulu kuncinya per tipe, jadi
+# pembeli kedua (urut x20, Rp4.401) tetap bayar lalu gagal.
+_fresh_caps()
+_fresh_ceiling()
+b.note_mm_out_of_stock(
+    "regular_1d", "out_of_stock",
+    "out_of_stock Stok Regular 1 Hari di galrut.com tidak cukup (tersedia 5).",
+    "acak", 645)
+check("regresi -012: cap 5 tercatat dari gagal acak",
+      b.get_domain_cap("regular_1d", "galrut.com") == 5)
+check("regresi -012: order urut x20 di galrut.com DITAHAN",
+      b._domain_cap_blocks("regular_1d", "galrut.com", 20) is True)
+check("regresi -012: order urut x5 di galrut.com lolos (qty == cap)",
+      b._domain_cap_blocks("regular_1d", "galrut.com", 5) is False)
+check("regresi -012: order urut x20 domain otomatis lolos",
+      b._domain_cap_blocks("regular_1d", "otomatis", 20) is False)
+b.clear_domain_cap("regular_1d", "galrut.com")
+check("regresi -012: sukses di domain itu hapus cap",
+      b.get_domain_cap("regular_1d", "galrut.com") is None)
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
