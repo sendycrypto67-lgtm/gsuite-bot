@@ -1105,6 +1105,173 @@ check("P7e worker re-test gagal: batas tercatat lagi (9)",
 check("P7f worker re-test: flag dipakai sekali (sudah False)",
       _o.get("po_retest") is False, repr(_o))
 
+# ---------- Q. Kabari saya kalau ready (Sendy 7 Des 2026: tiru MM) ----------
+# Pembeli ketuk tombol di layar order yang habis -> masuk daftar tunggu
+# produk itu (gratis). Begitu produk restock (efektif 0 -> >0), bot
+# kabari dia sekali, lalu namanya dihapus. Tanpa menunggu ketiga
+# Regular ready dan tanpa debounce broadcast (ini kabar yang dia
+# minta sendiri, bukan broadcast).
+TMP_WATCH = "/tmp/test_notify_watchlist.json"
+TMP_SNAP = "/tmp/test_notify_snap.json"
+if os.path.exists(TMP_WATCH):
+    os.remove(TMP_WATCH)
+_ORIG_WATCH = b.STOCK_WATCHLIST_FILE
+b.STOCK_WATCHLIST_FILE = TMP_WATCH
+_ORIG_SNAP = b.STOCK_FILE
+b.STOCK_FILE = TMP_SNAP
+# Bagian P meninggalkan batas belajar di file ceiling sementara —
+# reset supaya layar order di sini diuji dari keadaan bersih.
+reset_ceiling()
+
+
+def _watch_now():
+    return b._load_watchlist()
+
+
+def _reset_watch():
+    if os.path.exists(TMP_WATCH):
+        os.remove(TMP_WATCH)
+
+
+# Q1: layar order habis -> tombol Kabari saya muncul.
+_reset_watch()
+install_stubs([], stock1d=9)
+b.show_gsuite_order(NEW, qty=10, dur="1")
+check("Q1 layar order habis: tombol Kabari saya kalau ready ada",
+      ("🔔 Kabari saya kalau ready", "notify:regular_1d")
+      in buttons_of_last_edit(),
+      repr(buttons_of_last_edit()))
+check("Q1b layar order habis: tombol Pre-Order tetap ada di atasnya",
+      [cb for _, cb in buttons_of_last_edit()].index("po_bayar")
+      < [cb for _, cb in buttons_of_last_edit()].index("notify:regular_1d"),
+      repr(buttons_of_last_edit()))
+
+# Q2: layar order stok ada -> tombol Kabari saya TIDAK muncul.
+_reset_watch()
+install_stubs([], stock1d=100)
+b.show_gsuite_order(NEW, qty=10, dur="1")
+check("Q2 layar order stok ada: tanpa tombol Kabari saya",
+      not any(cb.startswith("notify:") for _, cb in buttons_of_last_edit()),
+      repr(buttons_of_last_edit()))
+
+# Q3: ketuk Kabari saya -> terdaftar + pesan konfirmasi.
+_reset_watch()
+install_stubs([], stock1d=9)
+b.handle_callback({"id": "q-n1", "data": "notify:regular_1d",
+                   "message": {"message_id": 3, "chat": {"id": NEW}},
+                   "from": {"username": "newuser"}})
+check("Q3 ketuk Kabari saya: pembeli masuk daftar tunggu 1 Hari",
+      _watch_now().get("regular_1d") == [NEW], repr(_watch_now()))
+check("Q3b ketuk Kabari saya: pesan konfirmasi terkirim",
+      any("Siap, begitu stok Regular 1 Hari ready, bot kabari kamu." in t
+          for _, t, _ in sent),
+      repr([t[:80] for _, t, _ in sent]))
+
+# Q4: ketuk kedua kalinya -> tidak dobel, pesan sudah masuk daftar.
+b.handle_callback({"id": "q-n2", "data": "notify:regular_1d",
+                   "message": {"message_id": 4, "chat": {"id": NEW}},
+                   "from": {"username": "newuser"}})
+check("Q4 ketuk kedua: tidak dobel di daftar tunggu",
+      _watch_now().get("regular_1d") == [NEW], repr(_watch_now()))
+check("Q4b ketuk kedua: pesan sudah masuk daftar terkirim",
+      any("sudah masuk daftar tunggu Regular 1 Hari" in t
+          for _, t, _ in sent),
+      repr([t[:80] for _, t, _ in sent]))
+
+# Q5: sudah terdaftar -> layar order tampil "Kamu akan dikabari".
+install_stubs([], stock1d=9)
+b.show_gsuite_order(NEW, qty=10, dur="1")
+check("Q5 sudah terdaftar: tombol jadi 'Kamu akan dikabari'",
+      ("✅ Kamu akan dikabari", "notify:regular_1d")
+      in buttons_of_last_edit(),
+      repr(buttons_of_last_edit()))
+
+# Q6: restock -> yang daftar dikabari sekali + dihapus; yang lain tidak.
+_reset_watch()
+install_stubs([], stock1d=100)
+b.watchlist_add("regular_1d", NEW)
+b.watchlist_add("regular_3d", OLD)
+sent.clear()
+check("Q6a kabar ready: terkirim ke 1 pembeli",
+      b.watchlist_notify_ready("regular_1d", "Regular 1 Hari") == 1)
+check("Q6b kabar ready: pesan ke pembeli yang daftar, bukan yang lain",
+      len(sent) == 1 and sent[0][0] == NEW
+      and "Stok Regular 1 Hari sudah ready!" in sent[0][1]
+      and "Silakan order sekarang" in sent[0][1],
+      repr(sent))
+check("Q6c kabar ready: tombol Order 1 Hari di pesan",
+      ("◈ Order 1 Hari", "po_list:1") in buttons_of_last_sent(),
+      repr(buttons_of_last_sent()))
+check("Q6d kabar ready: daftar 1 Hari kosong sesudah kabar",
+      _watch_now().get("regular_1d") == [], repr(_watch_now()))
+check("Q6e kabar ready: daftar 3 Hari utuh (produk lain tidak kena)",
+      _watch_now().get("regular_3d") == [OLD], repr(_watch_now()))
+sent.clear()
+check("Q6f kabar ready kedua: diam (sudah tidak ada yang menunggu)",
+      b.watchlist_notify_ready("regular_1d", "Regular 1 Hari") == 0
+      and sent == [])
+
+# Q7: hook sync — transisi restock 1 Hari memanggil kabar ready.
+_reset_watch()
+install_stubs([], stock1d=100)
+b.watchlist_add("regular_1d", NEW)
+if os.path.exists(TMP_SNAP):
+    os.remove(TMP_SNAP)
+b.save_stock_snapshot({
+    "regular_1d": {"stock": 0, "eff_stock": 0, "available": True,
+                   "name": "Regular 1 Hari"},
+    "regular_3d": {"stock": 100, "eff_stock": 100, "available": True,
+                   "name": "Regular 3 Hari"},
+    "regular_7d": {"stock": 100, "eff_stock": 100, "available": True,
+                   "name": "Regular 7 Hari"},
+    "hotmail": {"stock": 100, "eff_stock": 100, "available": True,
+                "name": "Hotmail"},
+    "gxp_gpy": {"stock": 0, "eff_stock": 0, "available": True,
+                "name": "GSuite X Payment GPY"},
+})
+_notified = []
+_orig_notify = b.watchlist_notify_ready
+b.watchlist_notify_ready = lambda pid, name: (
+    _notified.append((pid, name)) or 1)
+# Debounce broadcast dimatikan untuk tes ini (bukan yang diuji).
+b._LAST_RESTOCK_BROADCAST_AT[0] = time.time()
+b._sync_stock_once_inner(False)
+b.watchlist_notify_ready = _orig_notify
+check("Q7 hook sync: restock 1 Hari -> kabar ready dipanggil",
+      _notified == [("regular_1d", "Regular 1 Hari")], repr(_notified))
+
+# Q8: hook sync — tanpa transisi restock, kabar tidak dipanggil.
+_reset_watch()
+install_stubs([], stock1d=100)
+b.watchlist_add("regular_1d", NEW)
+b.save_stock_snapshot({
+    "regular_1d": {"stock": 100, "eff_stock": 100, "available": True,
+                   "name": "Regular 1 Hari"},
+    "regular_3d": {"stock": 100, "eff_stock": 100, "available": True,
+                   "name": "Regular 3 Hari"},
+    "regular_7d": {"stock": 100, "eff_stock": 100, "available": True,
+                   "name": "Regular 7 Hari"},
+    "hotmail": {"stock": 100, "eff_stock": 100, "available": True,
+                "name": "Hotmail"},
+    "gxp_gpy": {"stock": 0, "eff_stock": 0, "available": True,
+                "name": "GSuite X Payment GPY"},
+})
+_notified2 = []
+b.watchlist_notify_ready = lambda pid, name: (
+    _notified2.append((pid, name)) or 1)
+b._LAST_RESTOCK_BROADCAST_AT[0] = time.time()
+b._sync_stock_once_inner(False)
+b.watchlist_notify_ready = _orig_notify
+check("Q8 hook sync: stok tetap ada -> kabar tidak dipanggil",
+      _notified2 == [], repr(_notified2))
+
+if os.path.exists(TMP_WATCH):
+    os.remove(TMP_WATCH)
+b.STOCK_WATCHLIST_FILE = _ORIG_WATCH
+if os.path.exists(TMP_SNAP):
+    os.remove(TMP_SNAP)
+b.STOCK_FILE = _ORIG_SNAP
+
 if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
 b.STOCK_CEILING_FILE = _ORIG_CEIL
