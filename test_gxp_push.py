@@ -50,15 +50,21 @@ def kb_rows(kb):
              for btn in row] for row in kb.get("inline_keyboard", [])]
 
 
-# ---------- menu utama: GXP di baris paling atas ----------
+# ---------- menu utama: dirapikan (Sendy 7 Des 2026 22:00 WIB) ----------
+# Tombol GXP DIHAPUS dari beranda (GXP tetap ada di layar Order);
+# beranda tinggal 6 tombol: Order, Saldo Saya, Ajak Teman, Testimoni,
+# Info, Akun Saya. Tanpa katalog yang dipasok, Pre-Order tidak tampil.
 _kb = b.main_menu_keyboard(CHAT)
 _rows = kb_rows(_kb)
-check("menu: tombol GXP di BARIS PALING ATAS",
-      _rows[0] == [("🏷️ GSuite X Payment", "order_gxp", "primary")],
-      repr(_rows[0]))
-check("menu: baris kedua tetap Order + History",
-      _rows[1] == [("◈ Order", "order", "success"),
-                   ("◈ History", "riwayat", "primary")], repr(_rows[1]))
+_flat = [btn for row in _rows for btn in row]
+check("menu: TIDAK ada lagi tombol GXP di beranda (pindah ke layar Order)",
+      not any(cb == "order_gxp" for _, cb, _ in _flat), repr(_rows))
+check("menu: beranda 6 tombol (Order, Saldo, Ajak Teman, Testimoni, Info, Akun Saya)",
+      [cb for _, cb, _ in _flat] == ["order", "saldo", "referral",
+                                     "testimoni", "info", "account"],
+      repr(_rows))
+check("menu: baris pertama Order hijau",
+      _rows[0] == [("◈ Order", "order", "success")], repr(_rows[0]))
 
 # ---------- layar Order: GXP satu-satunya hijau, Hotmail biru ----------
 def _order_rows(hot_stock):
@@ -109,8 +115,10 @@ check("banner: pesan menu lama dihapus dulu",
 check("banner: foto order_banner.jpg dikirim dengan efek confetti",
       len(photo_calls) == 1 and photo_calls[0][1] == "order_banner.jpg"
       and photo_calls[0][3] == "5046509860389126442", repr(photo_calls))
-check("banner: caption Order + keyboard layar Order ikut",
-      photo_calls[0][2] == "◈ Order"
+check("banner: caption Order + daftar harga lengkap + keyboard layar Order ikut",
+      photo_calls[0][2].startswith("◈ Order")
+      and "◈ Regular 1 Hari: <b>Rp240</b>" in photo_calls[0][2]
+      and "GSuite X Payment GPY" in photo_calls[0][2]
       and photo_calls[0][4] is not None, repr(photo_calls))
 check("banner: sukses -> tidak fallback ke teks",
       order_fallback == [])
