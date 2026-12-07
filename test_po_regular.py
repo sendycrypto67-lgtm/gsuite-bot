@@ -936,6 +936,175 @@ check("U6b sapuan: putaran kedua berhasil -> dikirim Random + tepat 1 permintaan
       and len(sent) == 1 and "Mohon maaf" in sent[0][1],
       repr((queue_calls, _by_id["GSB-PO-U6"], sent)))
 
+# ---------- P. Percobaan ulang (re-test) sapuan PO — pengganti probe cron (Sendy 7 Des 2026 13:24 WIB) ----------
+# Masalah: kedua tipe terkunci batas belajar -> sapuan tidak pernah
+# mencoba lagi sampai batas kedaluwarsa 12 jam, padahal supplier
+# sudah restock. Dulu probe cron yang membuka (beli 10 akun palsu
+# Rp1.500 per tipe). Sekarang sapuan mencoba lagi pakai order pembeli
+# itu sendiri: katalog naik sejak batas dipelajari (atau batas sudah
+# tua) -> antrekan create; gagal tidak dipungut biaya, berhasil
+# membuka batas dan mengirim akun. Kunci (batas belajar) TETAP ADA
+# sebagai peringatan di gerbang bayar — yang hilang hanya keharusan
+# memanggil probe untuk membukanya.
+def _po_both_locked(oid, base=None, stock1d=200):
+    """Satu PO menunggu + kedua tipe terkunci 0. base=None: tanpa
+    angka katalog saat dipelajari; base=N: katalog saat itu N."""
+    reset_ceiling()
+    install_stubs([
+        po_order(oid, NEW, product="regular_1d", qty=10, tipe="urut",
+                 created_at=1000),
+    ], stock1d=stock1d)
+    if base is None:
+        b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+        b.record_stock_ceiling("regular_1d", 0, tipe="acak")
+    else:
+        b.record_stock_ceiling("regular_1d", 0, tipe="urut",
+                               catalog_stock=base)
+        b.record_stock_ceiling("regular_1d", 0, tipe="acak",
+                               catalog_stock=base)
+
+
+# P1: katalog naik 100 -> 200 sejak batas dipelajari -> re-test
+# langsung diantrekan (tipe pilihan pembeli, tanpa kabar).
+_po_both_locked("GSB-PO-R1", base=100, stock1d=200)
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("P1 re-test: katalog naik -> PO diantrekan (bukan menunggu)",
+      ("GSB-PO-R1", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-R1"]["status"] == "awaiting_admin",
+      repr((queue_calls, _by_id["GSB-PO-R1"])))
+check("P1b re-test: tipe yang dicoba = tipe pilihan (urut)",
+      _by_id["GSB-PO-R1"]["tipe"] == "urut")
+check("P1c re-test: flag po_retest + tipe tercatat",
+      _by_id["GSB-PO-R1"].get("po_retest") is True
+      and _by_id["GSB-PO-R1"].get("po_retest_tipe") == "urut")
+check("P1d re-test: po_retest_at tercatat (untuk throttle)",
+      isinstance(_by_id["GSB-PO-R1"].get("po_retest_at"), int)
+      and _by_id["GSB-PO-R1"]["po_retest_at"] > 0)
+check("P1e re-test: tipe sama dengan pilihan -> tanpa permintaan maaf",
+      sent == [], repr(sent))
+
+# P2: katalog TIDAK naik (base 200, katalog 200) -> tetap menunggu.
+_po_both_locked("GSB-PO-R2", base=200, stock1d=200)
+b.po_regular_resume_once()
+check("P2 re-test: katalog tidak naik -> tetap menunggu, tanpa antrean",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [], repr((orders_now, queue_calls)))
+
+# P2b: katalog 0 -> tidak ada yang dicoba.
+_po_both_locked("GSB-PO-R2b", base=0, stock1d=0)
+b.po_regular_resume_once()
+check("P2b re-test: katalog 0 -> tetap menunggu, tanpa antrean",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [], repr((orders_now, queue_calls)))
+
+# P3: batas baru tanpa 'base' -> belum saatnya (perilaku O4/U1 tetap).
+_po_both_locked("GSB-PO-R3", base=None, stock1d=100)
+b.po_regular_resume_once()
+check("P3 re-test: batas baru tanpa base -> tetap menunggu",
+      orders_now[0]["status"] == "preorder_waiting"
+      and queue_calls == [], repr((orders_now, queue_calls)))
+
+# P4: batas tanpa 'base' tapi sudah tua (700 detik) -> re-test jalan.
+_po_both_locked("GSB-PO-R4", base=None, stock1d=100)
+_data = b.load_stock_ceiling()
+for _k in ("regular_1d:urut", "regular_1d:acak"):
+    _data[_k]["at"] = int(time.time()) - 700
+b._save_stock_ceiling(_data)
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("P4 re-test: batas tua tanpa base -> PO diantrekan",
+      ("GSB-PO-R4", "po_sweep") in queue_calls
+      and _by_id["GSB-PO-R4"]["status"] == "awaiting_admin",
+      repr((queue_calls, _by_id["GSB-PO-R4"])))
+
+# P5: throttle — percobaan ulang kedua dalam 5 menit tidak jalan.
+_po_both_locked("GSB-PO-R5", base=100, stock1d=200)
+b.po_regular_resume_once()
+check("P5a throttle: sapuan pertama antrekan re-test",
+      queue_calls == [("GSB-PO-R5", "po_sweep")], repr(queue_calls))
+_o = [o for o in orders_now if o["order_id"] == "GSB-PO-R5"][0]
+_o["status"] = "preorder_waiting"  # simulasi: re-test gagal, kembali antre
+b.po_regular_resume_once()
+check("P5b throttle: sapuan kedua langsung sesudahnya -> diam (belum 5 menit)",
+      queue_calls == [("GSB-PO-R5", "po_sweep")], repr(queue_calls))
+
+# P6: bergantian — re-test kedua (setelah 400 detik) coba tipe lain.
+_po_both_locked("GSB-PO-R6", base=100, stock1d=200)
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("P6a re-test pertama: tipe urut (pilihan pembeli)",
+      _by_id["GSB-PO-R6"]["tipe"] == "urut"
+      and _by_id["GSB-PO-R6"].get("po_retest_tipe") == "urut")
+_o = [o for o in orders_now if o["order_id"] == "GSB-PO-R6"][0]
+_o["status"] = "preorder_waiting"
+_o["po_retest_at"] = int(time.time()) - 400  # throttle lolos
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("P6b re-test kedua: bergantian coba acak",
+      queue_calls == [("GSB-PO-R6", "po_sweep"),
+                      ("GSB-PO-R6", "po_sweep")]
+      and _by_id["GSB-PO-R6"]["tipe"] == "acak"
+      and _by_id["GSB-PO-R6"].get("po_retest_tipe") == "acak",
+      repr((queue_calls, _by_id["GSB-PO-R6"])))
+
+# P7: worker fulfill — flag po_retest mengabaikan batas di pra-cek.
+# Tanpa flag, worker memantul di pra-cek (create TIDAK dipanggil).
+# Dengan flag, worker memanggil create; gagal stok -> kembali antre
+# (tanpa kredit), batas tercatat lagi.
+_create_calls = []
+
+
+def _recording_create(*a, **k):
+    _create_calls.append((a, k))
+    return {"ok": False, "json": {"error": {"code": "out_of_stock",
+                                            "message": "stok regular 1 hari tidak cukup (tersedia 9)"}}}
+
+
+reset_ceiling()
+if os.path.exists(TMP_BAL):
+    os.remove(TMP_BAL)
+install_stubs([
+    po_order("GSB-PO-R7", NEW, product="regular_1d", qty=10, tipe="urut",
+             status="awaiting_admin", created_at=1000,
+             new_order_notified=True),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.record_stock_ceiling("regular_1d", 0, tipe="acak")
+b.mm_create_order = _recording_create
+_create_calls.clear()
+b._fulfill_paid_order_inner("GSB-PO-R7", "po_sweep")
+_o = [o for o in orders_now if o["order_id"] == "GSB-PO-R7"][0]
+check("P7a worker tanpa flag: create TIDAK dipanggil (memantul di pra-cek)",
+      _create_calls == [], repr(_create_calls))
+check("P7b worker tanpa flag: PO kembali antre, tanpa kredit",
+      _o["status"] == "preorder_waiting"
+      and b.get_user_balance(NEW) == 0, repr(_o))
+
+reset_ceiling()
+if os.path.exists(TMP_BAL):
+    os.remove(TMP_BAL)
+install_stubs([
+    po_order("GSB-PO-R7b", NEW, product="regular_1d", qty=10, tipe="urut",
+             status="awaiting_admin", created_at=1000,
+             new_order_notified=True, po_retest=True),
+], stock1d=100)
+b.record_stock_ceiling("regular_1d", 0, tipe="urut")
+b.record_stock_ceiling("regular_1d", 0, tipe="acak")
+b.mm_create_order = _recording_create
+_create_calls.clear()
+b._fulfill_paid_order_inner("GSB-PO-R7b", "po_sweep")
+_o = [o for o in orders_now if o["order_id"] == "GSB-PO-R7b"][0]
+check("P7c worker dengan flag: create DIPANGGIL (batas diabaikan)",
+      len(_create_calls) == 1, repr(_create_calls))
+check("P7d worker re-test gagal stok: kembali antre, tanpa kredit",
+      _o["status"] == "preorder_waiting"
+      and b.get_user_balance(NEW) == 0, repr(_o))
+check("P7e worker re-test gagal: batas tercatat lagi (9)",
+      b.get_stock_ceiling("regular_1d", "urut") == 9)
+check("P7f worker re-test: flag dipakai sekali (sudah False)",
+      _o.get("po_retest") is False, repr(_o))
+
 if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
 b.STOCK_CEILING_FILE = _ORIG_CEIL
