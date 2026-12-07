@@ -531,6 +531,15 @@ REFERRAL_COUPON_LINE = "🎁 Kupon referral: hemat 15% untuk order ini!"
 SUBSCRIPTIONS_FILE = os.path.join(BASE_DIR, "subscriptions.json")
 VOUCHERS_FILE = os.path.join(BASE_DIR, "vouchers.json")
 POINTS_FILE = os.path.join(BASE_DIR, "points.json")
+# ---------- VOTING (Sendy, 7 Des 2026: broadcast vote A/B/C) ----------
+# votes.json: {"polls": [{poll_id, question, options, votes,
+# status, created_at, closed_at, sent_ok, sent_fail}]}
+# votes: {str(chat_id): idx pilihan}. Satu orang satu suara, ketuk
+# pilihan lain = pindah suara. Satu voting aktif dalam satu waktu.
+VOTES_FILE = os.path.join(BASE_DIR, "votes.json")
+VOTE_MIN_OPTIONS = 2
+VOTE_MAX_OPTIONS = 5
+VOTE_OPTION_LABELS = ("A", "B", "C", "D", "E")
 # Pengingat kadaluarsa: sapuan tiap 1 jam, ingatkan 24 jam sebelum habis.
 EXPIRY_REMINDER_INTERVAL = 3600
 EXPIRY_REMINDER_BEFORE = 86400  # 24 jam sebelum habis
@@ -9942,6 +9951,366 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
 
 # ---------------- Layar 🎟️ Voucher admin (Sendy, 7 Des 2026) ----------------
 
+# ---------- VOTING (Sendy, 7 Des 2026) ----------
+# Alur admin: /vote atau /admin -> Buat Voting -> ketik pertanyaan ->
+# ketik pilihan satu-satu (min 2, maks 5) -> Selesai -> preview ->
+# Kirim ke Semua Pengguna. Pengguna ketuk tombol A/B/C, satu orang
+# satu suara, ketuk pilihan lain = pindah suara. Setelah vote, pesan
+# pengguna menampilkan pilihan yang dipilih + jumlah suara live per
+# pilihan. Admin lihat hasil di /admin -> Hasil Voting, dan bisa
+# menutup voting (tombol vote sesudahnya tidak lagi menghitung).
+# Keputusan default (tunggu Sendy kalau mau diubah): pengguna BOLEH
+# lihat hasil live setelah vote, dan BOLEH ganti pilihan selama
+# voting masih dibuka.
+
+
+def _load_votes():
+    """Muat votes.json; toleran terhadap file belum ada / rusak."""
+    d = _load_json_with_backup(VOTES_FILE, {})
+    if not isinstance(d, dict) or not isinstance(d.get("polls"), list):
+        return {"polls": []}
+    return d
+
+
+def _save_votes(data):
+    # Pola yang sama seperti _save_vouchers: guard + rotasi .bak
+    # dibungkus DATA_LOCK, supaya dua tulisan bersamaan tidak saling
+    # menimpa suara.
+    with DATA_LOCK:
+        try:
+            if isinstance(_load_json(VOTES_FILE, {}), dict):
+                _rotate_backup(VOTES_FILE)
+        except Exception:
+            pass
+        _save_json(VOTES_FILE, data)
+
+
+def _vote_active_poll(data=None):
+    """Voting yang sedang dibuka, atau None. Satu aktif dalam satu waktu."""
+    data = data if data is not None else _load_votes()
+    for p in data.get("polls") or []:
+        if isinstance(p, dict) and p.get("status") == "open":
+            return p
+    return None
+
+
+def _vote_latest_poll(data=None):
+    """Voting terakhir (aktif didahulukan), atau None."""
+    data = data if data is not None else _load_votes()
+    polls = [p for p in data.get("polls") or [] if isinstance(p, dict)]
+    if not polls:
+        return None
+    active = _vote_active_poll(data)
+    if active is not None:
+        return active
+    return polls[-1]
+
+
+def _vote_find_poll(poll_id, data=None):
+    data = data if data is not None else _load_votes()
+    for p in data.get("polls") or []:
+        if isinstance(p, dict) and p.get("poll_id") == poll_id:
+            return p
+    return None
+
+
+def _vote_counts(poll):
+    """Jumlah suara per pilihan, [n_A, n_B, ...]."""
+    counts = [0] * len(poll.get("options") or [])
+    votes = poll.get("votes") or {}
+    if not isinstance(votes, dict):
+        return counts
+    for v in votes.values():
+        try:
+            idx = int(v)
+        except Exception:
+            continue
+        if 0 <= idx < len(counts):
+            counts[idx] += 1
+    return counts
+
+
+def _vote_results_lines(poll):
+    """Baris hasil 'A. Pilihan — 3 suara (60%)' per pilihan."""
+    counts = _vote_counts(poll)
+    total = sum(counts)
+    lines = []
+    for i, opt in enumerate(poll.get("options") or []):
+        pct = (100 * counts[i] // total) if total else 0
+        lines.append("%s. %s — %s suara (%s%%)" % (
+            VOTE_OPTION_LABELS[i], opt, counts[i], pct))
+    return lines, total
+
+
+def vote_message_text(poll):
+    """Teks voting persis seperti yang diterima pengguna."""
+    lines = ["🗳 Voting",
+             "",
+             poll.get("question") or "",
+             "",
+             "Pilih salah satu di bawah ini."]
+    return "\n".join(lines)
+
+
+def vote_keyboard(poll):
+    """Tombol A/B/C untuk pengguna (callback vote:<poll_id>:<idx>)."""
+    rows = []
+    for i, opt in enumerate(poll.get("options") or []):
+        rows.append([("%s. %s" % (VOTE_OPTION_LABELS[i], opt),
+                      "vote:%s:%s" % (poll.get("poll_id"), i), "primary")])
+    return inline_keyboard(rows)
+
+
+def _vote_preview_keyboard(poll):
+    """Keyboard preview admin: tombol vote yang sama seperti pengguna,
+    tapi callback-nya vote:preview (tidak dihitung), ditambah baris
+    aksi admin Kirim / Ubah / Batal."""
+    rows = []
+    for i, opt in enumerate(poll.get("options") or []):
+        rows.append([("%s. %s" % (VOTE_OPTION_LABELS[i], opt),
+                      "vote:preview:%s" % i, "primary")])
+    rows.append([("📣 Kirim ke Semua Pengguna", "vote:send", "success")])
+    rows.append([("✏️ Ubah", "vote:edit", "primary"),
+                 ("❌ Batal", "vote:cancel", "danger")])
+    return inline_keyboard(rows)
+
+
+def _vote_draft_options_text(draft):
+    lines = []
+    for i, opt in enumerate(draft.get("options") or []):
+        lines.append("%s. %s" % (VOTE_OPTION_LABELS[i], opt))
+    return "\n".join(lines)
+
+
+def vote_start(chat_id):
+    """Mulai buat voting baru (admin). Tolak kalau masih ada yang aktif."""
+    active = _vote_active_poll()
+    if active is not None:
+        send_message(chat_id,
+                     "Masih ada voting yang dibuka:\n\n%s\n\n"
+                     "Tutup dulu voting itu sebelum buat yang baru." % (
+                         active.get("question") or ""))
+        show_vote_results(chat_id)
+        return
+    clear_state(chat_id)
+    set_state(chat_id, input_state="vote_question")
+    send_message(chat_id,
+                 "🗳 Buat Voting\n\n"
+                 "Ketik pertanyaan votingnya.\n"
+                 "Contoh: Apa yang paling kamu mau dari toko ini?")
+
+
+def vote_show_options_prompt(chat_id, draft):
+    """Minta pilihan berikutnya (setelah pertanyaan / tiap pilihan)."""
+    opts = draft.get("options") or []
+    n = len(opts)
+    lines = ["🗳 Buat Voting",
+             "",
+             "Pertanyaan: %s" % (draft.get("question") or ""),
+             ""]
+    if opts:
+        lines.append("Pilihan sejauh ini:")
+        lines.append(_vote_draft_options_text(draft))
+        lines.append("")
+    lines.append("Ketik pilihan %s (maksimal %s pilihan)." % (
+        VOTE_OPTION_LABELS[n] if n < VOTE_MAX_OPTIONS else "-",
+        VOTE_MAX_OPTIONS))
+    rows = []
+    if n >= VOTE_MIN_OPTIONS:
+        rows.append([("✅ Selesai", "vote:opt:done", "success")])
+    rows.append([("❌ Batal", "vote:opt:cancel", "danger")])
+    set_state(chat_id, input_state="vote_option",
+              draft={"question": draft.get("question") or "",
+                     "options": list(opts)})
+    send_message(chat_id, "\n".join(lines),
+                 reply_markup=inline_keyboard(rows) if rows else None)
+
+
+def vote_show_preview(chat_id, draft=None, message=None):
+    """Layar preview: persis seperti yang diterima pengguna (pertanyaan
+    + tombol A/B/C) + tombol aksi admin Kirim / Ubah / Batal."""
+    if draft is None:
+        draft = (get_state(chat_id).get("draft") or {})
+    poll = {"poll_id": "preview", "question": draft.get("question") or "",
+            "options": draft.get("options") or []}
+    text = ("📣 Preview voting (yang dilihat pengguna):\n\n"
+            + vote_message_text(poll))
+    kb = _vote_preview_keyboard(poll)
+    if message is not None:
+        edit_nav(chat_id, message, text, reply_markup=kb)
+    else:
+        send_message(chat_id, text, reply_markup=kb)
+
+
+def vote_send_broadcast(chat_id):
+    """Buat voting dari draf admin lalu kirim ke semua pengguna.
+    Balik (poll, ok, fail) atau (None, 0, 0) kalau draf tidak valid."""
+    draft = (get_state(chat_id).get("draft") or {})
+    question = (draft.get("question") or "").strip()
+    options = [str(o).strip() for o in (draft.get("options") or [])
+               if str(o).strip()]
+    if not question or len(options) < VOTE_MIN_OPTIONS:
+        send_message(chat_id,
+                     "Voting belum lengkap: butuh pertanyaan + minimal %s pilihan." % VOTE_MIN_OPTIONS)
+        return None, 0, 0
+    options = options[:VOTE_MAX_OPTIONS]
+    with DATA_LOCK:
+        data = _load_votes()
+        if _vote_active_poll(data) is not None:
+            send_message(chat_id,
+                         "Masih ada voting yang dibuka. Tutup dulu sebelum kirim yang baru.")
+            return None, 0, 0
+        poll = {"poll_id": "VOTE-" + wib_str("%Y%m%d-%H%M%S")
+                  + "-" + secrets.token_hex(2),
+                "question": question,
+                "options": options,
+                "votes": {},
+                "status": "open",
+                "created_at": int(time.time()),
+                "closed_at": None,
+                "sent_ok": 0,
+                "sent_fail": 0}
+        data.setdefault("polls", []).append(poll)
+        _save_votes(data)
+    # Kirim ke semua pengguna (pola broadcast_message: gagal ke satu
+    # pengguna karena blokir tidak menghentikan yang lain).
+    ok, fail = broadcast_message(vote_message_text(poll),
+                                 reply_markup=vote_keyboard(poll))
+    with DATA_LOCK:
+        data = _load_votes()
+        saved = _vote_find_poll(poll.get("poll_id"), data)
+        if saved is not None:
+            saved["sent_ok"] = ok
+            saved["sent_fail"] = fail
+            _save_votes(data)
+    clear_state(chat_id)
+    send_message(chat_id,
+                 "🗳 Voting terkirim ke %s pengguna, gagal %s.\n"
+                 "Lihat hasil di /admin → 📊 Hasil Voting." % (ok, fail))
+    log("voting %s terkirim: ok %s, gagal %s" % (poll.get("poll_id"), ok, fail))
+    return poll, ok, fail
+
+
+def vote_cast(chat_id, poll_id, idx, message=None):
+    """Catat / pindah suara pengguna. Satu orang satu suara.
+    Balik True kalau suara tercatat, False kalau tidak (misal voting
+    sudah ditutup / tidak ditemukan). Pesan pengguna diedit supaya
+    menampilkan pilihan yang dipilih + jumlah suara live."""
+    try:
+        idx = int(idx)
+    except Exception:
+        return False
+    # Cek + catat suara di bawah lock; kirim/edit pesan SETELAH lock
+    # dilepas (audit 2 Des 2026, S-D: jangan kirim sambil pegang lock).
+    _closed_poll = None
+    poll = None
+    with DATA_LOCK:
+        data = _load_votes()
+        poll = _vote_find_poll(poll_id, data)
+        if poll is None:
+            return False
+        if poll.get("status") != "open":
+            _closed_poll = poll
+        else:
+            options = poll.get("options") or []
+            if idx < 0 or idx >= len(options):
+                return False
+            votes = poll.get("votes")
+            if not isinstance(votes, dict):
+                votes = {}
+                poll["votes"] = votes
+            votes[str(chat_id)] = idx
+            _save_votes(data)
+    if _closed_poll is not None:
+        _vote_show_closed_to_user(chat_id, _closed_poll, message)
+        return False
+    # Edit pesan pengguna: pilihan yang dipilih + hasil live.
+    counts, total = _vote_results_lines(poll)
+    text = (vote_message_text(poll)
+            + "\n\n✅ Pilihan kamu: %s. %s" % (
+                VOTE_OPTION_LABELS[idx], options[idx])
+            + "\n\nHasil sementara (total %s pemilih):\n" % total
+            + "\n".join(counts))
+    if message is not None and message.get("message_id"):
+        res = edit_message(chat_id, message["message_id"], text,
+                           reply_markup=vote_keyboard(poll))
+        if not res.get("ok") and "message is not modified" not in str(res.get("description") or ""):
+            send_message(chat_id, text, reply_markup=vote_keyboard(poll))
+    else:
+        send_message(chat_id, text, reply_markup=vote_keyboard(poll))
+    return True
+
+
+def _vote_show_closed_to_user(chat_id, poll, message=None):
+    """Tampilkan hasil akhir ke pengguna yang mengetuk voting yang
+    sudah ditutup (tombol vote tidak lagi menghitung)."""
+    counts, total = _vote_results_lines(poll)
+    text = (vote_message_text(poll)
+            + "\n\n🔒 Voting sudah ditutup.\n\nHasil akhir (total %s pemilih):\n" % total
+            + "\n".join(counts))
+    if message is not None and message.get("message_id"):
+        res = edit_message(chat_id, message["message_id"], text)
+        if not res.get("ok") and "message is not modified" not in str(res.get("description") or ""):
+            send_message(chat_id, text)
+    else:
+        send_message(chat_id, text)
+
+
+def show_vote_results(chat_id, message=None):
+    """Layar admin: voting aktif/terakhir + jumlah suara + persen."""
+    poll = _vote_latest_poll()
+    if poll is None:
+        text = ("📊 Hasil Voting\n\nBelum ada voting.")
+        rows = [[("🗳 Buat Voting", "vote:new", "success")],
+                [("« Kembali ke Panel Admin", "admin_panel", "primary")]]
+        if message is not None:
+            edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+        else:
+            send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+        return
+    counts, total = _vote_results_lines(poll)
+    status = "Dibuka" if poll.get("status") == "open" else "Ditutup"
+    lines = ["📊 Hasil Voting",
+             "",
+             "🗳 %s" % (poll.get("question") or ""),
+             "Status: %s" % status,
+             "Total pemilih: %s" % total,
+             ""]
+    lines.extend(counts)
+    if poll.get("sent_ok") or poll.get("sent_fail"):
+        lines.append("")
+        lines.append("Terkirim ke %s pengguna, gagal %s." % (
+            poll.get("sent_ok") or 0, poll.get("sent_fail") or 0))
+    rows = []
+    if poll.get("status") == "open":
+        rows.append([("🔒 Tutup Voting", "vote:close", "danger")])
+    else:
+        rows.append([("🗳 Buat Voting Baru", "vote:new", "success")])
+    rows.append([("« Kembali ke Panel Admin", "admin_panel", "primary")])
+    text = "\n".join(lines)
+    if message is not None:
+        edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+    else:
+        send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+
+
+def vote_close(chat_id):
+    """Tutup voting yang sedang dibuka (admin)."""
+    with DATA_LOCK:
+        data = _load_votes()
+        poll = _vote_active_poll(data)
+        if poll is None:
+            send_message(chat_id, "Tidak ada voting yang sedang dibuka.")
+            return None
+        poll["status"] = "closed"
+        poll["closed_at"] = int(time.time())
+        _save_votes(data)
+    send_message(chat_id, "🔒 Voting ditutup: %s" % (poll.get("question") or ""))
+    show_vote_results(chat_id)
+    log("voting %s ditutup admin" % poll.get("poll_id"))
+    return poll
+
+
 def show_voucher_admin(chat_id, message=None):
     """Layar admin: daftar voucher + buat/hapus."""
     data = _load_vouchers()
@@ -10300,6 +10669,8 @@ def show_admin_panel(chat_id):
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("💰 Cadangan Dompet", "admin_wallet"), ("📈 Keuntungan Bersih", "admin_profit")],
         [("🎟️ Voucher", "voucher:admin", "primary")],
+        [("🗳 Buat Voting", "vote:new", "primary"),
+         ("📊 Hasil Voting", "vote:results", "primary")],
         [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
@@ -11750,11 +12121,12 @@ def _send_upsell_7d_after_delivery(order):
 
 
 def _default_order_dur(prefs):
-    """Durasi default layar order (Sendy 4 Des 2026): 7 Hari untuk
-    Regular (mendorong 7 Hari), 35 Hari untuk workspace YouTube B."""
+    """Durasi default layar order (Sendy 7 Des 2026 12:43 WIB: 1 Hari
+    untuk Regular, diubah dari 7 Hari; pembeli baru langsung diarahkan
+    ke 1 Hari). 35 Hari untuk workspace YouTube B."""
     if (prefs.get("workspace") or "regular_1d") == "youtube_b_35d":
         return "35"
-    return "7"
+    return "1"
 
 
 # ---------------- Tipe Otomatis (Sendy, 6 Des 2026) ----------------
@@ -15270,6 +15642,57 @@ def handle_input_state(chat_id, username, text):
         send_message(chat_id, "✅ " + note)
         show_voucher_admin(chat_id)
         return True
+    if state == "vote_question":
+        # Admin buat voting: pertanyaan dulu, lalu pilihan satu-satu.
+        q = text.strip()
+        if len(q) < 3:
+            send_message(chat_id,
+                         "Pertanyaannya terlalu pendek. Ketik pertanyaan votingnya.")
+            return True
+        if len(q) > 300:
+            send_message(chat_id,
+                         "Pertanyaannya terlalu panjang (maksimal 300 karakter). Ketik lagi yang lebih pendek.")
+            return True
+        vote_show_options_prompt(
+            chat_id, {"question": q, "options": []})
+        return True
+    if state == "vote_option":
+        # Admin buat voting: tiap pesan teks = satu pilihan.
+        draft = get_state(chat_id).get("draft") or {}
+        question = (draft.get("question") or "").strip()
+        opts = list(draft.get("options") or [])
+        if not question:
+            clear_state(chat_id)
+            send_message(chat_id,
+                         "Draf voting hilang, mulai lagi dari /admin → 🗳 Buat Voting.")
+            return True
+        opt = text.strip()
+        if not opt:
+            send_message(chat_id, "Pilihannya kosong. Ketik teks pilihan.")
+            return True
+        if len(opt) > 80:
+            send_message(chat_id,
+                         "Pilihannya terlalu panjang (maksimal 80 karakter). Ketik lagi yang lebih pendek.")
+            return True
+        if any(o.lower() == opt.lower() for o in opts):
+            send_message(chat_id,
+                         "Pilihan itu sudah ada. Ketik pilihan lain.")
+            return True
+        if len(opts) >= VOTE_MAX_OPTIONS:
+            send_message(chat_id,
+                         "Sudah %s pilihan (maksimal). Tap ✅ Selesai untuk lanjut ke preview." % VOTE_MAX_OPTIONS)
+            return True
+        opts.append(opt)
+        draft = {"question": question, "options": opts}
+        if len(opts) >= VOTE_MAX_OPTIONS:
+            # Sudah maksimal: bersihkan input yang menunggu, simpan
+            # draf saja, langsung tampilkan preview.
+            clear_state(chat_id)
+            set_state(chat_id, draft=draft)
+            vote_show_preview(chat_id, draft)
+            return True
+        vote_show_options_prompt(chat_id, draft)
+        return True
     return False
 
 
@@ -15366,6 +15789,12 @@ def handle_message(msg):
         return
     if cmd == "/stok":
         show_stock(chat_id)
+        return
+    if cmd == "/vote":
+        if not _is_admin_message(msg):
+            send_message(chat_id, "Perintah ini hanya untuk admin.")
+            return
+        vote_start(chat_id)
         return
     if cmd == "/broadcast":
         if not _is_admin_message(msg):
@@ -16336,6 +16765,100 @@ def handle_callback(query):
         _pop_broadcast_pending(chat_id)
         send_message(chat_id, "Broadcast dibatalkan.")
         return
+    # ---- Voting (Sendy, 7 Des 2026) ----
+    if data == "vote:new":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa buat voting.")
+            return
+        vote_start(chat_id)
+        return
+    if data == "vote:results":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa lihat hasil voting.")
+            return
+        show_vote_results(chat_id, message=msg)
+        return
+    if data == "vote:opt:done":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa buat voting.")
+            return
+        _draft = (get_state(chat_id).get("draft") or {})
+        _opts = _draft.get("options") or []
+        if not (_draft.get("question") or "").strip() or len(_opts) < VOTE_MIN_OPTIONS:
+            send_message(chat_id,
+                         "Minimal %s pilihan dulu sebelum selesai. Ketik pilihan berikutnya." % VOTE_MIN_OPTIONS)
+            return
+        # Bersihkan input yang menunggu, simpan draf saja, tampilkan preview.
+        clear_state(chat_id)
+        set_state(chat_id, draft={"question": _draft.get("question"),
+                                  "options": list(_opts)})
+        vote_show_preview(chat_id, {"question": _draft.get("question"),
+                                    "options": list(_opts)})
+        return
+    if data == "vote:opt:cancel":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa buat voting.")
+            return
+        clear_state(chat_id)
+        send_message(chat_id, "Pembuatan voting dibatalkan.")
+        return
+    if data == "vote:send":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa kirim voting.")
+            return
+        vote_send_broadcast(chat_id)
+        return
+    if data == "vote:edit":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa ubah voting.")
+            return
+        _draft = (get_state(chat_id).get("draft") or {})
+        if not (_draft.get("question") or "").strip():
+            send_message(chat_id,
+                         "Draf voting hilang, mulai lagi dari /admin → 🗳 Buat Voting.")
+            return
+        vote_show_options_prompt(chat_id, _draft)
+        return
+    if data == "vote:cancel":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa batalkan voting.")
+            return
+        clear_state(chat_id)
+        send_message(chat_id, "Voting dibatalkan, tidak dikirim.")
+        return
+    if data == "vote:close":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa tutup voting.")
+            return
+        vote_close(chat_id)
+        return
+    if data.startswith("vote:preview:"):
+        # Tombol A/B/C di layar preview admin: hanya contoh tampilan,
+        # tidak dihitung sebagai suara.
+        send_message(chat_id, "Ini preview, pilihan tidak dihitung.")
+        return
+    if data.startswith("vote:"):
+        # Suara pengguna: vote:<poll_id>:<idx>. Callback query sudah
+        # dijawab di awal handle_callback; konfirmasi tampil lewat
+        # edit pesan pengguna di vote_cast.
+        _parts = data.split(":")
+        if len(_parts) != 3:
+            log("callback vote tidak valid dari %s: %r" % (chat_id, data))
+            return
+        try:
+            _idx = int(_parts[2])
+        except ValueError:
+            log("callback vote idx bukan angka dari %s: %r" % (chat_id, data))
+            return
+        if not vote_cast(chat_id, _parts[1], _idx, message=msg):
+            _poll = _vote_find_poll(_parts[1])
+            if _poll is None:
+                send_message(chat_id, "Voting tidak ditemukan.")
+            elif _poll.get("status") != "open":
+                pass  # hasil akhir sudah ditampilkan vote_cast
+            else:
+                send_message(chat_id, "Pilihan tidak valid.")
+        return
     if data.startswith("reset:confirm:"):
         # (audit 2 Des 2026, T1): konfirmasi reset — cek ulang guard
         # dengan data fresh (status bisa berubah sejak /resetorder).
@@ -16754,6 +17277,7 @@ def main():
             {"command": "start", "description": "Menu utama dan beli GSuite"},
             {"command": "info", "description": "Tentang layanan & informasi"},
             {"command": "admin", "description": "Panel admin"},
+            {"command": "vote", "description": "Buat voting (admin)"},
         ]})
         if res.get("ok"):
             # Default scope alone did not reach buyers (30 Nov 2026):
@@ -16763,6 +17287,7 @@ def main():
                 {"command": "start", "description": "Menu utama dan beli GSuite"},
                 {"command": "info", "description": "Tentang layanan & informasi"},
                 {"command": "admin", "description": "Panel admin"},
+            {"command": "vote", "description": "Buat voting (admin)"},
             ], "scope": {"type": "all_private_chats"}})
             if not res2.get("ok"):
                 print("OK setMyCommands default, tapi all_private_chats gagal: %s" % res2.get("description"))
