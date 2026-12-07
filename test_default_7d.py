@@ -3,11 +3,14 @@
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_default_7d.py
 
 Spec (approved preview):
-1. Fresh order screen defaults to 7 Hari (was 1 Hari). Default qty
-   stays 50, tipe stays Urut. Fresh screen: 7 Hari x 50 pcs,
-   Harga Satuan Rp870, Total Produk Rp43.500. Regular workspace only;
-   YouTube B stays dur 35. Deep links web_1d/web_3d/web_7d keep their
-   explicit duration; reorder keeps the old order's duration.
+1. Fresh order screen defaults to 1 Hari (Sendy, 7 Des 2026 12:43 WIB,
+   diubah dari 7 Hari; pembeli baru langsung diarahkan ke 1 Hari).
+   Default qty stays 50, tipe stays Urut. Fresh screen: 1 Hari x 50
+   pcs, Harga Satuan Rp240, Total Produk Rp12.000. Regular workspace
+   only; YouTube B stays dur 35. Deep links web_1d/web_3d/web_7d keep
+   their explicit duration; reorder keeps the old order's duration.
+   (Nama file dipertahankan test_default_7d.py walau defaultnya kini
+   1 Hari, supaya riwayat push tetap nyambung.)
 2. When qty 10 is selected, the duration row shows ONLY 1 Hari
    (3/7 Hari buttons hidden). At qty 20+, all three buttons return.
 3. Tapping 10pcs while on 7 Hari (or 3 Hari) moves the duration to
@@ -143,22 +146,22 @@ def orders_with_done(chat_id):
     return [{"buyer_chat_id": chat_id, "status": "done"}]
 
 
-# ---------- 1. fresh order screen defaults to 7 Hari x 50 ----------
+# ---------- 1. fresh order screen defaults to 1 Hari x 50 ----------
 install_stubs()
 b.show_gsuite_order(NEW)
-check("D1 fresh screen: 7 Hari x 50, Rp870 / Rp43.500",
-      "Durasi: 7 hari" in edits[-1][1]
+check("D1 fresh screen: 1 Hari x 50, Rp240 / Rp12.000",
+      "Durasi: 1 hari" in edits[-1][1]
       and "Jumlah: 50 pcs" in edits[-1][1]
-      and "Harga Satuan: Rp870" in edits[-1][1]
-      and "Total Produk: Rp43.500" in edits[-1][1],
+      and "Harga Satuan: Rp240" in edits[-1][1]
+      and "Total Produk: Rp12.000" in edits[-1][1],
       repr(edits[-1][1]))
-check("D1b fresh screen: 7 Hari button selected",
-      ("✓ 7 Hari", "odur:7") in buttons_of_last_edit(),
+check("D1b fresh screen: 1 Hari button selected",
+      ("✓ 1 Hari", "odur:1") in buttons_of_last_edit(),
       repr(buttons_of_last_edit()))
 install_stubs(orders_with_done(OLD))
 b.show_gsuite_order(OLD)
-check("D1c fresh screen for returning user is also 7 Hari x 50",
-      "Durasi: 7 hari" in edits[-1][1]
+check("D1c fresh screen for returning user is also 1 Hari x 50",
+      "Durasi: 1 hari" in edits[-1][1]
       and "Jumlah: 50 pcs" in edits[-1][1],
       repr(edits[-1][1]))
 
