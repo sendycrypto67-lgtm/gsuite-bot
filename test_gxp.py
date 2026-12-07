@@ -28,6 +28,9 @@ _REAL_NAMES = ("mm_create_order", "deliver_accounts", "_poll_mm_order_once",
                "send_menu_photo", "tg_call", "track_user", "bot_stats",
                "buyer_stats", "get_user_balance", "save_one_order", "load_users")
 _REAL = {n: getattr(b, n) for n in _REAL_NAMES if hasattr(b, n)}
+# Gerbang bayar asli (G27-G29 men-stub-nya; blok insiden 8 Des 2026
+# butuh gerbang asli supaya regresi ketahuan).
+_REAL_PAID = b._is_wallet_paid_order
 
 
 def check(name, cond, extra=""):
@@ -412,6 +415,87 @@ b._refund_balance_order_terminal(_ro2, "http_502")
 check("G34 refund biasa: pesan stok habis tetap seperti yang disetujui",
       any("stok supplier lagi habis" in t for t in buyer_texts()),
       str(buyer_texts()))
+
+# ---------- Insiden 8 Des 2026: order GXP bayar Karuhun tidak tersapu ----------
+# Akar: karuhun_poll_once tidak pernah menandai auto_paid, dan gerbang
+# ketat F6 (_is_wallet_paid_order) hanya kenal paid_via_balance /
+# balance_paid / auto_paid. Akibatnya sapuan preorder melewatkan order
+# preorder_waiting bayar Karuhun diam-diam 40+ menit padahal MM sudah
+# success 20 akun. Perbaikan: karuhun_paid_amount > 0 ikut jadi bukti
+# bayar, karuhun poll menandai auto_paid, dan lewatan dicatat di log.
+install_stubs()
+b._is_wallet_paid_order = _REAL_PAID
+check("G35 gerbang bayar: Karuhun terbayar (karuhun_paid_amount>0, tanpa auto_paid) = terbayar",
+      b._is_wallet_paid_order({"order_id": "X", "manual_total": 31400,
+                               "karuhun_paid_amount": 31401}) is True)
+check("G36 gerbang bayar: belum bayar (manual_total>0 saja) = belum terbayar (F6 tetap)",
+      b._is_wallet_paid_order({"order_id": "X", "manual_total": 31400}) is False)
+check("G37 gerbang bayar: auto_paid lama tetap terbayar",
+      b._is_wallet_paid_order({"order_id": "X", "auto_paid": True}) is True)
+
+# Sapuan preorder dengan gerbang ASLI (tanpa mock): MM done -> kirim akun.
+install_stubs()
+b._is_wallet_paid_order = _REAL_PAID
+_po = {"order_id": "GSB-TEST-PO-8", "buyer_chat_id": CHAT,
+       "product": "gxp_gpy", "quantity": 20, "status": "preorder_waiting",
+       "trx_id": "RS-TEST-PO-8", "karuhun_amount": 31401,
+       "karuhun_paid_amount": 31401, "manual_total": 31400,
+       "sell_total": 30000, "pay_total": 31400}
+b.load_orders = lambda: [_po]
+b.find_order = lambda orders, oid: _po
+b._poll_mm_order_once = lambda trx: ("done", {
+    "status": "success", "trx_id": trx,
+    "accounts": ["a@mail.com|pass1", "b@mail.com|pass2"],
+    "accounts_created": 2})
+_settled = []
+b._settle_mm_success = lambda o, d: _settled.append(d) or True
+check("G38 sapuan preorder bayar Karuhun (gerbang asli): MM done -> kirim akun",
+      b._resolve_preorder_waiting(_po) is True and len(_settled) == 1,
+      str(_settled))
+
+# Order preorder yang benar-benar belum bayar: tetap menunggu, tanpa settle/kredit.
+install_stubs()
+b._is_wallet_paid_order = _REAL_PAID
+_po = {"order_id": "GSB-TEST-PO-9", "buyer_chat_id": CHAT,
+       "product": "gxp_gpy", "quantity": 20, "status": "preorder_waiting",
+       "trx_id": "RS-TEST-PO-9", "manual_total": 31400}
+b.load_orders = lambda: [_po]
+b.find_order = lambda orders, oid: _po
+b._poll_mm_order_once = lambda trx: (_ for _ in ()).throw(
+    AssertionError("order belum bayar tidak boleh di-poll"))
+_credits = []
+b._refund_balance_order_terminal = lambda o, r: _credits.append(r) or True
+_settled = []
+b._settle_mm_success = lambda o, d: _settled.append(d) or True
+check("G39 sapuan preorder belum bayar: tetap menunggu, tanpa settle/kredit",
+      b._resolve_preorder_waiting(_po) is False
+      and _po.get("status") == "preorder_waiting"
+      and _settled == [] and _credits == [])
+
+# karuhun poll: pembayaran terdeteksi -> auto_paid ditandai sebelum antre.
+install_stubs()
+import time as _time_mod
+_po = {"order_id": "GSB-TEST-PO-10", "buyer_chat_id": CHAT,
+       "status": "awaiting_karuhun", "karuhun_amount": 31401,
+       "created_at": int(_time_mod.time()) - 60,
+       "karuhun_expired_at": int(_time_mod.time()) + 600}
+b.load_orders = lambda: [_po]
+b.find_order = lambda orders, oid: _po
+_orig_check_paid = b._karuhun_check_any_paid
+_orig_queue = b._queue_fulfill
+_queued = []
+b._karuhun_check_any_paid = lambda o: ("paid", "TX-TEST-10", 31401)
+b._queue_fulfill = lambda oid, src: _queued.append((oid, src))
+b.save_one_order = lambda o: saved_orders.append(dict(o))
+b.karuhun_poll_once()
+b._karuhun_check_any_paid = _orig_check_paid
+b._queue_fulfill = _orig_queue
+check("G40 karuhun poll terbayar: auto_paid ditandai + antre fulfill",
+      _po.get("auto_paid") is True
+      and _po.get("paid_source") == "karuhun"
+      and _po.get("karuhun_paid_amount") == 31401
+      and _queued == [("GSB-TEST-PO-10", "karuhun")],
+      str(_queued))
 
 # Pulihkan fungsi asli bot untuk file tes berikutnya.
 for _n, _v in _REAL.items():
