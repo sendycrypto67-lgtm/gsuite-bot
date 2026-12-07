@@ -194,6 +194,10 @@ def install_stubs():
     mm_calls.clear()
     announce_calls.clear()
     b.load_orders = lambda: [dict(o) for o in ORDERS_FIXTURE]
+    # run_giveaway ambil orders lewat fetch_orders_fresh (scp VPS);
+    # di tes, stub ke fixture yang sama seperti b.load_orders.
+    gw.fetch_orders_fresh = lambda: ([dict(o) for o in ORDERS_FIXTURE],
+                                     "stub")
     b.mm_get_account = fake_mm_get_account
     b.mm_create_order = fake_mm_create_order
     b.send_message = fake_send_message
@@ -312,6 +316,19 @@ check("B5 announce_winner posting sekali ke channel",
       "got %r" % (_channel_calls,))
 gw.broadcast_announcement = _real_broadcast
 gw.post_to_channel = _real_post
+# B6: peserta diambil dari fetch_orders_fresh (scp VPS), BUKAN dari
+# load_orders() lokal yang sudah basi. Buktikan: load_orders kosong,
+# fetch kembalikan BASE_ORDERS -> peserta tetap ketemu.
+_fetch_calls = []
+gw.fetch_orders_fresh = lambda: (_fetch_calls.append(1) or
+                                 ([dict(o) for o in BASE_ORDERS], "vps"))
+ORDERS_FIXTURE.clear()
+res = gw.run_giveaway(now=NOW, rng=random.Random(7), dry_run=True)
+check("B6 peserta dari fetch_orders_fresh, bukan load_orders lokal",
+      res.get("status") == "dry_run"
+      and res.get("participants") == [USER1, USER2, USER6]
+      and len(_fetch_calls) == 1,
+      "got %r calls=%d" % (res, len(_fetch_calls)))
 
 # ================= C. saldo kurang =================
 reset_files(orders=BASE_ORDERS, giveaways=GIVEAWAYS_WITH_LAST_WINNER,
