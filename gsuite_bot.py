@@ -10884,6 +10884,19 @@ def _testi_published(data=None):
     return [t for _, t in items]
 
 
+def _mask_username(username):
+    """Sensor username untuk tampilan publik: 2 huruf awal + *** +
+    huruf akhir (mis. sendycrypto -> se***o). Nama pendek (<=3 huruf)
+    hanya huruf pertama + ***. Username utuh tetap tersimpan di
+    testimonials.json dan tetap terlihat di notif admin."""
+    u = (username or "").strip()
+    if not u:
+        return ""
+    if len(u) <= 3:
+        return u[0] + "***"
+    return u[:2] + "***" + u[-1]
+
+
 def testi_show_list(chat_id, message=None):
     """Layar ⭐ Testimoni: 5 testimoni terbit terbaru + tombol tulis
     testimoni + kembali. Admin melihat tombol 🗑 Hapus per testimoni;
@@ -10895,7 +10908,8 @@ def testi_show_list(chat_id, message=None):
         lines.append("Belum ada testimoni yang diterbitkan.")
         lines.append("Jadilah yang pertama kirim testimoni!")
     for i, t in enumerate(items, 1):
-        _name = ("@" + t.get("username")) if t.get("username") else "Pembeli"
+        _name = ("@" + _mask_username(t.get("username"))) \
+            if t.get("username") else "Pembeli"
         lines.append('%s. "%s"' % (i, t.get("text") or ""))
         lines.append("— %s" % _name)
         lines.append("")
