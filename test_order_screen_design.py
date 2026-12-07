@@ -149,7 +149,10 @@ install_stubs()
 b.load_orders = lambda: []  # pengguna baru -> promo 10 pcs Rp230
 b.show_gsuite_order(NEW, qty=10, dur="1")
 check("O12 Bayar promo 10pcs 1 Hari pengguna baru = Rp2.300",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp2.300",
+      rows_of_last_edit()[9][0][0] == "✦ Bayar • Rp2.300",
+      repr(rows_of_last_edit()[9]))
+check("O12b tombol voucher tampil untuk pengguna baru (baris sebelum Bayar)",
+      rows_of_last_edit()[8][0][1] == "voucher:enter",
       repr(rows_of_last_edit()[8]))
 
 # ---------- 4. judul noop tidak mengubah apa pun saat diketuk ----------
