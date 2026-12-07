@@ -8013,6 +8013,20 @@ _last_hb = [0.0]
 _GETUPDATES_LAST_OK = [0.0]
 _GETUPDATES_FAIL_STREAK = [0]
 _GETUPDATES_ALERT_AT = [0.0]
+# Batas alert K1 (Sendy, 7 Des 2026 13:48 WIB): peringatan ke admin
+# baru bunyi kalau getUpdates gagal 3x berurutan. Sebelumnya 409
+# langsung bunyi di gagal ke-1 dan error lain di ke-6 — bentrok
+# sesaat (mis. cek dari luar) memunculkan pesan seram padahal bot
+# pulih sendiri dalam hitungan detik. 409 di gagal ke-3 ditangani
+# blok K-C di loop utama (jeda polling + pesan ⛔), jadi alert ini
+# tidak dobel dengan pesan itu.
+_GETUPDATES_ALERT_MIN_STREAK = 3
+
+
+def _getupdates_should_alert(streak):
+    """Apakah kegagalan getUpdates ini layak dikabari ke admin:
+    hanya kalau sudah gagal 3x berurutan."""
+    return streak >= _GETUPDATES_ALERT_MIN_STREAK
 # Audit mendalam kedua 7 Des 2026, K-C: pengaman 409 lintas-host.
 # flock di _acquire_single_instance hanya satu-host — TIDAK bisa
 # mencegah 409 kalau salinan kedua jalan di mesin lain (insiden
@@ -17704,7 +17718,7 @@ def main():
                                              % _409_STREAK[0])
                         time.sleep(_409_STOP_SLEEP)
                         continue
-                if _ecode == 409 or _streak == 6:
+                if _getupdates_should_alert(_streak):
                     if time.time() - _GETUPDATES_ALERT_AT[0] > 900:
                         _GETUPDATES_ALERT_AT[0] = time.time()
                         if ADMIN_CHAT_ID:
