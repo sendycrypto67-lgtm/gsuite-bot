@@ -538,6 +538,16 @@ POINTS_FILE = os.path.join(BASE_DIR, "points.json")
 # pilihan lain = pindah suara. Satu voting aktif dalam satu waktu.
 VOTES_FILE = os.path.join(BASE_DIR, "votes.json")
 VOTE_MIN_OPTIONS = 2
+# ---------- KABARI SAYA (Sendy, 7 Des 2026: tiru MM) ----------
+# stock_watchlist.json: {product_id: [chat_id, ...]} — pembeli yang
+# minta dikabari begitu stok produk itu ready. Gratis, satu kali
+# kabar, lalu namanya dihapus. Hanya Regular 1/3/7 Hari.
+STOCK_WATCHLIST_FILE = os.path.join(BASE_DIR, "stock_watchlist.json")
+WATCHLIST_PRODUCT_NAMES = {
+    "regular_1d": "Regular 1 Hari",
+    "regular_3d": "Regular 3 Hari",
+    "regular_7d": "Regular 7 Hari",
+}
 VOTE_MAX_OPTIONS = 5
 VOTE_OPTION_LABELS = ("A", "B", "C", "D", "E")
 # Pengingat kadaluarsa: sapuan tiap 1 jam, ingatkan 24 jam sebelum habis.
@@ -6244,6 +6254,16 @@ def _sync_stock_once_inner(_first):
             changes.append("⛔ %s tidak tersedia (maintenance dari supplier)." % name)
     if changes and ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID, "📦 Perubahan Stok Supplier\n\n" + "\n".join(changes))
+    # Kabari saya kalau ready (Sendy, 7 Des 2026): pembeli yang minta
+    # dikabari produk tertentu langsung dikabari begitu produk itu
+    # restock — tanpa menunggu ketiga Regular ready dan tanpa debounce
+    # broadcast (ini kabar yang mereka minta sendiri, bukan broadcast).
+    # Sengaja tidak kena aturan _FIRST_SYNC: yang daftar tunggu memang
+    # menunggu kabar ini, dan stoknya memang sudah ready.
+    for _pid in restocked_pids:
+        if _pid in PO_REGULAR_PRODUCTS:
+            watchlist_notify_ready(
+                _pid, (snap.get(_pid) or {}).get("name") or _pid)
     # Broadcast ready HANYA kalau Regular 1/3/7 Hari semuanya sudah bisa
     # dibeli lagi (Sendy 5 Des 2026 06:30 WIB, Hotmail dikeluarkan
     # 6 Des 2026 12:10 WIB): restock satu-satu = diam saja. Syarat: ada
@@ -7531,6 +7551,88 @@ def paid_waiting_resume_once():
 
 _PO_SWEEP_IN_PROGRESS = [False]
 _PO_SWEEP_LOCK = threading.Lock()
+
+
+# ---------- KABARI SAYA (Sendy, 7 Des 2026: tiru MM) ----------
+# Daftar tunggu stok: pembeli ketuk "Kabari saya kalau ready" di layar
+# order yang habis, bot kabari dia begitu produk itu restock. Satu
+# kali kabar, lalu namanya dihapus — daftar tidak menumpuk dan pembeli
+# tidak dikabari dua kali untuk restock yang sama.
+def _load_watchlist():
+    d = _load_json_with_backup(STOCK_WATCHLIST_FILE, {})
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    for pid, ids in d.items():
+        if isinstance(ids, list):
+            out[pid] = [i for i in ids if isinstance(i, int)]
+    return out
+
+
+def _save_watchlist(data):
+    with DATA_LOCK:
+        try:
+            if isinstance(_load_json(STOCK_WATCHLIST_FILE, {}), dict):
+                _rotate_backup(STOCK_WATCHLIST_FILE)
+        except Exception:
+            pass
+        _save_json(STOCK_WATCHLIST_FILE, data)
+
+
+def watchlist_has(product_id, chat_id):
+    if not product_id or not chat_id:
+        return False
+    return chat_id in _load_watchlist().get(product_id, [])
+
+
+def watchlist_add(product_id, chat_id):
+    """Daftarkan pembeli ke daftar tunggu produk. Balik True kalau
+    baru didaftarkan, False kalau sudah ada (tidak dobel)."""
+    if not product_id or not chat_id:
+        return False
+    with DATA_LOCK:
+        data = _load_watchlist()
+        ids = data.setdefault(product_id, [])
+        if chat_id in ids:
+            return False
+        ids.append(chat_id)
+        _save_watchlist(data)
+        return True
+
+
+def watchlist_notify_ready(product_id, product_name):
+    """Kirim kabar ready ke semua pembeli di daftar tunggu produk itu,
+    lalu kosongkan daftarnya (satu kali kabar). Pesan berbunyi seperti
+    pengumuman umum (aturan Sendy 1 Des 2026), bukan pesan personal.
+    Balik jumlah pembeli yang dikabari."""
+    if product_id not in PO_REGULAR_PRODUCTS:
+        return 0
+    with DATA_LOCK:
+        data = _load_watchlist()
+        ids = list(data.get(product_id) or [])
+        if not ids:
+            return 0
+        data[product_id] = []
+        _save_watchlist(data)
+    _dur = {v: k for k, v in DUR_TO_PRODUCT.items()}.get(product_id)
+    _dur_label = {"1": "1 Hari", "3": "3 Hari", "7": "7 Hari"}.get(_dur)
+    sent = 0
+    for cid in ids:
+        try:
+            kb = None
+            if _dur:
+                kb = inline_keyboard(
+                    [[("◈ Order %s" % _dur_label, "po_list:%s" % _dur,
+                       "success")]])
+            send_message(
+                cid,
+                "🔔 Stok %s sudah ready!\n\nSilakan order sekarang, "
+                "stok cepat habis." % product_name,
+                reply_markup=kb)
+            sent += 1
+        except Exception:
+            continue
+    return sent
 
 
 # Percobaan ulang (re-test) sapuan PO (Sendy, 7 Des 2026 13:24 WIB):
@@ -12628,6 +12730,14 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
             if _po_mode else
             [("✦ Bayar • %s" % rp(pay_total), "bayar", "success")],
             [("« Kembali", "order")]]
+    # Kabari saya kalau ready (Sendy, 7 Des 2026: tiru MM): di layar
+    # order yang habis, pembeli boleh minta dikabari gratis tanpa
+    # bayar dulu. Tombol tampil beda kalau dia sudah terdaftar.
+    if _po_mode and _po_pid in PO_REGULAR_PRODUCTS:
+        _nlabel = ("✅ Kamu akan dikabari" if watchlist_has(_po_pid, chat_id)
+                   else "🔔 Kabari saya kalau ready")
+        rows.insert(len(rows) - 1,
+                    [(_nlabel, "notify:%s" % _po_pid, "primary")])
     # Voucher umum (Sendy, 7 Des 2026): tombol masukkan kode, hanya
     # untuk pengguna baru (voucher memang hanya untuk mereka) dan
     # produk yang ikut voucher. Kode yang sudah dimasukkan tetap
@@ -16453,6 +16563,22 @@ def handle_callback(query):
             create_order_and_show_qris(chat_id, username, is_po=True)
         finally:
             _answer_callback_plain_once()
+        return
+    if data.startswith("notify:"):
+        # Kabari saya kalau ready (Sendy, 7 Des 2026: tiru MM):
+        # daftar tunggu stok, gratis — bot kabari sekali begitu
+        # produk itu restock, lalu nama dihapus dari daftar.
+        _pid = data.split(":", 1)[1]
+        if _pid not in PO_REGULAR_PRODUCTS:
+            return
+        _name = WATCHLIST_PRODUCT_NAMES.get(_pid) or _pid
+        if watchlist_add(_pid, chat_id):
+            send_message(chat_id,
+                         "Siap, begitu stok %s ready, bot kabari kamu." % _name)
+        else:
+            send_message(chat_id,
+                         "Kamu sudah masuk daftar tunggu %s, bot kabari "
+                         "begitu ready." % _name)
         return
     if data == "preorder_list":
         show_preorder_list(chat_id, message=msg)
