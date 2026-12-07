@@ -5629,7 +5629,8 @@ def refresh_balance_snapshot():
     return load_balance_snapshot()
 
 
-def effective_stock(product, balance=None, tipe=None, strict=False):
+def effective_stock(product, balance=None, tipe=None, strict=False,
+                    ignore_ceiling=False):
     """Stok yang benar-benar bisa dibeli pembeli (Sendy 1 Des 2026):
     yang lebih kecil antara stok MM dan saldo dibagi modal per akun.
     Kalau saldo belum diketahui (None), pakai stok MM apa adanya
@@ -5679,18 +5680,24 @@ def effective_stock(product, balance=None, tipe=None, strict=False):
     # naik 1 angka sempat menghapus batas lalu 3 pembeli berurutan
     # bayar untuk stok yang tidak ada). Batas hanya hilang karena
     # kedaluwarsa waktu atau order berhasil untuk tipe itu.
-    ceiling = get_stock_ceiling(product.get("id"), tipe, catalog_stock=mm_stock)
-    if ceiling is not None:
-        mm_stock = min(mm_stock, ceiling)
-    elif (strict and tipe in ("urut", "acak")
-          and product.get("id") in PO_REGULAR_PRODUCTS):
-        # Kunci campuran (Sendy 6 Des 2026 22:08 WIB): total katalog
-        # terbagi dua tipe; tanpa batas belajar, satu tipe paling
-        # banyak setengah total. Contoh nyata 6 Des 21:58 WIB: katalog
-        # 1 Hari = 11, Urut batas 0, Random tanpa batas -> gerbang
-        # menganggap Random punya 11, padahal MM bilang Random cuma
-        # punya 6 ("tersedia 6"), order 10 akun gagal lalu jadi PO.
-        mm_stock = mm_stock // 2
+    # ignore_ceiling=True (percobaan ulang sapuan PO, Sendy 7 Des
+    # 2026): abaikan batas belajar DAN kunci campuran — create ke
+    # supplier yang memutuskan apakah stok benar-benar kembali.
+    # Hanya dipakai jalur re-test; gerbang bayar dan sapuan biasa
+    # tetap memakai batas.
+    if not ignore_ceiling:
+        ceiling = get_stock_ceiling(product.get("id"), tipe, catalog_stock=mm_stock)
+        if ceiling is not None:
+            mm_stock = min(mm_stock, ceiling)
+        elif (strict and tipe in ("urut", "acak")
+              and product.get("id") in PO_REGULAR_PRODUCTS):
+            # Kunci campuran (Sendy 6 Des 2026 22:08 WIB): total katalog
+            # terbagi dua tipe; tanpa batas belajar, satu tipe paling
+            # banyak setengah total. Contoh nyata 6 Des 21:58 WIB: katalog
+            # 1 Hari = 11, Urut batas 0, Random tanpa batas -> gerbang
+            # menganggap Random punya 11, padahal MM bilang Random cuma
+            # punya 6 ("tersedia 6"), order 10 akun gagal lalu jadi PO.
+            mm_stock = mm_stock // 2
     if balance is None:
         return mm_stock
     price_each = _safe_int(product.get("price_per_account"), 0)
@@ -7526,6 +7533,84 @@ _PO_SWEEP_IN_PROGRESS = [False]
 _PO_SWEEP_LOCK = threading.Lock()
 
 
+# Percobaan ulang (re-test) sapuan PO (Sendy, 7 Des 2026 13:24 WIB):
+# pengganti probe cron — begitu supplier restock, sapuan mencoba
+# create pakai order pembeli itu sendiri, bukan akun palsu.
+# PO_RETEST_INTERVAL: jeda minimum antar percobaan ulang per order
+# (5 menit) supaya sapuan tidak menghantam supplier tiap menit saat
+# stok memang masih habis. PO_RETEST_MIN_AGE: umur minimum batas
+# belajar yang dipelajari TANPA angka katalog ('base' kosong) sebelum
+# boleh dicoba lagi (10 menit) — batas yang baru dipelajari 1 menit
+# lalu tidak langsung dicoba lagi.
+PO_RETEST_INTERVAL = 300
+PO_RETEST_MIN_AGE = 600
+
+
+def _po_retest_type(order, product):
+    """Tipe untuk percobaan ulang satu PO yang kedua tipenya terkunci
+    batas belajar (sapuan biasa sudah menyerah lewat _resolve_tipe).
+    Balik 'urut'/'acak' atau None kalau belum saatnya mencoba lagi.
+    Syarat mencoba: (1) percobaan ulang terakhir order ini sudah
+    >= 5 menit lalu; (2) katalog produk > 0; (3) untuk tipe yang
+    dicoba, katalog NAIK dibanding angka katalog saat batas itu
+    dipelajari ('base' di catatan batas) — naiknya katalog adalah
+    sinyal restock; ATAU batas itu sudah berumur >= 10 menit (untuk
+    batas lama tanpa 'base'). Tipe dicoba bergantian supaya restock
+    di sisi mana pun ketemu (percobaan pertama pakai tipe pilihan
+    pembeli). Create ke supplier adalah tesnya: berhasil -> batas
+    terbuka dan akun terkirim; gagal -> tidak ada biaya (supplier
+    hanya menagih kalau create berhasil), PO tetap antre."""
+    if not order or not product:
+        return None
+    now = int(time.time())
+    try:
+        last = int(order.get("po_retest_at") or 0)
+    except (TypeError, ValueError):
+        last = 0
+    if now - last < PO_RETEST_INTERVAL:
+        return None
+    raw = _safe_int(product.get("raw_stock"), None)
+    if raw is None:
+        raw = _safe_int(product.get("stock"), 0)
+    if raw <= 0:
+        return None
+    data = load_stock_ceiling()
+    pid = order.get("product")
+
+    def _due(t):
+        entry = data.get(_ceiling_key(pid, t))
+        if entry is None:
+            entry = data.get(pid)  # entri lama polos
+        if entry is None or not _ceiling_fresh(entry):
+            return False
+        try:
+            base = entry.get("base")
+            base = None if base is None else int(base)
+        except (TypeError, ValueError):
+            base = None
+        if base is not None:
+            return raw > base
+        try:
+            age = now - int(entry.get("at") or 0)
+        except (TypeError, ValueError):
+            return False
+        return age >= PO_RETEST_MIN_AGE
+
+    cands = [t for t in ("urut", "acak") if _due(t)]
+    if not cands:
+        return None
+    selected = order.get("tipe_selected") or order.get("tipe") or "urut"
+    prev = order.get("po_retest_tipe")
+    if prev in cands:
+        others = [t for t in cands if t != prev]
+        if others:
+            return others[0]
+        return prev
+    if selected in cands:
+        return selected
+    return cands[0]
+
+
 def po_regular_resume_once():
     """Satu putaran sapuan PO Regular (Sendy, 6 Des 2026): ambil order
     preorder_waiting + po_regular=True (tanpa trx — yang ber-trx
@@ -7629,9 +7714,24 @@ def po_regular_resume_once():
             # 6 Des 2026 03:08 WIB) sudah fleksibel sejak awal.
             _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
             _po_tipe, _sw = _resolve_tipe(product, qty, _sel, _free)
+            _is_retest = False
             if _po_tipe is None:
-                continue
-            _eff = effective_stock(product, _free, _po_tipe)
+                # 7 Des 2026 (Sendy: matikan probe cron): kedua tipe
+                # terkunci batas belajar — coba lagi pakai order
+                # pembeli itu sendiri kalau sudah saatnya (katalog
+                # naik / batas sudah tua). Bukan akun palsu, bukan
+                # saldo keluar: create gagal tidak dipungut biaya.
+                _po_tipe = _po_retest_type(o, product)
+                if _po_tipe is None:
+                    continue
+                _is_retest = True
+                _sw = _sel if (_po_tipe != _sel
+                               and _sel in ("urut", "acak")) else None
+            if _is_retest:
+                _eff = effective_stock(product, _free, _po_tipe,
+                                       ignore_ceiling=True)
+            else:
+                _eff = effective_stock(product, _free, _po_tipe)
             if _eff - _committed_units.get(_key, 0) < qty:
                 continue
             _need = int(o.get("modal_total") or 0)
@@ -7655,6 +7755,12 @@ def po_regular_resume_once():
                 # Kunci tipe konkret yang dikirim ke supplier (PO Otomatis
                 # yang tadi fleksibel sekarang jadi Urut/Acak).
                 _f2["tipe"] = _po_tipe
+                if _is_retest:
+                    # Percobaan ulang: worker fulfill mengabaikan batas
+                    # belajar di pra-cek stok (create supplier yang
+                    # memutuskan). Flag dipakai sekali saja.
+                    _f2["po_retest"] = True
+                    _f2["po_retest_tipe"] = _po_tipe
                 _f2["po_balance_warned"] = False
                 if not _f2.get("paid_source"):
                     _f2["paid_source"] = "po_sweep"
@@ -7664,6 +7770,11 @@ def po_regular_resume_once():
                 _queued_products.add(_key)
                 _committed_units[_key] = _committed_units.get(_key, 0) + qty
                 _committed_this_sweep += _need
+                if _is_retest:
+                    _fresh2 = find_order(load_orders(), fresh["order_id"])
+                    if _fresh2:
+                        _fresh2["po_retest_at"] = int(time.time())
+                        save_one_order(_fresh2)
                 # Tipe yang dapat tidak sesuai pilihan pembeli: kirim
                 # permintaan maaf saja (Sendy, 6 Des 2026 17:32 WIB),
                 # sekali per order (flag tipe_switch_noted dipakai
@@ -7682,6 +7793,7 @@ def po_regular_resume_once():
                         and not _back.get("fulfill_queued")
                         and _back.get("order_id") not in FULFILL_IN_PROGRESS):
                     _back["status"] = "preorder_waiting"
+                    _back["po_retest"] = False
                     save_one_order(_back)
     finally:
         with _PO_SWEEP_LOCK:
@@ -14866,6 +14978,15 @@ def _fulfill_paid_order_inner(order_id, source):
     # antrean (preorder_waiting), BUKAN dikredit. Hanya gagal terminal
     # non-stok yang dikredit (aturan tanpa-retry).
     _is_po = bool(order.get("po_regular"))
+    # Percobaan ulang (re-test) dari sapuan PO (Sendy, 7 Des 2026):
+    # order ini dikirim untuk menguji apakah stok sudah kembali
+    # walau batas belajar masih terkunci — pra-cek stok di bawah
+    # mengabaikan batas itu, create ke supplier yang memutuskan.
+    # Flag dipakai sekali saja.
+    _retest = bool(order.get("po_retest"))
+    if _retest:
+        order["po_retest"] = False
+        save_one_order(order)
     if not MM_API_KEY:
         # (audit 2 Des 2026, S10): alert sekali lalu throttle 1x/jam —
         # jangan spam admin tiap fulfill/poll gagal karena key kosong.
@@ -14995,7 +15116,9 @@ def _fulfill_paid_order_inner(order_id, source):
     if product is not None:
         # Stok efektif pakai saldo bebas (live - cadangan PO), supaya
         # order biasa tidak memakai modal yang dicadangkan untuk PO.
-        product["stock"] = effective_stock(product, _bal_avail, order.get("tipe"))
+        # Re-test mengabaikan batas belajar (lihat _retest di atas).
+        product["stock"] = effective_stock(
+            product, _bal_avail, order.get("tipe"), ignore_ceiling=_retest)
     # Pre-order (GXP GPY): stok MM null = tidak dibatasi jumlah,
     # gerbang stok dilewati (saldo live sudah dicek di atas).
     if not product or not product.get("available") or (not product.get("pre_order") and (product.get("stock") or 0) < order["quantity"]):
