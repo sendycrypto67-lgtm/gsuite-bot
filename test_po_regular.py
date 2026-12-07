@@ -214,6 +214,16 @@ if os.path.exists(TMP_BAL):
 _ORIG_BAL = b.USER_BALANCES_FILE
 b.USER_BALANCES_FILE = TMP_BAL
 
+# Audit mendalam kedua 7 Des 2026: pin DAILY_COUNT_FILE — fixture
+# po_order() tanpa new_order_notified membuat _fulfill_paid_order_inner
+# memanggil next_daily_order_no() asli dan menaikkan daily_order_count
+# live (38 -> 39) selama suite.
+TMP_DAILY = "/tmp/test_po_regular_daily.json"
+if os.path.exists(TMP_DAILY):
+    os.remove(TMP_DAILY)
+_ORIG_DAILY = b.DAILY_COUNT_FILE
+b.DAILY_COUNT_FILE = TMP_DAILY
+
 
 def reset_ceiling():
     if os.path.exists(TMP_CEIL):
