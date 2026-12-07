@@ -114,9 +114,9 @@ def eligible_participants(orders, now=None):
     Syarat: minimal 1 order status "done" dengan created_at dalam
     7 hari terakhir (now - 7 hari s.d. now). Satu entri per pembeli.
     Dikecualikan: admin, order tes GSB-TEST-1, dan pemenang minggu
-    lalu. has_completed_order dipakai sebagai cek kedua (definisi
-    "pernah punya order selesai"); jendela 7 hari dicek di sini
-    karena fungsi itu tidak punya parameter waktu.
+    lalu. TIDAK ada cek kedua via has_completed_order: cek itu baca
+    ulang orders.json lokal (basi di folder skrip), dan loop ini
+    sendiri sudah membuktikan pembeli punya order done dalam jendela.
     """
     now = int(now if now is not None else time.time())
     since = now - WINDOW_SECONDS
@@ -142,8 +142,6 @@ def eligible_participants(orders, now=None):
         except Exception:
             continue
         if created < since or created > now:
-            continue
-        if not b.has_completed_order(cid):
             continue
         out.add(cid)
     return sorted(out)
@@ -277,6 +275,30 @@ def _load_bot_token():
     return ""
 
 
+def fetch_orders_fresh():
+    """orders.json terbaru dari VPS via scp; fallback ke cadangan
+    backup monitor, terakhir ke load_orders() lokal. Balik (orders,
+    sumber). PENTING: orders.json lokal di folder ini sudah basi
+    (tinggal 1 order dari zaman bot di VM), jadi JANGAN pernah pakai
+    load_orders() langsung untuk hitung peserta."""
+    tmp = "/tmp/orders_fresh_giveaway.json"
+    r = subprocess.run(
+        ["scp", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes",
+         "-o", "ConnectTimeout=15",
+         "-o", "UserKnownHostsFile=/home/hatch/.ssh/known_hosts",
+         "-P", "20200", VPS + ":/root/gsuite-bot/orders.json", tmp],
+        capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+        with open(tmp, encoding="utf-8") as f:
+            return json.load(f), "vps"
+    fb = os.path.join(BASE_DIR, "backups", "vps", "orders.json")
+    try:
+        with open(fb, encoding="utf-8") as f:
+            return json.load(f), "backup-monitor"
+    except Exception:
+        return b.load_orders(), "local"
+
+
 def fetch_users_fresh():
     """users.json terbaru dari VPS via scp; fallback ke cadangan
     backup monitor. Balik (users_dict, sumber)."""
@@ -359,7 +381,7 @@ def run_giveaway(now=None, rng=None, dry_run=False):
         print("Undian %s sudah dilakukan, lewati (tidak buat order "
               "kedua)." % draw_id)
         return {"status": "already_drawn", "draw_id": draw_id}
-    orders = b.load_orders()
+    orders, _src = fetch_orders_fresh()
     peserta = eligible_participants(orders, now)
     print("Undian %s (%s): %d peserta" % (draw_id, draw_date,
                                            len(peserta)))
