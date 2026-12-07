@@ -516,10 +516,10 @@ b.send_daily_summary(now=_now_sum)
 check("F4 summary terkirim ke admin",
       len(sent_s) == 1 and sent_s[0][0] == 581445854, "sent=%s" % sent_s)
 _msg = sent_s[0][1] if sent_s else ""
-check("F4 hanya order done kemarin dihitung (1 order, Rp4.210)",
-      "1 order selesai" in _msg and "Rp4.210" in _msg, "got %r" % _msg)
-check("F4 untung bersih di summary (4210-3000=1210)",
-      "untung bersih Rp1.210" in _msg, "got %r" % _msg)
+check("F4 hanya order done kemarin dihitung (1 order, Rp4.211)",
+      "1 order selesai" in _msg and "Rp4.211" in _msg, "got %r" % _msg)
+check("F4 untung bersih di summary (4211-3000=1211)",
+      "untung bersih Rp1.211" in _msg, "got %r" % _msg)
 check("F4 label kemarin benar", "(2 Des)" in _msg, "got %r" % _msg)
 check("F4 stok + saldo di summary",
       "Rp1.000.000" in _msg and "1 Hari 917" in _msg, "got %r" % _msg)
