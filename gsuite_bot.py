@@ -538,6 +538,14 @@ POINTS_FILE = os.path.join(BASE_DIR, "points.json")
 # pilihan lain = pindah suara. Satu voting aktif dalam satu waktu.
 VOTES_FILE = os.path.join(BASE_DIR, "votes.json")
 VOTE_MIN_OPTIONS = 2
+# ---------- TESTIMONI PEMBELI (Sendy, 7 Des 2026) ----------
+# testimonials.json: {"items": [{id, user_id, username, text, status,
+# created_at, published_at}]} — status: pending / published / rejected.
+# Pembeli kirim dari menu utama -> admin setujui/tolak -> yang disetujui
+# tampil di layar ⭐ Testimoni (5 terbaru) + dipost ke channel kalau ada.
+TESTIMONIALS_FILE = os.path.join(BASE_DIR, "testimonials.json")
+TESTI_MAX_LEN = 300
+TESTI_SHOW_COUNT = 5
 # ---------- KABARI SAYA (Sendy, 7 Des 2026: tiru MM) ----------
 # stock_watchlist.json: {product_id: [chat_id, ...]} — pembeli yang
 # minta dikabari begitu stok produk itu ready. Gratis, satu kali
@@ -1513,6 +1521,9 @@ def main_menu_keyboard(chat_id=None):
         # Ajak Teman (Program Referral Model C, Sendy 7 Des 2026):
         # kode referral + hadiah, di menu utama supaya gampang ketemu.
         [("🎁 Ajak Teman", "referral", "primary")],
+        # Testimoni Pembeli (Sendy, 7 Des 2026): layar testimoni terbit
+        # + kirim testimoni baru, di menu utama supaya gampang ketemu.
+        [("⭐ Testimoni", "testimoni", "primary")],
         # Langganan Otomatis (Sendy, 7 Des 2026): order rutin dari
         # saldo tiap habis masa aktif, di menu utama.
         [("🔄 Langganan", "sub:list", "primary")],
@@ -6505,9 +6516,12 @@ def broadcast_message(text, reply_markup=None):
 
 
 def broadcast_stock_ready(products, ready_names=None):
-    """Broadcast stok ready ke semua pengguna (dipanggil saat restock)."""
-    return broadcast_message(
-        format_stock_ready_broadcast(products, ready_names))
+    """Broadcast stok ready ke semua pengguna (dipanggil saat restock).
+    Teks yang sama juga dikirim sekali ke channel toko (saluran
+    tambahan, teks tidak diubah)."""
+    text = format_stock_ready_broadcast(products, ready_names)
+    post_to_channel(text)
+    return broadcast_message(text)
 
 
 # Upsell GXP saat stok Regular habis (Sendy 4 Des 2026): baris + tombol
@@ -7932,6 +7946,205 @@ def save_prefs(prefs):
     _save_json(PREFS_FILE, prefs)
 
 
+# ---- Channel Telegram toko (Sendy, 7 Des 2026) ----
+# Bot TIDAK BISA membuat channel, hanya Sendy dari akun Telegram-nya.
+# channel_id disimpan sebagai kunci TOP-LEVEL di prefs.json supaya
+# tidak bentrok dengan kunci per-pengguna (chat_id numerik) di file
+# yang sama.
+# BEDAKAN DARI BOT (Sendy, 7 Des 2026 14:23 + 14:25 WIB): channel punya
+# nama, foto, dan deskripsi SENDIRI, JANGAN disamakan dengan bot dan
+# JANGAN kembalikan ke versi megaphone PROMO sebelumnya. Nama:
+# "📢 BELI GSUITE PREMIUM CHANNEL". Foto: channel_avatar.png (versi
+# polesan foto bot: karakter sama — lingkaran biru + pesawat kertas
+# putih + tulisan BELI GSUITE PREMIUM — tapi latar navy gelap, tulisan
+# putih, ring emas di lingkaran, subtext "CHANNEL" emas). Deskripsi di
+# bawah ini teks PERSIS dari Sendy.
+CHANNEL_TITLE = "📢 BELI GSUITE PREMIUM CHANNEL"
+CHANNEL_AVATAR_FILE = os.path.join(BASE_DIR, "channel_avatar.png")
+CHANNEL_DESCRIPTION = (
+    "Channel info resmi BELI GSUITE PREMIUM — tempat pengumuman promo, "
+    "stok ready, giveaway, dan testimoni. Ini bukan bot order. Order "
+    "akun tetap lewat @Bahangarapan_bot.")
+
+
+# Channel toko (Sendy, 7 Des 2026 14:20 WIB): SUDAH dibuat Sendy,
+# @bahangarapan_channel, bot administrator dengan can_change_info=True.
+# Nama, foto, dan deskripsi SUDAH dibedakan manual via Bot API
+# (14:23 + 14:25 WIB): nama "📢 BELI GSUITE PREMIUM CHANNEL", foto
+# channel_avatar.png versi polesan foto bot, deskripsi baru, plus pesan
+# sambutan sudah dipost dan dipin. Nilai di bawah ini adalah DEFAULT
+# supaya posting langsung jalan begitu deploy tanpa harus jalankan Set
+# Channel dulu; channel_id yang tersimpan di prefs.json selalu menang
+# atas default ini.
+DEFAULT_CHANNEL_ID = -1005769320316
+
+
+def get_channel_id():
+    """ID channel toko: nilai tersimpan di prefs.json kalau ada, kalau
+    belum ada pakai default channel Sendy (-1005769320316)."""
+    try:
+        prefs = load_prefs()
+        cid = (prefs or {}).get("channel_id")
+    except Exception:
+        return DEFAULT_CHANNEL_ID
+    if cid is None:
+        return DEFAULT_CHANNEL_ID
+    if isinstance(cid, str):
+        cid = cid.strip()
+        return cid or DEFAULT_CHANNEL_ID
+    return cid
+
+
+def set_channel_id(channel_id):
+    """Simpan ID channel sebagai kunci top-level di prefs.json."""
+    with DATA_LOCK:
+        prefs = load_prefs()
+        prefs["channel_id"] = channel_id
+        save_prefs(prefs)
+    return channel_id
+
+
+def post_to_channel(text):
+    """Kirim teks ke channel toko (saluran tambahan, teks sama persis
+    seperti broadcast ke pengguna). Channel selalu terkonfigurasi
+    (default -1005769320316 kalau prefs.json belum punya channel_id);
+    kalau pengiriman gagal, kembalikan dict gagal tanpa melempar."""
+    channel_id = get_channel_id()
+    if not channel_id:
+        return {"ok": False, "reason": "no_channel"}
+    try:
+        return tg_call("sendMessage",
+                       {"chat_id": channel_id, "text": text})
+    except Exception as e:
+        log("post_to_channel gagal: %s" % e)
+        return {"ok": False, "description": str(e)}
+
+
+def _channel_avatar_bytes():
+    """Baca foto channel dari channel_avatar.png di folder bot (bukan
+    foto profil bot — channel dibedakan dari bot, Sendy 14:23 WIB).
+    Balik bytes atau None kalau file tidak ada / tidak bisa dibaca."""
+    try:
+        with open(CHANNEL_AVATAR_FILE, "rb") as f:
+            return f.read()
+    except Exception as e:
+        log("baca channel_avatar.png gagal: %s" % e)
+        return None
+
+
+def _channel_apply_photo(channel_id):
+    """Atur foto channel dari channel_avatar.png. Balik (ok, catatan):
+    catatan berisi keterangan error Telegram kalau ada."""
+    data = _channel_avatar_bytes()
+    if not data:
+        return False, "file channel_avatar.png tidak ditemukan di folder bot"
+    try:
+        res = _send_multipart("setChatPhoto", channel_id, "photo",
+                              "channel_avatar.png", data, "image/png")
+    except Exception as e:
+        log("setChatPhoto gagal: %s" % e)
+        return False, str(e)
+    if (res or {}).get("ok"):
+        return True, ""
+    return False, (res or {}).get("description") or ""
+
+
+def _channel_apply_title(channel_id):
+    """Atur nama channel jadi CHANNEL_TITLE. Balik (ok, catatan)."""
+    try:
+        res = tg_call("setChatTitle",
+                      {"chat_id": channel_id, "title": CHANNEL_TITLE})
+    except Exception as e:
+        log("setChatTitle gagal: %s" % e)
+        return False, str(e)
+    if (res or {}).get("ok"):
+        return True, ""
+    return False, (res or {}).get("description") or ""
+
+
+def _channel_apply_description(channel_id):
+    """Atur deskripsi channel. Balik (ok, catatan)."""
+    try:
+        res = tg_call("setChatDescription",
+                      {"chat_id": channel_id,
+                       "description": CHANNEL_DESCRIPTION})
+    except Exception as e:
+        log("setChatDescription gagal: %s" % e)
+        return False, str(e)
+    if (res or {}).get("ok"):
+        return True, ""
+    return False, (res or {}).get("description") or ""
+
+
+def channel_set_start(chat_id):
+    """Mulai alur Set Channel (admin): minta ketik @username channel."""
+    clear_state(chat_id)
+    set_state(chat_id, input_state="channel_input")
+    send_message(chat_id,
+                 "📢 Set Channel\n\n"
+                 "Channel saat ini: %s\n"
+                 "Ketik @username channel toko.\n"
+                 "Contoh: @namachannel\n\n"
+                 "Bot harus sudah jadi admin di channel itu supaya bisa "
+                 "kirim pesan dan ubah info channel." % get_channel_id())
+
+
+def channel_set_finish(chat_id, username):
+    """Verifikasi channel lewat getChat (tanpa kirim pesan tes), simpan
+    channel_id, lalu OTOMATIS atur nama + foto + deskripsi channel
+    (nilai beda dari bot, Sendy 14:23 WIB). Kalau getChat gagal,
+    JANGAN simpan dan biarkan admin ketik lagi. Kalau setChatTitle /
+    setChatPhoto / setChatDescription gagal, laporkan dengan jelas
+    bahwa Sendy harus memberi bot hak ubah info channel; channel_id
+    TETAP tersimpan supaya posting tetap bisa jalan."""
+    username = (username or "").strip()
+    if username and not username.startswith("@"):
+        username = "@" + username
+    res = tg_call("getChat", {"chat_id": username})
+    if not (res or {}).get("ok"):
+        send_message(chat_id,
+                     "Channel %s tidak ditemukan atau bot tidak bisa melihatnya.\n"
+                     "Pastikan username benar dan bot sudah ditambahkan ke channel itu, "
+                     "lalu ketik lagi username-nya." % username)
+        return False
+    result = (res or {}).get("result") or {}
+    channel_id = result.get("id")
+    title = result.get("title") or username
+    if not channel_id:
+        send_message(chat_id,
+                     "Channel %s tidak bisa dipakai (Telegram tidak mengembalikan ID channel).\n"
+                     "Coba lagi nanti." % username)
+        return False
+    set_channel_id(channel_id)
+    clear_state(chat_id)
+    title_ok, title_note = _channel_apply_title(channel_id)
+    photo_ok, photo_note = _channel_apply_photo(channel_id)
+    desc_ok, desc_note = _channel_apply_description(channel_id)
+    lines = ["✅ Channel sudah diatur: %s (%s)" % (title, username),
+             "Channel ID tersimpan. Promo mingguan dan kabar stok ready sekarang juga dikirim ke channel ini.",
+             "",
+             "📣 Nama channel: %s" % ("berhasil diatur jadi %s." % CHANNEL_TITLE
+                                      if title_ok else "belum berhasil diatur."),
+             "🖼 Foto channel: %s" % ("berhasil diatur dari channel_avatar.png."
+                                      if photo_ok else "belum berhasil diatur."),
+             "📝 Deskripsi channel: %s" % ("berhasil diatur."
+                                           if desc_ok else "belum berhasil diatur.")]
+    if not (title_ok and photo_ok and desc_ok):
+        lines += ["",
+                  "Supaya nama, foto, dan deskripsi bisa diatur otomatis, beri bot hak \"Change channel info\" di channel ini: "
+                  "buka pengaturan channel, tambahkan bot sebagai admin, lalu nyalakan hak ubah info channel. "
+                  "Setelah itu tap 📢 Set Channel lagi.",
+                  "Channel ID tetap tersimpan, posting ke channel tetap jalan selama bot bisa kirim pesan."]
+        if title_note:
+            lines.append("Nama: %s" % title_note)
+        if photo_note:
+            lines.append("Foto: %s" % photo_note)
+        if desc_note:
+            lines.append("Deskripsi: %s" % desc_note)
+    send_message(chat_id, "\n".join(lines))
+    return True
+
+
 def get_prefs(chat_id):
     prefs = load_prefs()
     p = dict(DEFAULT_PREFS)
@@ -8803,8 +9016,9 @@ def gsuite_quantities_for_user(chat_id, dur):
 #                  "uses": 0, "used_by": [chat_id, ...],
 #                  "status": "aktif",
 #                  "dibuat": epoch, "dibuat_oleh": admin_id}, ...]}
-# Aturan: HANYA pengguna baru (belum ada order done), satu pemakaian
-# per pengguna, tidak ditumpuk dengan diskon lain. Urutan harga:
+# Aturan: HANYA pengguna baru (belum ada order done), KECUALI voucher
+# scope "all" (Promo Kilat) yang boleh dipakai semua pengguna; satu
+# pemakaian per pengguna, tidak ditumpuk dengan diskon lain. Urutan harga:
 # promo10 -> kupon referral -> voucher -> teman referral -> Promo
 # Setia -> normal. Pemakaian dihitung saat order done (bukan saat
 # order dibuat — order gagal/batal tidak menghabiskan voucher).
@@ -8928,14 +9142,20 @@ def _voucher_reserved_live(code):
     return {}
 
 
-def voucher_create(admin_id, code, pct, min_qty, days, max_uses):
+def voucher_create(admin_id, code, pct, min_qty, days, max_uses,
+                   scope="new"):
     """Buat voucher baru (admin). Balik (voucher, catatan) kalau
     berhasil, (None, pesan_gagal) kalau tidak. Persen dijepit ke
-    batas aman 15% (jaga profit, lihat VOUCHER_MAX_PCT)."""
+    batas aman 15% (jaga profit, lihat VOUCHER_MAX_PCT). scope:
+    "new" (default, hanya pengguna baru — perilaku lama) atau "all"
+    (semua pengguna, dipakai Promo Kilat KILAT15)."""
     code = str(code or "").strip().upper()
     if len(code) < 3 or len(code) > 20 or any(
             c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" for c in code):
         return None, "Kode voucher harus 3-20 karakter huruf/angka saja."
+    scope = str(scope or "new").strip().lower()
+    if scope not in ("new", "all"):
+        scope = "new"
     # Audit mendalam kedua 7 Des 2026, V-B6: cek duplikat + append
     # harus atomik — dua admin yang membuat kode yang sama bersamaan
     # bisa lolos cek yang sama-sama kosong.
@@ -8943,11 +9163,12 @@ def voucher_create(admin_id, code, pct, min_qty, days, max_uses):
         if _voucher_by_code(code) is not None:
             return None, "Kode %s sudah ada." % code
         voucher, note = _voucher_create_locked(
-            code, admin_id, pct, min_qty, days, max_uses)
+            code, admin_id, pct, min_qty, days, max_uses, scope)
     return voucher, note
 
 
-def _voucher_create_locked(code, admin_id, pct, min_qty, days, max_uses):
+def _voucher_create_locked(code, admin_id, pct, min_qty, days, max_uses,
+                           scope="new"):
     """Isi voucher_create — dipanggil dengan DATA_LOCK dipegang."""
     try:
         pct = int(pct)
@@ -8980,10 +9201,14 @@ def _voucher_create_locked(code, admin_id, pct, min_qty, days, max_uses):
     if max_uses < 0:
         max_uses = 0
     now = int(time.time())
+    scope = str(scope or "new").strip().lower()
+    if scope not in ("new", "all"):
+        scope = "new"
     voucher = {"code": code, "pct": pct, "min_qty": min_qty,
                "expires_at": now + days * 86400,
                "max_uses": max_uses, "uses": 0, "used_by": [],
-               "status": "aktif", "dibuat": now, "dibuat_oleh": admin_id}
+               "status": "aktif", "dibuat": now, "dibuat_oleh": admin_id,
+               "scope": scope}
     data = _load_vouchers()
     data.setdefault("vouchers", []).append(voucher)
     _save_vouchers(data)
@@ -8999,7 +9224,7 @@ def voucher_applies(code, product_id, quantity, chat_id):
     """True kalau voucher ini boleh dipakai order ini: kode ada +
     aktif + belum kedaluwarsa + kuota masih ada + belum pernah dipakai
     pengguna ini + produk ikut + qty >= min voucher + pengguna baru
-    (belum ada order done)."""
+    (belum ada order done), kecuali scope "all" yang lewati cek itu."""
     if product_id not in VOUCHER_PRODUCTS:
         return False
     try:
@@ -9029,7 +9254,11 @@ def voucher_applies(code, product_id, quantity, chat_id):
         return False
     if int(quantity) < int(v.get("min_qty") or VOUCHER_DEFAULT_MIN_QTY):
         return False
-    if has_completed_order(chat_id):
+    # Promo Kilat 7 Des 2026: scope "all" boleh dipakai semua pengguna
+    # (lama maupun baru); voucher lama tanpa field scope diperlakukan
+    # sebagai "new" (perilaku lama: hanya pengguna baru).
+    _scope = str(v.get("scope") or "new").strip().lower()
+    if _scope != "all" and has_completed_order(chat_id):
         return False
     return True
 
@@ -10550,6 +10779,200 @@ def vote_close(chat_id):
     return poll
 
 
+# ---------- TESTIMONI PEMBELI (Sendy, 7 Des 2026) ----------
+# Alur: pembeli ketuk ⭐ Testimoni di menu utama -> layar 5 testimoni
+# terbit terbaru -> ✏️ Tulis Testimoni -> ketik teks (maks 300 karakter)
+# -> tersimpan pending -> admin terima pesan + tombol ✅ Terbitkan /
+# ❌ Tolak. Yang diterbitkan tampil di layar + dipost ke channel kalau
+# helper post_to_channel tersedia (dibuat pekerja lain; kalau belum ada,
+# dilewati diam-diam). Admin bisa hapus testimoni terbit dari layar
+# (tombol 🗑 Hapus hanya terlihat oleh admin, non-admin tidak melihatnya).
+
+
+def _load_testimonials():
+    """Muat testimonials.json; toleran terhadap file belum ada / rusak."""
+    d = _load_json_with_backup(TESTIMONIALS_FILE, {})
+    if not isinstance(d, dict) or not isinstance(d.get("items"), list):
+        return {"items": []}
+    return d
+
+
+def _save_testimonials(data):
+    # Pola yang sama seperti _save_votes: guard + rotasi .bak
+    # dibungkus DATA_LOCK, supaya dua tulisan bersamaan tidak saling
+    # menimpa.
+    with DATA_LOCK:
+        try:
+            if isinstance(_load_json(TESTIMONIALS_FILE, {}), dict):
+                _rotate_backup(TESTIMONIALS_FILE)
+        except Exception:
+            pass
+        _save_json(TESTIMONIALS_FILE, data)
+
+
+def _testi_find(testi_id, data=None):
+    data = data if data is not None else _load_testimonials()
+    for t in data.get("items") or []:
+        if isinstance(t, dict) and t.get("id") == testi_id:
+            return t
+    return None
+
+
+def _testi_published(data=None):
+    """Testimoni berstatus published, terbaru dulu. Tiebreaker indeks
+    sisipan: dua testimoni yang diterbitkan dalam detik yang sama tetap
+    urut (yang masuk belakangan = lebih baru)."""
+    data = data if data is not None else _load_testimonials()
+    items = [(i, t) for i, t in enumerate(data.get("items") or [])
+             if isinstance(t, dict) and t.get("status") == "published"]
+    items.sort(key=lambda p: (p[1].get("published_at")
+                              or p[1].get("created_at") or 0, p[0]),
+               reverse=True)
+    return [t for _, t in items]
+
+
+def testi_show_list(chat_id, message=None):
+    """Layar ⭐ Testimoni: 5 testimoni terbit terbaru + tombol tulis
+    testimoni + kembali. Admin melihat tombol 🗑 Hapus per testimoni;
+    non-admin tidak."""
+    items = _testi_published()[:TESTI_SHOW_COUNT]
+    is_admin = (chat_id == ADMIN_CHAT_ID)
+    lines = ["⭐ Testimoni Pembeli", ""]
+    if not items:
+        lines.append("Belum ada testimoni yang diterbitkan.")
+        lines.append("Jadilah yang pertama kirim testimoni!")
+    for i, t in enumerate(items, 1):
+        _name = ("@" + t.get("username")) if t.get("username") else "Pembeli"
+        lines.append('%s. "%s"' % (i, t.get("text") or ""))
+        lines.append("— %s" % _name)
+        lines.append("")
+    rows = [[("✏️ Tulis Testimoni", "testi:new", "success")]]
+    if is_admin:
+        for i, t in enumerate(items, 1):
+            rows.append([("🗑 Hapus testimoni %s" % i,
+                          "testi:del:%s" % t.get("id"), "danger")])
+    rows.append([("« Kembali", "menu", "primary")])
+    text = "\n".join(lines).rstrip("\n")
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
+
+def testi_start(chat_id):
+    """Minta pembeli ketik testimoninya (maks 300 karakter)."""
+    clear_state(chat_id)
+    set_state(chat_id, input_state="testi_text")
+    send_message(chat_id,
+                 "⭐ Tulis Testimoni\n\n"
+                 "Ketik testimoni kamu tentang toko ini "
+                 "(maksimal %s karakter).\n"
+                 "Contoh: Akun langsung aktif, harga bersahabat, "
+                 "admin fast respon.\n\n"
+                 "Testimoni kamu dicek admin dulu sebelum diterbitkan."
+                 % TESTI_MAX_LEN)
+
+
+def testi_submit(chat_id, username, text):
+    """Simpan testimoni baru sebagai pending + kabari admin.
+    Balik item yang disimpan."""
+    text = (text or "").strip()
+    item = {"id": "TESTI-" + wib_str("%Y%m%d-%H%M%S")
+            + "-" + secrets.token_hex(2),
+            "user_id": chat_id,
+            "username": username or "",
+            "text": text,
+            "status": "pending",
+            "created_at": int(time.time()),
+            "published_at": None}
+    with DATA_LOCK:
+        data = _load_testimonials()
+        data.setdefault("items", []).append(item)
+        _save_testimonials(data)
+    clear_state(chat_id)
+    send_message(chat_id,
+                 "✅ Testimoni kamu sudah terkirim dan menunggu "
+                 "persetujuan admin. Terima kasih sudah berbagi pengalaman!")
+    if ADMIN_CHAT_ID:
+        _name = ("@" + username) if username else "Pembeli %s" % chat_id
+        send_message(ADMIN_CHAT_ID,
+                     "⭐ Testimoni Baru (menunggu persetujuan)\n\n"
+                     '"%s"\n\nDari: %s' % (text, _name),
+                     reply_markup=inline_keyboard([
+                         [("✅ Terbitkan",
+                           "testi:approve:%s" % item["id"], "success")],
+                         [("❌ Tolak",
+                           "testi:reject:%s" % item["id"], "danger")],
+                     ]))
+    log("testimoni %s dari %s menunggu persetujuan" % (item["id"], chat_id))
+    return item
+
+
+def testi_approve(chat_id, testi_id, message=None):
+    """Admin terbitkan testimoni pending: status published + post ke
+    channel kalau helper-nya tersedia (belum ada -> lewati diam-diam).
+    Balik item, atau None kalau tidak ditemukan / sudah diproses."""
+    with DATA_LOCK:
+        data = _load_testimonials()
+        item = _testi_find(testi_id, data)
+        if item is None:
+            send_message(chat_id, "Testimoni tidak ditemukan.")
+            return None
+        if item.get("status") != "pending":
+            send_message(chat_id, "Testimoni ini sudah diproses sebelumnya.")
+            return None
+        item["status"] = "published"
+        item["published_at"] = int(time.time())
+        _save_testimonials(data)
+    try:
+        post_to_channel("⭐ Testimoni Pembeli\n\n\"%s\"" % (item.get("text") or ""))
+    except NameError:
+        pass
+    send_message(chat_id,
+                 "✅ Testimoni diterbitkan dan tampil di layar ⭐ Testimoni.")
+    log("testimoni %s diterbitkan admin" % testi_id)
+    return item
+
+
+def testi_reject(chat_id, testi_id, message=None):
+    """Admin tolak testimoni pending: status rejected, tidak tampil.
+    Balik item, atau None kalau tidak ditemukan / sudah diproses."""
+    with DATA_LOCK:
+        data = _load_testimonials()
+        item = _testi_find(testi_id, data)
+        if item is None:
+            send_message(chat_id, "Testimoni tidak ditemukan.")
+            return None
+        if item.get("status") != "pending":
+            send_message(chat_id, "Testimoni ini sudah diproses sebelumnya.")
+            return None
+        item["status"] = "rejected"
+        _save_testimonials(data)
+    send_message(chat_id, "❌ Testimoni ditolak dan tidak diterbitkan.")
+    log("testimoni %s ditolak admin" % testi_id)
+    return item
+
+
+def testi_delete(chat_id, testi_id, message=None):
+    """Admin hapus testimoni terbit dari layar (entri dihapus total),
+    lalu layar testimoni ditampilkan ulang. Balik True kalau terhapus."""
+    with DATA_LOCK:
+        data = _load_testimonials()
+        item = _testi_find(testi_id, data)
+        if item is None:
+            send_message(chat_id, "Testimoni tidak ditemukan.")
+            return False
+        if item.get("status") != "published":
+            send_message(chat_id,
+                         "Hanya testimoni yang sudah terbit yang bisa "
+                         "dihapus dari layar.")
+            return False
+        data["items"] = [t for t in data.get("items") or []
+                         if t.get("id") != testi_id]
+        _save_testimonials(data)
+    send_message(chat_id, "🗑 Testimoni dihapus dari layar.")
+    testi_show_list(chat_id, message=message)
+    log("testimoni %s dihapus admin" % testi_id)
+    return True
+
+
 def show_voucher_admin(chat_id, message=None):
     """Layar admin: daftar voucher + buat/hapus."""
     data = _load_vouchers()
@@ -10903,6 +11326,8 @@ def show_admin_panel(chat_id):
                 len(pending), manual_status, _prov_name, n_users))
     # Referral Model C (Sendy, 7 Des 2026): statistik + peringatan
     # perujuk >10 referral/7 hari, di layar admin saja.
+    _ch = get_channel_id()
+    text += "\nChannel toko: %s" % _ch
     text += _referral_admin_line()
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
@@ -10910,6 +11335,7 @@ def show_admin_panel(chat_id):
         [("🎟️ Voucher", "voucher:admin", "primary")],
         [("🗳 Buat Voting", "vote:new", "primary"),
          ("📊 Hasil Voting", "vote:results", "primary")],
+        [("📢 Set Channel", "channel:set", "primary")],
         [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
@@ -15955,6 +16381,39 @@ def handle_input_state(chat_id, username, text):
             return True
         vote_show_options_prompt(chat_id, draft)
         return True
+    if state == "channel_input":
+        # Admin set channel: ketik @username channel. "batal" membatalkan.
+        # channel_set_finish TIDAK membersihkan state kalau getChat gagal,
+        # supaya admin bisa ketik lagi username yang benar.
+        username = text.strip()
+        if username.lower() == "batal":
+            clear_state(chat_id)
+            send_message(chat_id, "Set channel dibatalkan.")
+            return True
+        if not username:
+            send_message(chat_id,
+                         "Username channel kosong. Ketik @username channel, contoh: @namachannel.")
+            return True
+        channel_set_finish(chat_id, username)
+        return True
+    if state == "testi_text":
+        # Pembeli kirim testimoni: maks 300 karakter, lebih panjang
+        # ditolak dengan pesan minta persingkat (jangan dipotong
+        # diam-diam); input tetap menunggu supaya bisa ketik ulang.
+        txt = text.strip()
+        if not txt:
+            send_message(chat_id,
+                         "Testimoninya kosong. Ketik testimoni kamu, "
+                         "atau /start untuk kembali.")
+            return True
+        if len(txt) > TESTI_MAX_LEN:
+            send_message(chat_id,
+                         "Testimoninya terlalu panjang (%s karakter, "
+                         "maksimal %s). Persingkat dulu, lalu kirim lagi."
+                         % (len(txt), TESTI_MAX_LEN))
+            return True
+        testi_submit(chat_id, username, txt)
+        return True
     return False
 
 
@@ -16241,6 +16700,31 @@ def handle_callback(query):
         return
     if data == "referral":
         show_referral_screen(chat_id, message=msg)
+        return
+    # ---- Testimoni Pembeli (Sendy, 7 Des 2026) ----
+    if data == "testimoni":
+        testi_show_list(chat_id, message=msg)
+        return
+    if data == "testi:new":
+        testi_start(chat_id)
+        return
+    if data.startswith("testi:approve:"):
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa menerbitkan testimoni.")
+            return
+        testi_approve(chat_id, data.split(":", 2)[2], message=msg)
+        return
+    if data.startswith("testi:reject:"):
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa menolak testimoni.")
+            return
+        testi_reject(chat_id, data.split(":", 2)[2], message=msg)
+        return
+    if data.startswith("testi:del:"):
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa menghapus testimoni.")
+            return
+        testi_delete(chat_id, data.split(":", 2)[2], message=msg)
         return
     if data == "sk":
         show_sk(chat_id, 1, message=msg)
@@ -17136,6 +17620,13 @@ def handle_callback(query):
                 pass  # hasil akhir sudah ditampilkan vote_cast
             else:
                 send_message(chat_id, "Pilihan tidak valid.")
+        return
+    # ---- Channel Telegram toko (Sendy, 7 Des 2026) ----
+    if data == "channel:set":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa atur channel.")
+            return
+        channel_set_start(chat_id)
         return
     if data.startswith("reset:confirm:"):
         # (audit 2 Des 2026, T1): konfirmasi reset — cek ulang guard
