@@ -5063,7 +5063,7 @@ def pay_with_balance(chat_id, order_id):
             # kering untuk jumlah ini -> jalankan jalur maintenance
             # yang sama (popup + layar order Habis + Pre-Order).
             if _resolved is not None and _domain_cap_blocks(
-                    order.get("product"), _resolved, order.get("domain"),
+                    order.get("product"), order.get("domain"),
                     _qty):
                 _resolved = None
                 _balance_short = False
@@ -5922,8 +5922,16 @@ _DOMAIN_CAP_CACHE = {"at": 0, "data": {}}
 _DOMAIN_CAP_LOCK = threading.Lock()
 
 
-def _domain_cap_key(product_id, tipe, domain):
-    return "%s:%s:%s" % (product_id, tipe or "", (domain or "").lower())
+def _domain_cap_key(product_id, domain):
+    """Kunci batas domain: per PRODUK + DOMAIN (tanpa tipe).
+    Sendy 7 Des 2026 13:03 WIB (order -012): angka 'tersedia N' dari
+    MM adalah stok DOMAIN itu, bukan per tipe — buktinya galrut.com
+    gagal acak (order -009, 12:29) dan urut (order -012, 13:01)
+    dengan angka SAMA 5. Dulu kuncinya per tipe, jadi cap acak tidak
+    menahan order urut di domain yang sama dan pembeli kedua tetap
+    bayar lalu gagal. Sekarang satu cap menahan SEMUA tipe di domain
+    itu sampai kedaluwarsa / order berhasil di domain itu."""
+    return "%s:%s" % (product_id, (domain or "").lower())
 
 
 def load_domain_caps():
@@ -5947,23 +5955,23 @@ def _save_domain_caps(data):
         _DOMAIN_CAP_CACHE["data"] = dict(data)
 
 
-def record_domain_cap(product_id, tipe, domain, n):
+def record_domain_cap(product_id, domain, n):
     """Simpan angka 'tersedia N' dari MM sebagai batas domain itu."""
     if not product_id or not domain or n is None:
         return
     data = load_domain_caps()
-    data[_domain_cap_key(product_id, tipe, domain)] = {
+    data[_domain_cap_key(product_id, domain)] = {
         "n": int(n), "at": int(time.time())}
     _save_domain_caps(data)
     log("batas domain %s = %s (dari MM)" % (
-        _domain_cap_key(product_id, tipe, domain), n))
+        _domain_cap_key(product_id, domain), n))
 
 
-def get_domain_cap(product_id, tipe, domain):
+def get_domain_cap(product_id, domain):
     """Batas domain yang masih berlaku, atau None kalau tidak ada/basi."""
     if not product_id or not domain:
         return None
-    entry = load_domain_caps().get(_domain_cap_key(product_id, tipe, domain))
+    entry = load_domain_caps().get(_domain_cap_key(product_id, domain))
     if not entry or entry.get("n") is None or entry.get("at") is None:
         return None
     try:
@@ -5974,26 +5982,27 @@ def get_domain_cap(product_id, tipe, domain):
     return int(entry["n"])
 
 
-def clear_domain_cap(product_id, tipe, domain):
-    """Hapus batas domain (order produk+tipe itu berhasil di domain itu)."""
+def clear_domain_cap(product_id, domain):
+    """Hapus batas domain (order berhasil di domain itu, tipe apa pun)."""
     if not product_id or not domain:
         return
     data = load_domain_caps()
-    key = _domain_cap_key(product_id, tipe, domain)
+    key = _domain_cap_key(product_id, domain)
     if key in data:
         del data[key]
         _save_domain_caps(data)
 
 
-def _domain_cap_blocks(product_id, tipe, domain, qty):
+def _domain_cap_blocks(product_id, domain, qty):
     """True kalau domain yang dikunci pembeli sudah terbukti tidak
     cukup untuk jumlah ini (batas belajar per domain masih segar).
-    Domain otomatis / produk non-Regular / tanpa batas -> False."""
+    Domain otomatis / produk non-Regular / tanpa batas -> False.
+    Cap berlaku untuk SEMUA tipe di domain itu (bukan per tipe)."""
     if not domain or domain in ("", "otomatis"):
         return False
     if product_id not in PO_REGULAR_PRODUCTS:
         return False
-    cap = get_domain_cap(product_id, tipe, domain)
+    cap = get_domain_cap(product_id, domain)
     if cap is None:
         return False
     try:
@@ -6045,10 +6054,12 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
         # tetap dicatat — sebagai batas DOMAIN itu saja, bukan batas
         # tipe. Gerbang bayar menahan order yang mengunci domain itu;
         # pembeli domain otomatis dan domain lain tidak kena.
+        # 7 Des 2026 13:03 WIB (order -012): cap berlaku untuk SEMUA
+        # tipe di domain itu, karena 'tersedia N' adalah stok domain.
         log("batas stok TIDAK dicatat: kekurangan hanya di domain %s "
             "(bukan seluruh tipe)" % dom)
         _dom_n = _parse_available_count(msg)
-        record_domain_cap(product_id, tipe, dom,
+        record_domain_cap(product_id, dom,
                           _dom_n if _dom_n is not None else 0)
         return
     n = _parse_available_count(msg)
@@ -12416,7 +12427,7 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
             # 7 Des 2026: domain yang dikunci pembeli sudah terbukti
             # kering untuk jumlah ini -> layar tampil Habis + Pre-Order.
             if (_resolved_tipe is not None and _domain_cap_blocks(
-                    _po_pid, _resolved_tipe, prefs.get("domain"), qty)):
+                    _po_pid, prefs.get("domain"), qty)):
                 _resolved_tipe = None
                 _switch_line = None
             if ((_po_prod.get("stock") or 0) < qty
@@ -12996,7 +13007,7 @@ def show_dynamic_qris(chat_id, order, orders):
                 # terbukti kering untuk jumlah ini -> jalankan jalur
                 # maintenance yang sama (popup + layar order Habis).
                 if _resolved is not None and _domain_cap_blocks(
-                        product_id, _resolved, order.get("domain"),
+                        product_id, order.get("domain"),
                         quantity):
                     _resolved = None
                     _switched = None
@@ -13449,7 +13460,7 @@ def show_static_qris(chat_id, order, orders):
                 # terbukti kering untuk jumlah ini -> jalankan jalur
                 # maintenance yang sama (popup + layar order Habis).
                 if _resolved is not None and _domain_cap_blocks(
-                        order.get("product"), _resolved,
+                        order.get("product"),
                         order.get("domain"), quantity):
                     _resolved = None
                     _switched = None
@@ -13998,7 +14009,7 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         # habis (popup + layar order Habis + Pre-Order). PO yang
         # dibuat sengaja tetap lolos (pembeli memang mau antre).
         if (_resolved_tipe is not None and _domain_cap_blocks(
-                product_id, _resolved_tipe,
+                product_id,
                 prefs.get("domain") or "otomatis", quantity)):
             _resolved_tipe = None
             _switched_from = None
@@ -15303,7 +15314,7 @@ def _fulfill_paid_order_inner(order_id, source):
         # 7 Des 2026: order berhasil di domain ini membuktikan batas
         # domain itu sudah basi — hapus supaya pembeli berikutnya
         # dengan domain yang sama tidak ditahan sia-sia.
-        clear_domain_cap(order.get("product"), order.get("tipe"),
+        clear_domain_cap(order.get("product"),
                          order.get("domain_final") or order.get("domain"))
         # KREDIT PARSIAL DOMPET: akun yang gagal dibuat supplier
         # masuk ke dompet pembeli (harga jual per akun); akun
