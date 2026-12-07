@@ -18,7 +18,7 @@ Rules under test:
   an old-tier order keeps its stored totals after the buyer flips.
 - Wallet reserve is per-tier (worst modal/paid pair: new GXP promo
   1000/1350 = 74,1%; old Hotmail 800/1106 = 72,3%).
-- /start lines and GXP lines are tier-aware with computed hemat %.
+- Layar Order lines and GXP lines are tier-aware with computed hemat %.
 - NOTE: stored-order fixtures in older test files intentionally keep
   OLD prices/totals (200/2005 etc.) — they prove old orders keep
   their stored totals. Only live-path assertions use new prices.
@@ -336,8 +336,8 @@ reset_files()
 b.bot_stats = lambda: (0, 0, 0, 0)
 b.buyer_stats = lambda cid: (0, 0)
 b.is_paused = lambda pid: pid == "youtube_b_35d"
-text = b.welcome_text(NEW, "newuser", _fake_products())
-check("D1 /start tier baru: 240/560/870/1270, 7 Hari hemat 48%",
+text = "\n".join(b.order_price_lines(NEW))
+check("D1 layar Order tier baru: 240/560/870/1270, 7 Hari hemat 48%",
       "◈ Regular 1 Hari: <b>Rp240</b>" in text
       and "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in text
       and "◈ Regular 7 Hari: <b>Rp870</b> <b><i>(hemat 48%)</i></b>" in text
@@ -346,8 +346,8 @@ check("D1 /start tier baru: 240/560/870/1270, 7 Hari hemat 48%",
 reset_files()
 set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
-text = b.welcome_text(OLD, "olduser", _fake_products())
-check("D2 /start tier lama: 200/470/800/1050, 7 Hari hemat 43%",
+text = "\n".join(b.order_price_lines(OLD))
+check("D2 layar Order tier lama: 200/470/800/1050, 7 Hari hemat 43%",
       "◈ Regular 1 Hari: <b>Rp200</b>" in text
       and "◈ Regular 3 Hari: <b>Rp470</b> <b><i>(hemat 22%)</i></b>" in text
       and "◈ Regular 7 Hari: <b>Rp800</b> <b><i>(hemat 43%)</i></b>" in text
