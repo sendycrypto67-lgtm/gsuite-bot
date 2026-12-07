@@ -507,6 +507,45 @@ REFERRAL_COUPON_TTL = 30 * 86400  # kupon berlaku 30 hari sejak terbit
 REFERRAL_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 REFERRAL_FRIEND_LINE = "🎁 Diskon referral: hemat 10% untuk order pertamamu!"
 REFERRAL_COUPON_LINE = "🎁 Kupon referral: hemat 15% untuk order ini!"
+
+# ---------- 4 FITUR BARU (Sendy, 7 Des 2026 06:41 WIB: pasang semuanya) ----------
+# 1. Pengingat kadaluarsa: satu pengingat per order done, 24 jam
+#    sebelum akun habis, tombol order ulang satu ketuk.
+# 2. Langganan otomatis: order rutin dari saldo dompet tiap interval
+#    durasi (1/3/7 hari), harga order ulang (Promo Setia).
+# 3. Voucher umum: kode diskon admin, HANYA pengguna baru, tidak
+#    ditumpuk dengan diskon lain.
+# 4. Poin loyalitas: order done dapat 1% dari pay_total; 100 poin =
+#    diskon Rp1.000 di layar bayar.
+# File data baru: subscriptions.json, vouchers.json, points.json
+# (pola yang sama seperti referrals.json: load toleran + .bak).
+SUBSCRIPTIONS_FILE = os.path.join(BASE_DIR, "subscriptions.json")
+VOUCHERS_FILE = os.path.join(BASE_DIR, "vouchers.json")
+POINTS_FILE = os.path.join(BASE_DIR, "points.json")
+# Pengingat kadaluarsa: sapuan tiap 1 jam, ingatkan 24 jam sebelum habis.
+EXPIRY_REMINDER_INTERVAL = 3600
+EXPIRY_REMINDER_BEFORE = 86400  # 24 jam sebelum habis
+# Langganan: hanya Regular 1/3/7 Hari (Hotmail tidak punya durasi,
+# jadi tidak ada interval alaminya; GXP pre-order manual, tidak ikut).
+# Interval = durasi produk itu sendiri.
+SUBSCRIPTION_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d")
+SUBSCRIPTION_DUR_DAYS = {"regular_1d": 1, "regular_3d": 3, "regular_7d": 7}
+SUBSCRIPTION_SWEEP_INTERVAL = 600  # sapuan tiap 10 menit
+# Voucher umum: default diskon 10%, min 20 akun, berlaku 30 hari.
+# Batas aman persen (jaga profit): 15% adalah diskon terbesar yang
+# masih untung di semua produk+jurusan (sama seperti kupon referral
+# 15%: 1 Hari tier lama Rp170 masih di atas biaya all-in Rp162,30).
+# Admin yang mengetik lebih dari itu dijepit ke 15%.
+VOUCHER_DEFAULT_PCT = 10
+VOUCHER_MAX_PCT = 15
+VOUCHER_DEFAULT_MIN_QTY = 20
+VOUCHER_DEFAULT_DAYS = 30
+VOUCHER_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
+VOUCHER_LINE = "🎟️ Voucher: hemat %d%% untuk order ini!"
+# Poin loyalitas: 1% dari pay_total order done; 100 poin = Rp1.000.
+POINTS_EARN_DIVISOR = 100  # poin = pay_total // 100
+POINTS_PER_DISCOUNT = 100  # 100 poin -> diskon
+POINTS_DISCOUNT_RP = 1000  # Rp1.000 per 100 poin
 REFERRAL_COUPON_ISSUED_TEXT = (
     "🎉 Temanmu selesai order pertama! Kamu dapat kupon hemat 15% buat "
     "order berikutnya (min. 20 akun, berlaku 30 hari). Kupon otomatis "
@@ -1420,6 +1459,9 @@ def main_menu_keyboard(chat_id=None):
         # Ajak Teman (Program Referral Model C, Sendy 7 Des 2026):
         # kode referral + hadiah, di menu utama supaya gampang ketemu.
         [("🎁 Ajak Teman", "referral", "primary")],
+        # Langganan Otomatis (Sendy, 7 Des 2026): order rutin dari
+        # saldo tiap habis masa aktif, di menu utama.
+        [("🔄 Langganan", "sub:list", "primary")],
         [("◈ Settings", "settings", "primary")],
     ]
     rows.append([("↻ Refresh Stok", "stock", "primary")])
@@ -4499,6 +4541,10 @@ def _refund_balance_order_terminal(order, reason):
     # di-refund penuh -> referral batal + kupon yang belum dipakai
     # dicabut (kalau kupon sudah dipakai, hanya dicatat untuk ditinjau).
     _referral_on_order_refunded(fresh or order)
+    # Voucher umum + poin loyalitas (Sendy, 7 Des 2026): order done
+    # yang di-refund -> kembalikan pemakaian voucher + poin.
+    _voucher_on_order_refunded(fresh or order)
+    _points_on_order_refunded(fresh or order)
     return True
 
 
@@ -7513,15 +7559,23 @@ def promo10_is_new(chat_id):
     return not has_completed_order(chat_id) or promo10_unlimited(chat_id)
 
 
+def discounted_price(product_id, tier, pct):
+    """Harga jual per akun dengan diskon pct% dari harga tier,
+    dibulatkan ke kelipatan Rp10 (setengah ke atas: 945 -> 950).
+    Dipakai Promo Setia (10%), kupon referral (15%), dan voucher
+    umum (pct dari admin). None kalau produk tidak punya harga jual."""
+    base = tier_sell_price(product_id, tier)
+    if base is None:
+        return None
+    discounted = base * (100 - pct) // 100
+    return ((discounted + 5) // 10) * 10
+
+
 def repeat_buyer_price(product_id, tier):
     """Harga jual per akun dengan diskon Promo Setia (10%), dibulatkan
     ke kelipatan Rp10 (setengah ke atas: 945 -> 950). None kalau produk
     tidak punya harga jual."""
-    base = tier_sell_price(product_id, tier)
-    if base is None:
-        return None
-    discounted = base * (100 - REPEAT_DISCOUNT_PCT) // 100
-    return ((discounted + 5) // 10) * 10
+    return discounted_price(product_id, tier, REPEAT_DISCOUNT_PCT)
 
 
 def repeat_buyer_applies(product_id, quantity, chat_id):
@@ -7666,11 +7720,7 @@ def referral_coupon_price(product_id, tier):
     """Harga jual per akun dengan kupon referral (15%), dibulatkan ke
     kelipatan Rp10 (setengah ke atas). None kalau produk tidak punya
     harga jual."""
-    base = tier_sell_price(product_id, tier)
-    if base is None:
-        return None
-    discounted = base * (100 - REFERRAL_COUPON_DISCOUNT_PCT) // 100
-    return ((discounted + 5) // 10) * 10
+    return discounted_price(product_id, tier, REFERRAL_COUPON_DISCOUNT_PCT)
 
 
 def kupon_aktif(chat_id):
@@ -7804,7 +7854,18 @@ def _reprice_order_without_coupon(order):
         _kind = None
     if _sell is None:
         order["coupon_id"] = None
-        if _kind == "friend":
+        # Voucher umum (Sendy, 7 Des 2026): kupon hilang -> voucher
+        # yang dimasukkan pembeli (kalau masih berlaku) jadi cabang
+        # berikutnya, sebelum teman referral / Promo Setia.
+        _vcode = voucher_price_kind(_pid, _qty, _cid)
+        if _vcode:
+            _v = _voucher_by_code(_vcode) or {}
+            order["voucher_code"] = _vcode
+            order["voucher_discount"] = True
+            _sell = voucher_price(_pid, _tier,
+                                  int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
+            _kind = "voucher"
+        elif _kind == "friend":
             order["referral_friend_discount"] = True
             _sell = repeat_buyer_price(_pid, _tier)
         elif repeat_buyer_applies(_pid, _qty, _cid):
@@ -7827,6 +7888,13 @@ def _reprice_order_without_coupon(order):
     order["manual_total"] = _net
     order["pay_total"] = _pay
     order["pay_fee"] = _fee
+    # Poin loyalitas (Sendy, 7 Des 2026): diskon poin yang sudah
+    # dipakai order ini tetap berlaku setelah harga dihitung ulang —
+    # jangan hapus diam-diam (poinnya tetap dipotong saat order done).
+    _pd = int(order.get("points_discount") or 0)
+    if _pd > 0:
+        order["manual_total"] = max(0, order["manual_total"] - _pd)
+        order["pay_total"] = max(0, order["pay_total"] - _pd)
     return _kind
 
 
@@ -7963,6 +8031,606 @@ def gsuite_quantities_for_user(chat_id, dur):
     return list(GSUITE_QUANTITIES)
 
 
+# ---------- VOUCHER UMUM (Sendy, 7 Des 2026) ----------
+# File vouchers.json:
+#   {"vouchers": [{"code": "HEMAT10", "pct": 10, "min_qty": 20,
+#                  "expires_at": epoch, "max_uses": 0 (0 = tanpa batas),
+#                  "uses": 0, "used_by": [chat_id, ...],
+#                  "status": "aktif"/"nonaktif",
+#                  "dibuat": epoch, "dibuat_oleh": admin_id}, ...]}
+# Aturan: HANYA pengguna baru (belum ada order done), satu pemakaian
+# per pengguna, tidak ditumpuk dengan diskon lain. Urutan harga:
+# promo10 -> kupon referral -> voucher -> teman referral -> Promo
+# Setia -> normal. Pemakaian dihitung saat order done (bukan saat
+# order dibuat — order gagal/batal tidak menghabiskan voucher).
+def _load_vouchers():
+    d = _load_json_with_backup(VOUCHERS_FILE, {})
+    if not isinstance(d, dict) or not isinstance(d.get("vouchers"), list):
+        return {"vouchers": []}
+    return d
+
+
+def _save_vouchers(data):
+    try:
+        if isinstance(_load_json(VOUCHERS_FILE, None), dict):
+            _rotate_backup(VOUCHERS_FILE)
+    except Exception:
+        pass
+    _save_json(VOUCHERS_FILE, data)
+
+
+def _voucher_by_code(code):
+    """Voucher dengan kode itu (huruf besar, tanpa spasi), atau None."""
+    if not code:
+        return None
+    code = str(code).strip().upper()
+    try:
+        for v in _load_vouchers().get("vouchers") or []:
+            if str(v.get("code") or "").upper() == code:
+                return v
+    except Exception:
+        pass
+    return None
+
+
+def voucher_create(admin_id, code, pct, min_qty, days, max_uses):
+    """Buat voucher baru (admin). Balik (voucher, catatan) kalau
+    berhasil, (None, pesan_gagal) kalau tidak. Persen dijepit ke
+    batas aman 15% (jaga profit, lihat VOUCHER_MAX_PCT)."""
+    code = str(code or "").strip().upper()
+    if len(code) < 3 or len(code) > 20 or any(
+            c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" for c in code):
+        return None, "Kode voucher harus 3-20 karakter huruf/angka saja."
+    if _voucher_by_code(code) is not None:
+        return None, "Kode %s sudah ada." % code
+    try:
+        pct = int(pct)
+    except Exception:
+        pct = VOUCHER_DEFAULT_PCT
+    _clamped = False
+    if pct < 1:
+        pct = 1
+    if pct > VOUCHER_MAX_PCT:
+        pct = VOUCHER_MAX_PCT
+        _clamped = True
+    try:
+        min_qty = int(min_qty)
+    except Exception:
+        min_qty = VOUCHER_DEFAULT_MIN_QTY
+    if min_qty < MIN_GSUITE_QTY:
+        min_qty = MIN_GSUITE_QTY
+    try:
+        days = int(days)
+    except Exception:
+        days = VOUCHER_DEFAULT_DAYS
+    if days < 1:
+        days = 1
+    if days > 365:
+        days = 365
+    try:
+        max_uses = int(max_uses)
+    except Exception:
+        max_uses = 0
+    if max_uses < 0:
+        max_uses = 0
+    now = int(time.time())
+    voucher = {"code": code, "pct": pct, "min_qty": min_qty,
+               "expires_at": now + days * 86400,
+               "max_uses": max_uses, "uses": 0, "used_by": [],
+               "status": "aktif", "dibuat": now, "dibuat_oleh": admin_id}
+    data = _load_vouchers()
+    data.setdefault("vouchers", []).append(voucher)
+    _save_vouchers(data)
+    note = ("Voucher %s dibuat: hemat %d%%, min %s akun, berlaku %s hari%s."
+            % (code, pct, fmt_n(min_qty), days,
+               " (persen dijepit ke batas aman 15%)" if _clamped else ""))
+    log("voucher %s dibuat admin %s: %d%% min %s %s hari maks %s"
+        % (code, admin_id, pct, min_qty, days, max_uses or "tanpa batas"))
+    return voucher, note
+
+
+def voucher_applies(code, product_id, quantity, chat_id):
+    """True kalau voucher ini boleh dipakai order ini: kode ada +
+    aktif + belum kedaluwarsa + kuota masih ada + belum pernah dipakai
+    pengguna ini + produk ikut + qty >= min voucher + pengguna baru
+    (belum ada order done)."""
+    if product_id not in VOUCHER_PRODUCTS:
+        return False
+    try:
+        if int(quantity or 0) <= 0:
+            return False
+    except Exception:
+        return False
+    v = _voucher_by_code(code)
+    if not v or v.get("status") != "aktif":
+        return False
+    if int(time.time()) > int(v.get("expires_at") or 0):
+        return False
+    _max = int(v.get("max_uses") or 0)
+    if _max > 0 and int(v.get("uses") or 0) >= _max:
+        return False
+    if chat_id in (v.get("used_by") or []):
+        return False
+    if int(quantity) < int(v.get("min_qty") or VOUCHER_DEFAULT_MIN_QTY):
+        return False
+    if has_completed_order(chat_id):
+        return False
+    return True
+
+
+def voucher_price(product_id, tier, pct):
+    """Harga jual per akun dengan voucher (pct%), pembulatan yang sama
+    seperti Promo Setia/kupon. None kalau produk tidak punya harga."""
+    return discounted_price(product_id, tier, pct)
+
+
+def voucher_price_kind(product_id, quantity, chat_id):
+    """Kode voucher yang dipakai order ini, atau None. Kode dibaca dari
+    draf order pembeli (dimasukkan di layar order). Kupon referral
+    menang atas voucher (urutan harga), jadi kalau kupon aktif,
+    voucher tidak berlaku untuk order ini."""
+    if product_id not in VOUCHER_PRODUCTS:
+        return None
+    try:
+        if kupon_aktif(chat_id) is not None:
+            return None
+    except Exception:
+        pass
+    try:
+        draft = get_state(chat_id).get("draft") or {}
+    except Exception:
+        return None
+    code = (draft.get("voucher_code") or "").strip().upper()
+    if not code:
+        return None
+    if not voucher_applies(code, product_id, quantity, chat_id):
+        return None
+    return code
+
+
+def _voucher_on_order_delivered(order):
+    """Order done yang memakai voucher: hitung 1 pemakaian + catat
+    pengguna (satu pemakaian per pengguna). Idempotent (flag
+    voucher_counted). Dipanggil dari deliver_accounts."""
+    try:
+        code = order.get("voucher_code")
+        if not code or order.get("voucher_counted"):
+            return
+        buyer = order.get("buyer_chat_id")
+        data = _load_vouchers()
+        for v in data.get("vouchers") or []:
+            if str(v.get("code") or "").upper() == str(code).upper():
+                v["uses"] = int(v.get("uses") or 0) + 1
+                if buyer and buyer not in (v.get("used_by") or []):
+                    v.setdefault("used_by", []).append(buyer)
+                _save_vouchers(data)
+                break
+        order["voucher_counted"] = True
+        save_one_order(order)
+    except Exception as e:
+        log("voucher: hook done gagal %s" % e)
+
+
+def _voucher_on_order_refunded(order):
+    """Order done yang lalu di-refund penuh: kembalikan 1 pemakaian
+    voucher supaya pengguna bisa memakai lagi. Dipanggil dari
+    _refund_balance_order_terminal."""
+    try:
+        if not order.get("voucher_counted"):
+            return
+        code = order.get("voucher_code")
+        buyer = order.get("buyer_chat_id")
+        if code:
+            data = _load_vouchers()
+            for v in data.get("vouchers") or []:
+                if str(v.get("code") or "").upper() == str(code).upper():
+                    v["uses"] = max(0, int(v.get("uses") or 0) - 1)
+                    if buyer in (v.get("used_by") or []):
+                        v["used_by"] = [u for u in v["used_by"] if u != buyer]
+                    _save_vouchers(data)
+                    break
+        order["voucher_counted"] = False
+        save_one_order(order)
+    except Exception as e:
+        log("voucher: hook refund gagal %s" % e)
+
+
+# ---------- POIN LOYALITAS (Sendy, 7 Des 2026) ----------
+# File points.json: {"points": {str(chat_id): int}}.
+# Dapat: order done -> 1% dari pay_total (pay_total // 100).
+# Pakai: di layar bayar, 100 poin = diskon Rp1.000, kelipatan 100,
+# maksimal sebesar total order. Poin dipotong saat order done
+# (bukan saat tombol ditekan — order batal/kedaluwarsa tidak
+# menghabiskan poin). Tanpa kedaluwarsa.
+def _load_points():
+    d = _load_json_with_backup(POINTS_FILE, {})
+    if not isinstance(d, dict) or not isinstance(d.get("points"), dict):
+        return {"points": {}}
+    return d
+
+
+def _save_points(data):
+    try:
+        if isinstance(_load_json(POINTS_FILE, None), dict):
+            _rotate_backup(POINTS_FILE)
+    except Exception:
+        pass
+    _save_json(POINTS_FILE, data)
+
+
+def get_user_points(chat_id):
+    """Poin pengguna ini (0 kalau belum pernah dapat). Hanya baca."""
+    try:
+        return int((_load_points().get("points") or {}).get(str(chat_id)) or 0)
+    except Exception:
+        return 0
+
+
+def _add_points(chat_id, amount):
+    """Tambah poin. Balik saldo poin baru."""
+    amount = int(amount or 0)
+    if amount <= 0:
+        return get_user_points(chat_id)
+    data = _load_points()
+    pts = data.setdefault("points", {})
+    pts[str(chat_id)] = int(pts.get(str(chat_id)) or 0) + amount
+    _save_points(data)
+    return pts[str(chat_id)]
+
+
+def _deduct_points(chat_id, amount):
+    """Potong poin (lantai 0). Balik saldo poin baru."""
+    amount = int(amount or 0)
+    if amount <= 0:
+        return get_user_points(chat_id)
+    data = _load_points()
+    pts = data.setdefault("points", {})
+    pts[str(chat_id)] = max(0, int(pts.get(str(chat_id)) or 0) - amount)
+    _save_points(data)
+    return pts[str(chat_id)]
+
+
+def _points_redeemable(points, charge):
+    """(diskon Rp, poin yang dibutuhkan) untuk total order ini:
+    kelipatan 100 poin = Rp1.000, maksimal sebesar total order
+    (dibulatkan ke bawah ke kelipatan Rp1.000)."""
+    try:
+        points = int(points or 0)
+        charge = int(charge or 0)
+    except Exception:
+        return 0, 0
+    if points < POINTS_PER_DISCOUNT or charge < POINTS_DISCOUNT_RP:
+        return 0, 0
+    discount = min(points // POINTS_PER_DISCOUNT * POINTS_DISCOUNT_RP,
+                   (charge // POINTS_DISCOUNT_RP) * POINTS_DISCOUNT_RP)
+    return discount, discount // POINTS_DISCOUNT_RP * POINTS_PER_DISCOUNT
+
+
+def _points_on_order_done(order):
+    """Order done: potong poin yang dipakai order ini (kalau ada) +
+    beri poin 1% dari pay_total. Idempotent (flag points_deducted /
+    points_awarded). Dipanggil dari deliver_accounts (semua jalur
+    done lewat sana)."""
+    try:
+        buyer = order.get("buyer_chat_id")
+        if not buyer:
+            return
+        if order.get("points_used") and not order.get("points_deducted"):
+            _deduct_points(buyer, int(order.get("points_used") or 0))
+            order["points_deducted"] = True
+        if not order.get("points_awarded"):
+            earned = (int(order.get("pay_total")
+                          or order.get("manual_total") or 0)
+                      // POINTS_EARN_DIVISOR)
+            if earned > 0:
+                _add_points(buyer, earned)
+            order["points_awarded"] = True
+            order["points_earned"] = earned
+        save_one_order(order)
+    except Exception as e:
+        log("poin: hook done gagal %s" % e)
+
+
+def _points_on_order_refunded(order):
+    """Order done yang lalu di-refund penuh: kembalikan poin yang
+    dipakai + tarik poin yang didapat order itu. Dipanggil dari
+    _refund_balance_order_terminal."""
+    try:
+        if not order.get("points_deducted") and not order.get("points_awarded"):
+            return
+        buyer = order.get("buyer_chat_id")
+        if not buyer:
+            return
+        if order.get("points_deducted") and not order.get("points_refunded"):
+            _add_points(buyer, int(order.get("points_used") or 0))
+            order["points_refunded"] = True
+        if order.get("points_awarded"):
+            _deduct_points(buyer, int(order.get("points_earned") or 0))
+            order["points_awarded"] = False
+        save_one_order(order)
+    except Exception as e:
+        log("poin: hook refund gagal %s" % e)
+
+
+# ---------- LANGGANAN OTOMATIS (Sendy, 7 Des 2026) ----------
+# File subscriptions.json:
+#   {"subscriptions": [{"id": "SUB-XXXXXX", "pemilik": chat_id,
+#     "product": "regular_7d", "quantity": 50, "tipe": "otomatis",
+#     "interval_days": 7, "next_due": epoch, "status": "aktif"/
+#     "dibatalkan", "dibuat": epoch, "terakhir": epoch|None,
+#     "last_order_id": order_id|None}, ...]}
+# Satu langganan aktif per produk per pengguna. Saat jatuh tempo,
+# bot buatkan order lewat jalur order biasa (gerbang + harga yang
+# sama, is_po=True supaya stok habis jadi Pre-Order berbayar dari
+# dompet) lalu bayar pakai saldo. Saldo kurang -> kabari sekali,
+# lewati siklus itu (next_due maju ke siklus berikut, tanpa retry).
+SUBSCRIPTION_LABELS = {"regular_1d": "Regular 1 Hari",
+                       "regular_3d": "Regular 3 Hari",
+                       "regular_7d": "Regular 7 Hari"}
+
+
+def _load_subscriptions():
+    d = _load_json_with_backup(SUBSCRIPTIONS_FILE, {})
+    if not isinstance(d, dict) or not isinstance(d.get("subscriptions"), list):
+        return {"subscriptions": []}
+    return d
+
+
+def _save_subscriptions(data):
+    try:
+        if isinstance(_load_json(SUBSCRIPTIONS_FILE, None), dict):
+            _rotate_backup(SUBSCRIPTIONS_FILE)
+    except Exception:
+        pass
+    _save_json(SUBSCRIPTIONS_FILE, data)
+
+
+def _sub_label(sub):
+    return SUBSCRIPTION_LABELS.get(sub.get("product"), sub.get("product") or "-")
+
+
+def subscription_create(chat_id, product_id, quantity):
+    """Buat langganan aktif. Balik (sub, None) kalau berhasil,
+    (None, pesan_gagal) kalau tidak (produk tidak bisa dilanggan /
+    jumlah tidak valid / sudah ada langganan aktif produk itu)."""
+    if product_id not in SUBSCRIPTION_PRODUCTS:
+        return None, "Produk itu tidak bisa dilanggan."
+    try:
+        quantity = int(quantity or 0)
+    except Exception:
+        return None, "Jumlah tidak valid."
+    if quantity < MIN_GSUITE_QTY or quantity > MAX_ORDER_QTY:
+        return None, "Jumlah langganan %s-%s akun." % (MIN_GSUITE_QTY, MAX_ORDER_QTY)
+    data = _load_subscriptions()
+    for s in data.get("subscriptions") or []:
+        if (s.get("pemilik") == chat_id and s.get("product") == product_id
+                and s.get("status") == "aktif"):
+            return None, ("Kamu sudah punya langganan aktif untuk %s. "
+                          "Batalkan dulu kalau mau ganti." % SUBSCRIPTION_LABELS.get(product_id))
+    now = int(time.time())
+    days = SUBSCRIPTION_DUR_DAYS[product_id]
+    sub = {"id": "SUB-" + secrets.token_hex(3).upper(),
+           "pemilik": chat_id, "product": product_id,
+           "quantity": quantity,
+           "tipe": (get_prefs(chat_id).get("tipe") or "otomatis"),
+           "interval_days": days, "next_due": now + days * 86400,
+           "status": "aktif", "dibuat": now, "terakhir": None,
+           "last_order_id": None}
+    data.setdefault("subscriptions", []).append(sub)
+    _save_subscriptions(data)
+    log("langganan %s dibuat %s: %s x%s tiap %s hari"
+        % (sub["id"], chat_id, product_id, quantity, days))
+    return sub, None
+
+
+def _subscription_expected_charge(chat_id, product_id, quantity, product):
+    """Tagihan per siklus langganan (harga order ulang + biaya tier):
+    rumus yang sama seperti create_order_and_show_qris (sell_price_
+    for_user + topup 7% tier lama). Dipakai cek saldo sebelum order
+    dibuat, supaya saldo kurang ketahuan sebelum ada order nyangkut."""
+    sell_each = sell_price_for_user(product_id, quantity, chat_id)
+    if sell_each is None:
+        sell_each = product.get("price_per_account") or 0
+    sell_total = sell_each * quantity
+    modal_total = (product.get("price_per_account") or 0) * quantity
+    topup = modal_total * 7 // 100 if user_price_tier(chat_id) == "old" else 0
+    return sell_total + topup
+
+
+def _subscription_fire(sub, now):
+    """Satu langganan jatuh tempo: buatkan order + bayar dari saldo.
+    next_due SELALU maju ke siklus berikut (dari sekarang, bukan dari
+    next_due lama — bot mati berhari-hari tidak menembak order
+    susulan). Balik True kalau order berhasil dibayar."""
+    buyer = sub.get("pemilik")
+    pid = sub.get("product")
+    qty = int(sub.get("quantity") or 0)
+    interval = int(sub.get("interval_days") or SUBSCRIPTION_DUR_DAYS.get(pid, 7))
+
+    def _advance():
+        sub["next_due"] = int(now) + interval * 86400
+
+    products = get_products(force=True)
+    product = find_product(products, pid) if products else None
+    if not product or is_paused(pid):
+        log("langganan %s dilewati: produk tidak tersedia/dijeda" % sub.get("id"))
+        _advance()
+        return False
+    if find_pending_order(load_orders(), buyer):
+        log("langganan %s dilewati: pembeli masih punya pesanan aktif"
+            % sub.get("id"))
+        _advance()
+        return False
+    expected = _subscription_expected_charge(buyer, pid, qty, product)
+    if get_user_balance(buyer) < expected:
+        send_message(buyer,
+                     "🔄 Langganan %s (%s akun) dilewati siklus ini karena "
+                     "saldo kamu kurang (%s, butuh %s). Top up saldo supaya "
+                     "siklus berikutnya jalan." % (
+                         _sub_label(sub), qty, rp(get_user_balance(buyer)),
+                         rp(expected)))
+        _advance()
+        return False
+    users = load_users()
+    username = ((users.get(str(buyer)) or {}).get("username") or "")
+    _dur_map = {"regular_1d": "1", "regular_3d": "3", "regular_7d": "7"}
+    set_state(buyer, draft={"product": pid, "quantity": qty,
+                            "dur": _dur_map.get(pid) or "7",
+                            "tipe": sub.get("tipe") or "otomatis"})
+    # is_po=True: kalau stok habis, order jadi Pre-Order berbayar dari
+    # dompet (aliran PO yang sudah ada); kalau stok cukup, order biasa.
+    # show_payment=False: layar pilih bayar tidak ditampilkan — order
+    # langsung dibayar dari saldo di bawah.
+    create_order_and_show_qris(buyer, username, is_po=True, show_payment=False)
+    pending = find_pending_order(load_orders(), buyer)
+    if not pending or pending.get("status") != "awaiting_payment_choice":
+        # Gerbang di create_order gagal (pesan penjelas sudah dikirim
+        # di sana, mis. produk dijeda / stok habis tanpa PO).
+        _advance()
+        return False
+    if not pay_with_balance(buyer, pending["order_id"]):
+        # Saldo berubah di antara cek dan bayar, atau gerbang gagal:
+        # batalkan order yang baru dibuat supaya tidak nyangkut dan
+        # menghalangi order manual pembeli.
+        fresh = find_order(load_orders(), pending["order_id"])
+        if fresh and fresh.get("status") == "awaiting_payment_choice":
+            fresh["status"] = "cancelled"
+            save_one_order(fresh)
+        send_message(buyer,
+                     "🔄 Langganan %s tidak bisa diproses siklus ini, "
+                     "dicoba lagi di siklus berikutnya." % _sub_label(sub))
+        _advance()
+        return False
+    sub["terakhir"] = int(now)
+    sub["last_order_id"] = pending["order_id"]
+    _advance()
+    send_message(buyer,
+                 "🔄 Langganan jalan: %s • %s akun sudah dipesan otomatis "
+                 "dan dibayar dari saldo kamu (%s). Akun menyusul begitu "
+                 "dibuat supplier." % (_sub_label(sub), qty, rp(expected)))
+    return True
+
+
+def subscription_sweep_once(now=None):
+    """Satu putaran sapuan langganan: semua langganan aktif yang sudah
+    jatuh tempo diproses. Balik jumlah langganan yang diproses."""
+    now = int(time.time()) if now is None else int(now)
+    data = _load_subscriptions()
+    due = [s for s in data.get("subscriptions") or []
+           if s.get("status") == "aktif"
+           and int(s.get("next_due") or 0) <= now]
+    if not due:
+        return 0
+    for sub in due:
+        try:
+            _subscription_fire(sub, now)
+        except Exception as e:
+            log("langganan %s error: %s" % (sub.get("id"), e))
+            sub["next_due"] = (now + int(sub.get("interval_days") or 7)
+                               * 86400)
+    _save_subscriptions(data)
+    return len(due)
+
+
+def subscription_sweep_loop():
+    """Thread latar: sapu langganan tiap SUBSCRIPTION_SWEEP_INTERVAL."""
+    while True:
+        try:
+            subscription_sweep_once()
+        except Exception as e:
+            log("subscription sweep error %s" % e)
+        time.sleep(SUBSCRIPTION_SWEEP_INTERVAL)
+
+
+# ---------- PENGINGAT KADALUWARSA (Sendy, 7 Des 2026) ----------
+# Dari order done: tanggal habis = expires_at supplier (kalau ada),
+# kalau tidak created_at + durasi produk. Satu pengingat per order,
+# 24 jam sebelum habis, dengan tombol order ulang (layar order yang
+# sama seperti tombol "🔄 Beli Lagi" — produk + jumlah sudah terisi,
+# pembeli tinggal tekan Bayar). Hotmail tidak punya masa aktif,
+# jadi tidak diingatkan.
+EXPIRY_DUR_DAYS = {"regular_1d": 1, "regular_3d": 3, "regular_7d": 7,
+                   "gxp_gpy": 1}
+
+
+def _order_expiry_epoch(order):
+    """Epoch tanggal habis akun order ini, atau None kalau tidak bisa
+    dihitung (mis. Hotmail yang tidak punya masa aktif)."""
+    iso = order.get("expires_at")
+    if iso:
+        try:
+            from datetime import datetime, timezone
+            s = str(iso).strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except Exception:
+            pass
+    dur = EXPIRY_DUR_DAYS.get(order.get("product"))
+    if not dur:
+        return None
+    try:
+        return int(order.get("created_at") or 0) + dur * 86400
+    except Exception:
+        return None
+
+
+def expiry_reminder_sweep_once(now=None):
+    """Satu putaran sapuan pengingat: order done yang habis dalam
+    24 jam ke depan dan belum diingatkan -> kirim satu pengingat.
+    Balik jumlah pengingat yang terkirim."""
+    now = int(time.time()) if now is None else int(now)
+    sent = 0
+    for o in load_orders():
+        if o.get("status") != "done" or o.get("expiry_reminded"):
+            continue
+        exp = _order_expiry_epoch(o)
+        if not exp:
+            continue
+        if 0 < exp - now <= EXPIRY_REMINDER_BEFORE:
+            buyer = o.get("buyer_chat_id")
+            if not buyer:
+                continue
+            label = o.get("product_name") or o.get("product") or "GSuite"
+            res = send_message(
+                buyer,
+                "⏰ Akun kamu hampir habis!\n"
+                "\n"
+                "Produk: %s\n"
+                "Jumlah: %s akun\n"
+                "Aktif sampai: %s\n"
+                "\n"
+                "Order lagi dengan produk + jumlah yang sama:" % (
+                    label, o.get("quantity"),
+                    wib_str("%d %b %Y, %H:%M WIB", exp)),
+                reply_markup=inline_keyboard([
+                    [("🔄 Order Lagi", "reorder:%s" % o.get("order_id"), "success")],
+                    [("◈ Order", "order", "primary")],
+                ]))
+            if res.get("ok"):
+                o["expiry_reminded"] = True
+                try:
+                    save_one_order(o)
+                except Exception:
+                    pass
+                sent += 1
+    return sent
+
+
+def expiry_reminder_loop():
+    """Thread latar: sapu pengingat kadaluarsa tiap
+    EXPIRY_REMINDER_INTERVAL (1 jam)."""
+    while True:
+        try:
+            expiry_reminder_sweep_once()
+        except Exception as e:
+            log("expiry reminder error %s" % e)
+        time.sleep(EXPIRY_REMINDER_INTERVAL)
+
+
 def sell_price_for_user(product_id, quantity, chat_id):
     """Sell price per account for this order (tier-aware, Sendy 6 Dec 2026).
     10 pcs promo (Sendy, 2 Des 2026, narrowed to 1 Hari only 4 Dec 2026,
@@ -7995,6 +8663,14 @@ def sell_price_for_user(product_id, quantity, chat_id):
     _ref_kind = referral_price_kind(product_id, quantity, chat_id)
     if _ref_kind == "coupon":
         return referral_coupon_price(product_id, tier)
+    # Voucher umum (Sendy, 7 Des 2026): SETELAH kupon referral
+    # (kupon menang) dan SEBELUM diskon teman referral / Promo Setia.
+    # Tidak ditumpuk dengan diskon lain.
+    _vcode = voucher_price_kind(product_id, quantity, chat_id)
+    if _vcode:
+        _v = _voucher_by_code(_vcode) or {}
+        return voucher_price(product_id, tier,
+                             int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
     if _ref_kind == "friend":
         return repeat_buyer_price(product_id, tier)
     # Promo Setia (Sendy, 7 Des 2026): pembeli lama (pernah ada order
@@ -8168,16 +8844,22 @@ def show_saldo(chat_id, message=None):
     QRIS Otomatis Karuhun, saldo yang masuk = nominal yang dipilih
     (kode unik 1-99 rupiah masuk ShopeePay, bukan bagian saldo)."""
     bal = get_user_balance(chat_id)
+    pts = get_user_points(chat_id)
     text = ("💰 Saldo Saya\n"
             "\n"
             "Saldo kamu: %s\n"
+            "⭐ Poin kamu: %s poin (bisa ditukar %s)\n"
             "\n"
             "Saldo dipakai untuk bayar order (pilih \"Bayar pakai Saldo\"\n"
             "di layar pilih bayar) dan menerima refund otomatis kalau\n"
             "order yang dibayar pakai saldo gagal di supplier.\n"
+            "Poin didapat tiap order selesai (1%% dari total bayar) dan "
+            "bisa dipakai potong harga di layar bayar (100 poin = Rp1.000).\n"
             "\n"
             "Pilih nominal top up di bawah, scan QRIS-nya, saldo masuk\n"
-            "otomatis begitu bayar." % rp(bal))
+            "otomatis begitu bayar." % (
+                rp(bal), fmt_n(pts),
+                rp(pts // POINTS_PER_DISCOUNT * POINTS_DISCOUNT_RP)))
     rows = [[("➕ Top Up %s" % rp(a), "topup:%s" % a, "success")]
             for a in TOPUP_AMOUNTS]
     rows.append([("◈ Order", "order", "primary")])
@@ -8208,6 +8890,119 @@ def show_referral_screen(chat_id, message=None):
     rows = [[("📋 Salin Kode", code, "copy")],
             [("« Kembali", "menu", "primary")]]
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
+
+# ---------------- Layar 🔄 Langganan (Sendy, 7 Des 2026) ----------------
+
+def show_subscriptions(chat_id, message=None):
+    """Layar daftar langganan aktif pengguna + buat/batalkan."""
+    subs = [s for s in _load_subscriptions().get("subscriptions") or []
+            if s.get("pemilik") == chat_id and s.get("status") == "aktif"]
+    lines = ["🔄 Langganan Otomatis",
+             "",
+             "Bot pesan otomatis tiap habis masa aktif dan bayar dari "
+             "saldo kamu. Harga order ulang (Promo Setia) berlaku.",
+             ""]
+    rows = []
+    if not subs:
+        lines.append("Belum ada langganan aktif.")
+    for s in subs:
+        lines.append("• %s • %s akun • tiap %s hari • berikutnya %s" % (
+            _sub_label(s), s.get("quantity"), s.get("interval_days"),
+            wib_str("%d %b %Y", s.get("next_due") or 0)))
+        rows.append([("❌ Batalkan %s" % _sub_label(s),
+                      "sub:cancel:%s" % s.get("id"), "danger")])
+    rows.append([("➕ Buat Langganan", "sub:new", "success")])
+    rows.append([("« Kembali", "menu", "primary")])
+    edit_nav(chat_id, message, "\n".join(lines), reply_markup=inline_keyboard(rows))
+
+
+def show_subscription_new(chat_id, message=None):
+    """Layar buat langganan, langkah 1: pilih produk."""
+    text = ("🔄 Buat Langganan\n"
+            "\n"
+            "Pilih produk. Bot akan pesan otomatis tiap habis masa aktif "
+            "dan bayar dari saldo kamu.")
+    rows = [[("Regular 1 Hari (tiap 1 hari)", "sub:prod:regular_1d", "primary")],
+            [("Regular 3 Hari (tiap 3 hari)", "sub:prod:regular_3d", "primary")],
+            [("Regular 7 Hari (tiap 7 hari)", "sub:prod:regular_7d", "primary")],
+            [("« Kembali", "sub:list", "primary")]]
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
+
+def show_subscription_qty(chat_id, product_id, message=None):
+    """Layar buat langganan, langkah 2: pilih jumlah per siklus."""
+    text = ("🔄 Buat Langganan — %s\n"
+            "\n"
+            "Pilih jumlah per siklus." % SUBSCRIPTION_LABELS.get(product_id, product_id))
+    rows = []
+    row = []
+    for q in GSUITE_QUANTITIES:
+        row.append(("%s" % q, "sub:qty:%s:%s" % (product_id, q), "primary"))
+        if len(row) == 3:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([("« Kembali", "sub:new", "primary")])
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
+
+def show_subscription_confirm(chat_id, product_id, quantity, message=None):
+    """Layar buat langganan, langkah 3: konfirmasi (harga per siklus
+    + saldo saat ini)."""
+    products = get_products()
+    product = find_product(products, product_id) if products else None
+    if product is not None:
+        charge = _subscription_expected_charge(chat_id, product_id, quantity, product)
+        charge_txt = rp(charge)
+    else:
+        charge_txt = "tidak bisa dicek sekarang"
+    text = ("🔄 Konfirmasi Langganan\n"
+            "\n"
+            "Produk: %s\n"
+            "Jumlah: %s akun\n"
+            "Interval: tiap %s hari\n"
+            "Harga per siklus: %s\n"
+            "Saldo kamu: %s\n"
+            "\n"
+            "Bot pesan otomatis saat jatuh tempo dan bayar dari saldo. "
+            "Saldo kurang -> siklus dilewati, dicoba lagi siklus "
+            "berikutnya." % (
+                SUBSCRIPTION_LABELS.get(product_id, product_id), quantity,
+                SUBSCRIPTION_DUR_DAYS.get(product_id, "-"), charge_txt,
+                rp(get_user_balance(chat_id))))
+    rows = [[("✅ Aktifkan Langganan", "sub:confirm:%s:%s" % (product_id, quantity), "success")],
+            [("« Kembali", "sub:list", "primary")]]
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
+
+# ---------------- Layar 🎟️ Voucher admin (Sendy, 7 Des 2026) ----------------
+
+def show_voucher_admin(chat_id, message=None):
+    """Layar admin: daftar voucher + buat/hapus."""
+    data = _load_vouchers()
+    lines = ["🎟️ Voucher Umum",
+             "",
+             "Kode diskon untuk pengguna baru (belum pernah order "
+             "selesai). Satu pemakaian per pengguna, tidak ditumpuk "
+             "dengan diskon lain.",
+             ""]
+    rows = []
+    if not data.get("vouchers"):
+        lines.append("Belum ada voucher.")
+    for v in data.get("vouchers") or []:
+        _max = v.get("max_uses") or 0
+        lines.append("• %s — hemat %s%%, min %s akun, sampai %s, dipakai %s/%s, %s" % (
+            v.get("code"), v.get("pct"), v.get("min_qty"),
+            wib_str("%d %b %Y", v.get("expires_at") or 0),
+            v.get("uses") or 0, "tanpa batas" if not _max else _max,
+            v.get("status")))
+        rows.append([("🗑 Hapus %s" % v.get("code"),
+                      "voucher:del:%s" % v.get("code"), "danger")])
+    rows.append([("➕ Buat Voucher", "voucher:new", "success")])
+    rows.append([("« Kembali ke Panel Admin", "admin_panel", "primary")])
+    edit_nav(chat_id, message, "\n".join(lines), reply_markup=inline_keyboard(rows))
 
 
 # S&K carousel 5 pages, in the supplier order, with the supplier texts.
@@ -8541,6 +9336,7 @@ def show_admin_panel(chat_id):
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("💰 Cadangan Dompet", "admin_wallet"), ("📈 Keuntungan Bersih", "admin_profit")],
+        [("🎟️ Voucher", "voucher:admin", "primary")],
         [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
@@ -9770,8 +10566,12 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
     # teman baru -> baris teman, kalau tidak ada keduanya -> baris
     # Promo Setia.
     _ref_kind = referral_price_kind(product_id, qty, chat_id)
+    _vcode = voucher_price_kind(product_id, qty, chat_id)
     if _ref_kind == "coupon":
         lines.append(REFERRAL_COUPON_LINE)
+    elif _vcode:
+        _v = _voucher_by_code(_vcode) or {}
+        lines.append(VOUCHER_LINE % int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
     elif _ref_kind == "friend":
         lines.append(REFERRAL_FRIEND_LINE)
     elif repeat_buyer_applies(product_id, qty, chat_id):
@@ -10232,6 +11032,14 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
             if _po_mode else
             [("✦ Bayar • %s" % rp(pay_total), "bayar", "success")],
             [("« Kembali", "order")]]
+    # Voucher umum (Sendy, 7 Des 2026): tombol masukkan kode, hanya
+    # untuk pengguna baru (voucher memang hanya untuk mereka) dan
+    # produk yang ikut voucher. Kode yang sudah dimasukkan tetap
+    # tampil (tap untuk ganti).
+    if product_id in VOUCHER_PRODUCTS and not has_completed_order(chat_id):
+        _vc = draft.get("voucher_code")
+        _vlabel = ("🎟️ Voucher %s ✓" % _vc) if _vc else "🎟️ Pakai Voucher"
+        rows.insert(len(rows) - 2, [(_vlabel, "voucher:enter", "primary")])
     # Baris 35 Hari hanya untuk workspace YouTube B; supplier tidak
     # menampilkannya di ringkasan Regular. Disisipkan setelah baris
     # durasi, sebelum judul TIPE.
@@ -10243,8 +11051,16 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # jadi durasi default. Baris hemat 💡 di atas juga DIHAPUS 5 Des
     # 2026 atas kata Sendy; pesan tawaran setelah terkirim tetap ada.)
     kb = inline_keyboard(rows)
-    set_state(chat_id, draft={"product": product_id, "quantity": qty,
-                              "tipe": tipe, "dur": dur})
+    # Voucher umum (Sendy, 7 Des 2026): draf ditulis ulang di sini,
+    # jadi kode voucher yang sudah dimasukkan harus ikut dibawa
+    # (kalau masih berlaku untuk pilihan ini) — kalau tidak, harga
+    # voucher hilang begitu pembeli ganti jumlah/durasi/tipe.
+    _draft = {"product": product_id, "quantity": qty,
+              "tipe": tipe, "dur": dur}
+    _vc = draft.get("voucher_code")
+    if _vc and voucher_applies(_vc, product_id, qty, chat_id):
+        _draft["voucher_code"] = _vc
+    set_state(chat_id, draft=_draft)
     edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
 
@@ -10270,6 +11086,13 @@ def hotmail_summary_text(chat_id, qty):
              "✦ Harga Satuan: %s" % rp(sell_each),
              "✦ Total Produk: %s" % rp(_total_bayar),
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
+    # Voucher umum (Sendy, 7 Des 2026): baris diskon tampil kalau
+    # voucher benar-benar berlaku untuk order ini (gerbang yang sama
+    # seperti sell_price_for_user).
+    _vcode = voucher_price_kind("hotmail", qty, chat_id)
+    if _vcode:
+        _v = _voucher_by_code(_vcode) or {}
+        lines.append(VOUCHER_LINE % int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
     if is_paused("hotmail"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if not avail or (stock or 0) < qty:
@@ -10327,8 +11150,22 @@ def show_hotmail_order(chat_id, qty=None, message=None):
     rows = [qrow,
             [("◈ Jumlah Lain (min 200)", "ohqty_custom", "primary")],
             [("✦ Bayar", "bayar", "success"), ("« Kembali", "order", "primary")]]
+    # Voucher umum (Sendy, 7 Des 2026): tombol masukkan kode, hanya
+    # untuk pengguna baru (voucher memang hanya untuk mereka).
+    if not has_completed_order(chat_id):
+        _vc = draft.get("voucher_code")
+        _vlabel = ("🎟️ Voucher %s ✓" % _vc) if _vc else "🎟️ Pakai Voucher"
+        rows.insert(len(rows) - 1, [(_vlabel, "voucher:enter", "primary")])
     kb = inline_keyboard(rows)
-    set_state(chat_id, draft={"product": "hotmail", "quantity": qty, "tipe": "urut"})
+    # Voucher umum (Sendy, 7 Des 2026): draf ditulis ulang di sini,
+    # jadi kode voucher yang sudah dimasukkan harus ikut dibawa
+    # (kalau masih berlaku) — kalau tidak, harga voucher hilang
+    # begitu pembeli ganti jumlah.
+    _draft = {"product": "hotmail", "quantity": qty, "tipe": "urut"}
+    _vc = draft.get("voucher_code")
+    if _vc and voucher_applies(_vc, "hotmail", qty, chat_id):
+        _draft["voucher_code"] = _vc
+    set_state(chat_id, draft=_draft)
     edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
 
@@ -10493,6 +11330,28 @@ def show_payment_choice(chat_id, order, orders):
                          "Saldo kurang %s untuk bayar pakai saldo. Top up dulu, atau bayar QRIS.\n\n" % (
                              rp(_bal), rp(max(0, _charge - _bal))))
         topup_row = [("💰 Top Up Saldo", "saldo", "primary")]
+    # Poin loyalitas (Sendy, 7 Des 2026): kalau poin >= 100, tampilkan
+    # tombol pakai poin (kelipatan 100, maksimal sebesar total order).
+    # Kalau poin sudah dipakai order ini, tampilkan yang dipakai +
+    # tombol batal pakai poin. Poin baru dipotong saat order done,
+    # bukan saat tombol ditekan (order batal/kedaluwarsa tidak
+    # menghabiskan poin).
+    _pts = get_user_points(chat_id)
+    _pts_used = int(order.get("points_used") or 0)
+    _pts_discount = int(order.get("points_discount") or 0)
+    points_block = ""
+    points_row = None
+    points_off_row = None
+    if _pts_used:
+        points_block = ("🎁 Poin dipakai: %s poin (hemat %s)\n\n" % (
+            fmt_n(_pts_used), rp(_pts_discount)))
+        points_off_row = [("❌ Batal Pakai Poin", "pay:points:off:%s" % order_id, "danger")]
+    elif _pts >= POINTS_PER_DISCOUNT:
+        _d, _need = _points_redeemable(_pts, _charge)
+        if _d > 0:
+            points_block = ("⭐ Poin kamu: %s poin (bisa hemat %s di order ini)\n\n" % (
+                fmt_n(_pts), rp(_d)))
+            points_row = [("🎁 Pakai Poin — hemat %s" % rp(_d), "pay:points:%s" % order_id, "primary")]
     # Pre-Order Regular (Sendy, 6 Des 2026): teks persis draf desain.
     _po_block = ""
     if order.get("is_po"):
@@ -10503,12 +11362,16 @@ def show_payment_choice(chat_id, order, orders):
             "Pesanan: %s\n"
             "Produk: %s - %s akun%s\n"
             "\n"
-            "%s%s%s%s" % (
+            "%s%s%s%s%s" % (
                 order_id, order.get("product_name"), order.get("quantity"), _po_block,
-                balance_block, auto_block, manual_block, crypto_line))
+                balance_block, points_block, auto_block, manual_block, crypto_line))
     rows = []
     if balance_row:
         rows.append(balance_row)
+    if points_off_row:
+        rows.append(points_off_row)
+    if points_row:
+        rows.append(points_row)
     rows.append(auto_row)
     if topup_row:
         rows.append(topup_row)
@@ -11437,12 +12300,14 @@ _BALANCE_STALE_ALERT_AT = [0]
 BALANCE_STALE_SECONDS = 600
 
 
-def create_order_and_show_qris(chat_id, username, is_po=False):
+def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True):
     """Buat order lalu tampilkan pilihan cara bayar. is_po=True kalau
     pembeli menekan tombol Pre-Order (PO Regular, Sendy 6 Des 2026):
     gerbang stok + saldo dilewati, order masuk antrean PO setelah
     bayar. Kalau stok ternyata cukup, PO berubah jadi order biasa
-    (beli langsung kalau stok ada, PO kalau habis)."""
+    (beli langsung kalau stok ada, PO kalau habis). show_payment=False
+    (langganan otomatis, Sendy 7 Des 2026): order langsung dibayar
+    dari saldo oleh pemanggil, layar pilih bayar tidak ditampilkan."""
     draft = get_state(chat_id).get("draft") or {}
     product_id = draft.get("product")
     quantity = draft.get("quantity")
@@ -11693,6 +12558,10 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
         _c = kupon_aktif(chat_id)
         if _c is not None:
             _coupon_id = _c.get("id")
+    # Voucher umum (Sendy, 7 Des 2026): bekukan kode yang dipakai
+    # order ini (harga sudah dihitung lewat sell_price_for_user di
+    # atas). Pemakaian dihitung saat order done, bukan sekarang.
+    _voucher_code = voucher_price_kind(product_id, quantity, chat_id)
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
@@ -11706,6 +12575,8 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
         "price_tier": _tier,
         "coupon_id": _coupon_id,
         "referral_friend_discount": bool(_ref_kind == "friend"),
+        "voucher_code": _voucher_code,
+        "voucher_discount": bool(_voucher_code),
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
         "tipe": _order_tipe,
@@ -11738,7 +12609,8 @@ def create_order_and_show_qris(chat_id, username, is_po=False):
     # kirim bukti + tunggu konfirmasi admin). Sendy 1 Des 2026:
     # QRIS Otomatis tetap tampil walau dinamis mati, dengan
     # keterangan (dijeda); pembeli pilih Manual.
-    show_payment_choice(chat_id, order, orders)
+    if show_payment:
+        show_payment_choice(chat_id, order, orders)
 
 
 def handle_reorder(chat_id, username, order_id, message=None):
@@ -12032,6 +12904,10 @@ def deliver_accounts(order):
     # Referral Model C (Sendy, 7 Des 2026): order pertama teman
     # selesai (akun terkirim) -> referral done + kupon terbit.
     _referral_on_order_delivered(order)
+    # Voucher umum + poin loyalitas (Sendy, 7 Des 2026): order done
+    # -> hitung 1 pemakaian voucher + beri/potong poin (idempotent).
+    _voucher_on_order_delivered(order)
+    _points_on_order_done(order)
     return True
 
 
@@ -13098,6 +13974,60 @@ def handle_input_state(chat_id, username, text):
             show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
                               tipe=draft.get("tipe") or "otomatis")
         return True
+    if state == "voucher":
+        # Voucher umum (Sendy, 7 Des 2026): pembeli ketik kode di layar
+        # order. Kode disimpan di draf kalau berlaku untuk pilihan
+        # saat ini (produk + jumlah); kalau tidak, pesan gagal dan
+        # input tetap menunggu (pola yang sama seperti input jumlah:
+        # salah -> ketik lagi).
+        draft = get_state(chat_id).get("draft") or {}
+        code = text.strip().upper()
+        product_id = draft.get("product")
+        qty = draft.get("quantity") or 0
+        if not product_id or not qty:
+            send_message(chat_id, "Pilih paket dulu dari Beli Gsuite.")
+            return True
+        if not voucher_applies(code, product_id, qty, chat_id):
+            send_message(chat_id,
+                         "Kode voucher tidak ditemukan atau sudah tidak berlaku "
+                         "untuk order ini (hanya pengguna baru, min %s akun). "
+                         "Ketik kode lain, atau /start untuk kembali." % VOUCHER_DEFAULT_MIN_QTY)
+            return True
+        draft["voucher_code"] = code
+        clear_state(chat_id)
+        set_state(chat_id, draft=draft)
+        if product_id == "hotmail":
+            show_hotmail_order(chat_id, qty=qty)
+        else:
+            show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
+                              tipe=draft.get("tipe") or "otomatis")
+        return True
+    if state == "voucher_create":
+        # Admin buat voucher: satu baris "KODE [persen] [min] [hari]
+        # [maks]" — yang kosong pakai default (10%, min 20, 30 hari,
+        # tanpa batas pemakaian). Salah ketik -> pesan cara pakai dan
+        # input tetap menunggu.
+        parts = text.strip().split()
+        if not parts:
+            send_message(chat_id,
+                         "Pakai: KODE [persen] [min] [hari] [maks]\n"
+                         "Contoh: HEMAT10 10 20 30 100\n"
+                         "Yang kosong pakai default: hemat 10%, min 20 akun, "
+                         "berlaku 30 hari, tanpa batas pemakaian.")
+            return True
+        code = parts[0].upper()
+        pct = parts[1] if len(parts) > 1 else VOUCHER_DEFAULT_PCT
+        min_qty = parts[2] if len(parts) > 2 else VOUCHER_DEFAULT_MIN_QTY
+        days = parts[3] if len(parts) > 3 else VOUCHER_DEFAULT_DAYS
+        max_uses = parts[4] if len(parts) > 4 else 0
+        voucher, note = voucher_create(chat_id, code, pct, min_qty, days, max_uses)
+        if voucher is None:
+            send_message(chat_id, note + "\nKetik lagi dengan format yang benar.")
+            return True
+        clear_state(chat_id)
+        send_message(chat_id, "✅ " + note)
+        show_voucher_admin(chat_id)
+        return True
     return False
 
 
@@ -14137,6 +15067,217 @@ def handle_callback(query):
         _RESET_PENDING.pop(_rid, None)
         send_message(chat_id, "Reset order %s dibatalkan." % _rid)
         return
+    # ---- 4 fitur baru (Sendy, 7 Des 2026) ----
+    if data == "sub:list":
+        show_subscriptions(chat_id, message=msg)
+        return
+    if data == "sub:new":
+        show_subscription_new(chat_id, message=msg)
+        return
+    if data.startswith("sub:prod:"):
+        pid = data.split(":", 2)[2]
+        if pid not in SUBSCRIPTION_PRODUCTS:
+            return
+        show_subscription_qty(chat_id, pid, message=msg)
+        return
+    if data.startswith("sub:qty:"):
+        parts = data.split(":")
+        if len(parts) != 4:
+            return
+        pid = parts[2]
+        if pid not in SUBSCRIPTION_PRODUCTS:
+            return
+        try:
+            qty = int(parts[3])
+        except ValueError:
+            return
+        if qty not in GSUITE_QUANTITIES:
+            return
+        show_subscription_confirm(chat_id, pid, qty, message=msg)
+        return
+    if data.startswith("sub:confirm:"):
+        parts = data.split(":")
+        if len(parts) != 4:
+            return
+        pid = parts[2]
+        try:
+            qty = int(parts[3])
+        except ValueError:
+            return
+        sub, err = subscription_create(chat_id, pid, qty)
+        if sub is None:
+            send_message(chat_id, err or "Langganan tidak bisa dibuat.")
+            show_subscriptions(chat_id, message=msg)
+            return
+        send_message(chat_id,
+                     "✅ Langganan aktif: %s • %s akun tiap %s hari. "
+                     "Siklus pertama %s, dibayar otomatis dari saldo kamu." % (
+                         _sub_label(sub), qty, sub["interval_days"],
+                         wib_str("%d %b %Y", sub["next_due"])))
+        show_subscriptions(chat_id, message=msg)
+        return
+    # (sub:cancel_yes/no dicek SEBELUM sub:cancel: — awalan
+    # "sub:cancel:" juga cocok dengan "sub:cancel_yes:".)
+    if data.startswith("sub:cancel_yes:"):
+        sid = data.split(":", 2)[2]
+        _sdata = _load_subscriptions()
+        _done = False
+        for s in _sdata.get("subscriptions") or []:
+            if (s.get("id") == sid and s.get("pemilik") == chat_id
+                    and s.get("status") == "aktif"):
+                s["status"] = "dibatalkan"
+                _done = True
+        if _done:
+            _save_subscriptions(_sdata)
+            # JANGAN hapus pesan konfirmasi: layar daftar di bawah
+            # mengedit pesan ini jadi daftar terbaru (edit pesan yang
+            # sudah dihapus gagal diam-diam dan daftar tidak refresh).
+            send_message(chat_id, "Langganan dibatalkan.")
+        else:
+            send_message(chat_id, "Langganan itu tidak ditemukan / sudah batal.")
+        show_subscriptions(chat_id, message=msg)
+        return
+    if data.startswith("sub:cancel_no:"):
+        if message_id:
+            delete_message(chat_id, message_id)
+        send_message(chat_id, "Oke, langganan kamu tetap jalan.")
+        return
+    if data.startswith("sub:cancel:"):
+        sid = data.split(":", 2)[2]
+        sub = next((s for s in _load_subscriptions().get("subscriptions") or []
+                    if s.get("id") == sid and s.get("pemilik") == chat_id
+                    and s.get("status") == "aktif"), None)
+        if not sub:
+            send_message(chat_id, "Langganan itu tidak ditemukan / sudah batal.")
+            return
+        send_message(chat_id,
+                     "Yakin batalkan langganan %s (%s akun tiap %s hari)?" % (
+                         _sub_label(sub), sub.get("quantity"), sub.get("interval_days")),
+                     reply_markup=inline_keyboard([
+                         [("Ya, batalkan", "sub:cancel_yes:%s" % sid, "danger")],
+                         [("Tidak, tetap jalan", "sub:cancel_no:%s" % sid, "primary")],
+                     ]))
+        return
+    if data == "voucher:enter":
+        set_state(chat_id, input_state="voucher")
+        send_message(chat_id,
+                     "🎟️ Pakai Voucher\n\nKetik kode voucher kamu (huruf besar, contoh: HEMAT10).")
+        return
+    if data == "voucher:admin":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa kelola voucher.")
+            return
+        show_voucher_admin(chat_id, message=msg)
+        return
+    if data == "voucher:new":
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa buat voucher.")
+            return
+        set_state(chat_id, input_state="voucher_create")
+        send_message(chat_id,
+                     "🎟️ Buat Voucher\n\nKetik: KODE [persen] [min] [hari] [maks]\n"
+                     "Contoh: HEMAT10 10 20 30 100\n"
+                     "Yang kosong pakai default: hemat 10%, min 20 akun, "
+                     "berlaku 30 hari, tanpa batas pemakaian.\n"
+                     "Persen maksimal 15% (jaga profit).")
+        return
+    # (voucher:del_yes/no dicek SEBELUM voucher:del: — awalan
+    # "voucher:del:" juga cocok dengan "voucher:del_yes:".)
+    if data.startswith("voucher:del_yes:"):
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa hapus voucher.")
+            return
+        code = data.split(":", 2)[2].upper()
+        _vdata = _load_vouchers()
+        _before = len(_vdata.get("vouchers") or [])
+        _vdata["vouchers"] = [v for v in _vdata.get("vouchers") or []
+                              if str(v.get("code") or "").upper() != code]
+        if len(_vdata["vouchers"]) < _before:
+            _save_vouchers(_vdata)
+            # JANGAN hapus pesan konfirmasi: layar daftar di bawah
+            # mengedit pesan ini jadi daftar terbaru (edit pesan yang
+            # sudah dihapus gagal diam-diam dan daftar tidak refresh).
+            send_message(chat_id, "Voucher %s dihapus." % code)
+        else:
+            send_message(chat_id, "Voucher %s tidak ditemukan." % code)
+        show_voucher_admin(chat_id, message=msg)
+        return
+    if data.startswith("voucher:del_no:"):
+        if message_id:
+            delete_message(chat_id, message_id)
+        send_message(chat_id, "Oke, voucher tidak dihapus.")
+        return
+    if data.startswith("voucher:del:"):
+        if not _is_admin_callback(query):
+            send_message(chat_id, "Hanya admin yang bisa hapus voucher.")
+            return
+        code = data.split(":", 2)[2].upper()
+        if _voucher_by_code(code) is None:
+            send_message(chat_id, "Voucher %s tidak ditemukan." % code)
+            return
+        send_message(chat_id,
+                     "Yakin hapus voucher %s?" % code,
+                     reply_markup=inline_keyboard([
+                         [("Ya, hapus", "voucher:del_yes:%s" % code, "danger")],
+                         [("Tidak", "voucher:del_no:%s" % code, "primary")],
+                     ]))
+        return
+    if data.startswith("pay:points:off:"):
+        order_id = data.split(":", 3)[3]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        _d = int(order.get("points_discount") or 0)
+        if _d <= 0:
+            return
+        order["manual_total"] = int(order.get("manual_total") or 0) + _d
+        order["pay_total"] = int(order.get("pay_total") or 0) + _d
+        order["points_used"] = 0
+        order["points_discount"] = 0
+        save_orders(orders)
+        # Hapus layar bayar lama supaya tombolnya tidak bisa ditekan
+        # lagi (pola yang sama seperti pay:back).
+        _picker = order.get("qris_buttons_message_id")
+        if _picker:
+            delete_message(chat_id, _picker)
+            order["qris_buttons_message_id"] = None
+            save_orders(orders)
+        show_payment_choice(chat_id, order, orders)
+        return
+    if data.startswith("pay:points:"):
+        order_id = data.split(":", 2)[2]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        if order.get("status") != "awaiting_payment_choice":
+            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
+            return
+        if int(order.get("points_used") or 0) > 0:
+            return
+        _charge = int(order.get("manual_total") or order.get("pay_total") or 0)
+        _d, _need = _points_redeemable(get_user_points(chat_id), _charge)
+        if _d <= 0:
+            send_message(chat_id, "Poin kamu belum cukup untuk order ini (butuh 100 poin, total order min Rp1.000).")
+            return
+        order["points_used"] = _need
+        order["points_discount"] = _d
+        order["manual_total"] = max(0, _charge - _d)
+        order["pay_total"] = max(0, int(order.get("pay_total") or 0) - _d)
+        save_orders(orders)
+        # Hapus layar bayar lama supaya tombolnya tidak bisa ditekan
+        # lagi (pola yang sama seperti pay:back).
+        _picker = order.get("qris_buttons_message_id")
+        if _picker:
+            delete_message(chat_id, _picker)
+            order["qris_buttons_message_id"] = None
+            save_orders(orders)
+        show_payment_choice(chat_id, order, orders)
+        return
     if data == "batalkan":
         order = cancel_pending_order(chat_id, button_message_id=message_id)
         if order and order.get("status") == "cancelled":
@@ -14380,6 +15521,12 @@ def main():
     # gagal terkirim sebelum bot mati, lalu loop berkala menjaganya.
     threading.Thread(target=delivery_failed_resend_loop, daemon=True).start()
     log("kirim ulang akun gagal jalan tiap %s detik" % DELIVERY_RESEND_INTERVAL)
+    # 4 fitur baru (Sendy, 7 Des 2026): pengingat kadaluarsa (1 jam)
+    # + sapuan langganan otomatis (10 menit).
+    threading.Thread(target=expiry_reminder_loop, daemon=True).start()
+    log("pengingat kadaluarsa jalan tiap %s detik" % EXPIRY_REMINDER_INTERVAL)
+    threading.Thread(target=subscription_sweep_loop, daemon=True).start()
+    log("sapuan langganan jalan tiap %s detik" % SUBSCRIPTION_SWEEP_INTERVAL)
     if IPAYMU_ENABLED:
         threading.Thread(target=ipaymu_poll_loop, daemon=True).start()
         log("ipaymu poll jalan tiap 30 detik (%s)" % (
