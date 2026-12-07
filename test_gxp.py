@@ -228,9 +228,13 @@ check("G17 menu order ada tombol GSUITE X PAYMENT GPY",
 install_stubs()
 b.load_balance_snapshot = lambda: 116500
 _text = b.welcome_text(CHAT, "tester", [dict(p) for p in CATALOG])
-check("G18 sambutan: baris harga GXP %s + Pre-Order" % _today_price,
-      "GSuite X Payment GPY" in _text and _today_price in _text
-      and "Pre-Order" in _text, _text[:600])
+check("G18 sambutan: SATU baris harga ringkas memuat GXP %s" % _today_price,
+      "GXP" in _text and _today_price in _text
+      and "◈ Regular 1 Hari: <b>" not in _text, _text[:600])
+_order_lines = "\n".join(b.order_price_lines(CHAT))
+check("G18b layar Order: baris harga GXP lengkap %s + Pre-Order" % _today_price,
+      "GSuite X Payment GPY" in _order_lines and _today_price in _order_lines
+      and "Pre-Order" in _order_lines, _order_lines[:600])
 check("G19 sambutan: caption masih di bawah batas Telegram 1024",
       len(_text) <= 1024, "len=%d" % len(_text))
 
