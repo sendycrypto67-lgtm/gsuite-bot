@@ -11077,8 +11077,8 @@ def show_sk(chat_id, page=1, message=None):
 def show_info(chat_id, username, message=None):
     # Exact supplier Info text (UI baru 29 Nov 2026), branded for this
     # store, dengan koreksi Gmail / kait pembayaran yang terverifikasi.
-    # Channel/Grup/Store supplier tidak ada padanannya di sini; tombol
-    # Profil ditampilkan (layar profil bot ini).
+    # Channel toko ditampilkan di sini (Sendy 7 Des 2026): info
+    # @bahangarapan_channel + tombol Channel. /start TIDAK disentuh.
     # PINDAHAN DARI /start (Sendy 5 Des 2026, /start dipangkas supaya
     # tombol kelihatan tanpa scroll): info user (Username, ID, Total
     # Transaksi, tanggal) + Statistik bot kini tampil di /info.
@@ -11108,13 +11108,17 @@ def show_info(chat_id, username, message=None):
             "✦ Statistik\n"
             "◈ <b>%s</b> order • <b>%s</b> user\n"
             "◈ <b>%s</b> akun dibuat • <b>%s</b> hotmail terjual\n"
-            "◈ Uptime: <b>%s</b>" % (
+            "◈ Uptime: <b>%s</b>\n"
+            "\n"
+            "✦ Channel\n"
+            "📢 @bahangarapan_channel — info promo, stok ready, giveaway, dan testimoni." % (
                 ("@" + username) if username else "-", chat_id, chat_id,
                 rp(total), wib_long_str(),
                 fmt_n(n_order), fmt_n(n_user),
                 fmt_n(n_created), fmt_n(n_hotmail), format_uptime()))
     edit_nav(chat_id, message, text, parse_mode="HTML", reply_markup=inline_keyboard([
         [("◈ Profil", "profil", "primary")],
+        [("📢 Channel", "https://t.me/bahangarapan_channel", "url")],
         [("« Kembali", "menu", "primary")],
     ]))
 
