@@ -568,25 +568,31 @@ check("J7 ketuk GXP di daftar -> layar order GXP (alur lama, bukan PO Regular)",
       and "Pre-Order" in edits[-1][1]
       and not any(cb == "po_bayar" for _, cb in buttons_of_last_edit()),
       repr((edits[-1][1][:200], buttons_of_last_edit())))
-# Tombol daftar PINDAH ke menu utama, di bawah Order (Sendy, 6 Des 2026
-# 02:42 WIB): pembeli langsung lihat dari /start, tidak perlu masuk
-# layar Order dulu. Layar Order tidak lagi menampilkan tombol ini.
+# Tombol Pre-Order di menu utama HANYA kalau ada Regular yang stoknya
+# habis (perapihan beranda, Sendy 7 Des 2026 22:00 WIB): pembeli
+# langsung lihat dari /start, tidak perlu masuk layar Order dulu.
+# Layar Order tidak lagi menampilkan tombol ini.
 reset_ceiling()
 install_stubs([], stock1d=9)
 _main_rows = []
-for _row in (b.main_menu_keyboard(NEW) or {}).get("inline_keyboard") or []:
+for _row in (b.main_menu_keyboard(NEW, products=b.get_products()) or {}).get("inline_keyboard") or []:
     _main_rows.append([(_btn.get("text"), _btn.get("callback_data"))
                        for _btn in _row])
-check("J8 menu utama: tombol 'Pre-Order' saja di bawah Order",
-      _main_rows[1] == [("◈ Order", "order"), ("◈ History", "riwayat")]
-      and _main_rows[2] == [("⏳ Pre-Order", "preorder_list")],
+check("J8 menu utama: tombol 'Pre-Order' saja di bawah Order kalau 1 Hari habis",
+      _main_rows[0] == [("◈ Order", "order")]
+      and _main_rows[1] == [("⏳ Pre-Order", "preorder_list")],
       repr(_main_rows))
+check("J8a menu utama: Pre-Order TIDAK tampil kalau semua Regular ada stok",
+      not any(cb == "preorder_list"
+              for _row in (b.main_menu_keyboard(
+                  NEW, products=[dict(p) for p in _cat(3000)]) or {}).get("inline_keyboard") or []
+              for _btn in _row for cb in [_btn.get("callback_data")]))
 # Pre-Order HIJAU seperti Order (Sendy, 6 Des 2026 02:57 WIB).
-_kb_raw = (b.main_menu_keyboard(NEW) or {}).get("inline_keyboard") or []
+_kb_raw = (b.main_menu_keyboard(NEW, products=b.get_products()) or {}).get("inline_keyboard") or []
 check("J8b menu utama: tombol Pre-Order hijau (success), sama seperti Order",
-      _kb_raw[1][0].get("style") == "success"
-      and _kb_raw[2][0].get("style") == "success"
-      and _kb_raw[2][0].get("callback_data") == "preorder_list",
+      _kb_raw[0][0].get("style") == "success"
+      and _kb_raw[1][0].get("style") == "success"
+      and _kb_raw[1][0].get("callback_data") == "preorder_list",
       repr([[x.get("style") for x in r] for r in _kb_raw]))
 b.show_order_menu_with_banner(NEW)
 _menu_btns = []
