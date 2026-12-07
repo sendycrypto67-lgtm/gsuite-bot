@@ -48,6 +48,24 @@ b.REFERRALS_FILE = TMP_REF
 b.SUBSCRIPTIONS_FILE = TMP_SUB
 b.VOUCHERS_FILE = TMP_VOU
 b.POINTS_FILE = TMP_PTS
+# Audit mendalam kedua 7 Des 2026: pin juga file yang dibaca fungsi
+# ASLI (bukan fake) saat tes ditulis ulang — ceiling (dipakai
+# _resolve_tipe), daily count (next_daily_order_no), states
+# (_subscription_fire memulihkan draf via load/save_states).
+TMP_CEIL = "/tmp/test_4f_ceiling.json"
+TMP_DAILY = "/tmp/test_4f_daily.json"
+TMP_STATES = "/tmp/test_4f_states.json"
+b.STOCK_CEILING_FILE = TMP_CEIL
+b.DAILY_COUNT_FILE = TMP_DAILY
+b.STATES_FILE = TMP_STATES
+TMP_CREATE = "/tmp/test_4f_create_count.json"
+b.DAILY_CREATE_COUNT_FILE = TMP_CREATE
+# Fungsi asli yang diganti fake oleh install_stubs — disimpan di sini
+# supaya tes yang ditulis ulang bisa memakai yang asli.
+_REAL_CREATE = b.create_order_and_show_qris
+_REAL_PAY = b.pay_with_balance
+_REAL_MM_ACCOUNT = b.mm_get_account
+_REAL_MM_CREATE = b.mm_create_order
 
 CATALOG = [
     {"id": "regular_1d", "name": "Regular 1 Hari", "stock": 100, "raw_stock": 100,
@@ -135,7 +153,8 @@ def _save_one(o):
     orders_now.append(dict(o))
 
 
-def fake_create_order(chat_id, username, is_po=False, show_payment=True):
+def fake_create_order(chat_id, username, is_po=False, show_payment=True,
+                      skip_coupon=False):
     _test_seq[0] += 1
     draft = state_store.get(str(chat_id), {}).get("draft") or {}
     pid = draft.get("product")
@@ -166,7 +185,8 @@ def fake_pay_with_balance(chat_id, order_id):
 
 
 def reset_files():
-    for p in (TMP_TIER, TMP_BAL, TMP_REF, TMP_SUB, TMP_VOU, TMP_PTS):
+    for p in (TMP_TIER, TMP_BAL, TMP_REF, TMP_SUB, TMP_VOU, TMP_PTS,
+              TMP_CEIL, TMP_DAILY, TMP_STATES, TMP_CREATE):
         if os.path.exists(p):
             os.remove(p)
 
@@ -400,6 +420,72 @@ b._points_on_order_refunded(o)
 check("P10 refund done: kembali 200 dipakai + tarik 390 dapat -> saldo 500",
       b.get_user_points(NEW) == 500, b.get_user_points(NEW))
 
+# ---------- 7b. voucher + poin: end-to-end lewat fulfill asli ----------
+# Audit mendalam kedua 7 Des 2026: V22-V24/P8-P10 di atas hanya
+# memanggil hook langsung. Sekarang jalur penuh: order berbayar ->
+# _fulfill_paid_order_inner asli (mm_create_order + mm_get_account
+# di-stub ok) -> deliver_accounts asli -> hook voucher/poin.
+def _mm_ok(product, quantity, idem, **kw):
+    _accts = ["user%03d@x.com:pass%03d" % (i, i) for i in range(quantity)]
+    return {"ok": True, "json": {"data": {
+        "status": "success", "trx_id": "TRX-E2E-1",
+        "accounts": _accts, "accounts_created": quantity,
+        "bonus_accounts": 0, "password": "pw123",
+        "domain": "x.com", "expires_at": None,
+        "charged": 3000 if quantity == 20 else 27500,
+        "refunded": 0}}}
+
+
+reset_files()
+install_stubs([])
+set_tier_file()
+b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
+o = done_order(NEW, "regular_1d", 20, pay=4400, modal=3000)
+o["status"] = "awaiting_admin"
+o["auto_paid"] = True
+o["paid_source"] = "karuhun"
+o["voucher_code"] = "HEMAT10"
+o["voucher_discount"] = True
+o["sell_each"] = 220
+o["topup_each"] = 0
+install_stubs([o])
+# install_stubs MENIMPA mm_get_account (401) — override SETELAHnya.
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 1000000}}}
+b.mm_create_order = _mm_ok
+ok = b._fulfill_paid_order_inner(o["order_id"], "karuhun")
+_v = b._voucher_by_code("HEMAT10")
+_o = [x for x in orders_now if x["order_id"] == o["order_id"]][0]
+check("V22e fulfill asli: order done + voucher uses 1 + used_by berisi pembeli",
+      ok is True and _o.get("status") == "done" and _v["uses"] == 1
+      and NEW in _v["used_by"], repr((_o.get("status"), _v)))
+b.mm_create_order = _REAL_MM_CREATE
+# poin end-to-end: pakai 200 + dapat 390 -> 690, lewat fulfill asli
+reset_files()
+install_stubs([])
+set_tier_file()
+b._add_points(NEW, 500)
+o = done_order(NEW, "regular_7d", 50, pay=39000, modal=27500)
+o["status"] = "awaiting_admin"
+o["auto_paid"] = True
+o["paid_source"] = "karuhun"
+o["points_used"] = 200
+o["points_discount"] = 2000
+o["sell_each"] = 780
+o["topup_each"] = 0
+install_stubs([o])
+# install_stubs MENIMPA mm_get_account (401) — override SETELAHnya.
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 1000000}}}
+b.mm_create_order = _mm_ok
+ok = b._fulfill_paid_order_inner(o["order_id"], "karuhun")
+_o = [x for x in orders_now if x["order_id"] == o["order_id"]][0]
+check("P8e fulfill asli: order done + poin 500-200+390 = 690",
+      ok is True and _o.get("status") == "done"
+      and b.get_user_points(NEW) == 690, repr((_o.get("status"),
+                                                b.get_user_points(NEW))))
+b.mm_create_order = _REAL_MM_CREATE
+
 # ---------- 8. poin: layar bayar + tombol pakai/batal ----------
 reset_files()
 install_stubs([])
@@ -451,13 +537,16 @@ o = {"order_id": "GSB-REP-1", "buyer_chat_id": OLD, "product": "regular_7d",
      "quantity": 50, "modal_total": 27500, "coupon_id": "CPN-TIDAKADA",
      "points_used": 100, "points_discount": 1000, "price_tier": "new"}
 b._reprice_order_without_coupon(o)
-# gross-up iPaymu di env tes (Karuhun mati): pay = gross_up(39000) - 1000
-_exp_pay, _exp_fee = (b.ipaymu_gross_up(39000)
+# gross-up iPaymu di env tes (Karuhun mati): pay = gross_up(39000 - 1000).
+# Audit mendalam kedua 7 Des 2026, R5: diskon poin dikurangi dari NET
+# dulu lalu gross-up ulang — dulu pay = gross_up(39000) - 1000, merchant
+# rugi fee atas Rp1.000 yang tidak pernah diterima.
+_exp_pay, _exp_fee = (b.ipaymu_gross_up(38000)
                       if not (b.KARUHUN_ENABLED and not b.IPAYMU_ENABLED)
-                      else (39000, 0))
+                      else (38000, 0))
 check("P15 reprice tanpa kupon: harga Promo Setia 780x50=39000 lalu -1000 poin",
       o["sell_each"] == 780 and o["manual_total"] == 38000
-      and o["pay_total"] == _exp_pay - 1000, repr(o))
+      and o["pay_total"] == _exp_pay, repr(o))
 
 # ---------- 10. langganan: buat + validasi ----------
 reset_files()
@@ -479,10 +568,20 @@ check("S5 produk lain boleh (1d x20, interval 1)",
       sub5 is not None and sub5["interval_days"] == 1, repr(sub5))
 
 # ---------- 11. langganan: sapuan jatuh tempo ----------
+# Audit mendalam kedua 7 Des 2026: S6/S7/S12 lama memakai
+# fake_create_order/fake_pay_with_balance yang meniru perilaku
+# (tidak pernah menjalankan fungsi asli, tidak ada assert saldo
+# berubah). Sekarang memakai create_order_and_show_qris +
+# pay_with_balance ASLI (hanya mm_get_account yang di-stub ok,
+# seperti test lain) + assert saldo benar-benar terpotong.
 reset_files()
 install_stubs([])
 set_tier_file()
 set_balance(NEW, 100000)
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 1000000}}}
+b.create_order_and_show_qris = _REAL_CREATE
+b.pay_with_balance = _REAL_PAY
 sub, _ = b.subscription_create(NEW, "regular_7d", 50)
 # buat jatuh tempo sekarang
 _data = b._load_subscriptions()
@@ -490,9 +589,17 @@ _data["subscriptions"][0]["next_due"] = int(time.time()) - 10
 b._save_subscriptions(_data)
 n = b.subscription_sweep_once()
 _sub = b._load_subscriptions()["subscriptions"][0]
-check("S6 sapuan: 1 langganan diproses, order dibuat + dibayar saldo",
-      n == 1 and len(create_calls) == 1 and len(pay_calls) == 1
-      and _sub["last_order_id"] == create_calls[0], repr(_sub))
+_made = [o for o in orders_now
+         if o.get("order_id") == _sub.get("last_order_id")]
+check("S6 sapuan (fungsi asli): 1 langganan diproses, order dibuat + dibayar saldo",
+      n == 1 and len(_made) == 1
+      and _made[0].get("manual_total") == 43500
+      and _made[0].get("modal_total") == 27500
+      and _made[0].get("status") in ("awaiting_admin", "preorder_waiting")
+      and _made[0].get("auto_paid") is True
+      and b.get_user_balance(NEW) == 100000 - 43500
+      and _sub["last_order_id"] == _made[0]["order_id"],
+      repr((_made, b.get_user_balance(NEW), _sub)))
 check("S7 next_due maju 7 hari dari sekarang (tanpa kejar ketinggalan)",
       6 * 86400 < _sub["next_due"] - int(time.time()) <= 7 * 86400,
       _sub["next_due"] - int(time.time()))
@@ -510,8 +617,8 @@ b._save_subscriptions(_data)
 n = b.subscription_sweep_once()
 _sub = b._load_subscriptions()["subscriptions"][0]
 check("S9 saldo kurang: tidak ada order, kabari sekali, next_due maju",
-      n == 1 and len(create_calls) == 0
-      and any("dilewati siklus ini karena saldo kamu kurang" in t for _, t, _ in sent)
+      n == 0 and len(create_calls) == 0
+      and any("dilewati siklus ini: saldo kamu kurang" in t for _, t, _ in sent)
       and _sub["next_due"] > int(time.time()), repr(_sub))
 # pesanan aktif -> lewati tanpa order baru
 reset_files()
@@ -526,7 +633,7 @@ _data["subscriptions"][0]["next_due"] = int(time.time()) - 10
 b._save_subscriptions(_data)
 n = b.subscription_sweep_once()
 check("S10 ada pesanan aktif: langganan dilewati, tidak ada order baru",
-      n == 1 and len(create_calls) == 0)
+      n == 0 and len(create_calls) == 0)
 # belum jatuh tempo -> diam
 reset_files()
 install_stubs([])
@@ -536,21 +643,29 @@ n = b.subscription_sweep_once()
 check("S11 belum jatuh tempo: sapuan 0, tidak ada order",
       n == 0 and len(create_calls) == 0)
 # bayar gagal -> order baru dibatalkan (tidak nyangkut)
+# (fungsi asli: hanya pemotong saldo yang dibuat gagal — fault
+# injection satu primitif, bukan fake seluruh alur bayar)
 reset_files()
 install_stubs([])
 set_tier_file()
 set_balance(NEW, 100000)
-pay_result[0] = False
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 1000000}}}
+b.create_order_and_show_qris = _REAL_CREATE
+b.pay_with_balance = _REAL_PAY
+_real_debit = b._debit_balance_for_order
+b._debit_balance_for_order = lambda *a, **k: False
 sub, _ = b.subscription_create(NEW, "regular_7d", 50)
 _data = b._load_subscriptions()
 _data["subscriptions"][0]["next_due"] = int(time.time()) - 10
 b._save_subscriptions(_data)
 b.subscription_sweep_once()
-pay_result[0] = True
-_made = [o for o in orders_now if o["order_id"] in create_calls]
-check("S12 bayar gagal: order baru dibatalkan, next_due tetap maju",
+b._debit_balance_for_order = _real_debit
+_made = [o for o in orders_now if o.get("product") == "regular_7d"]
+check("S12 bayar gagal: order baru dibatalkan, next_due tetap maju, saldo utuh",
       _made and _made[0]["status"] == "cancelled"
-      and b._load_subscriptions()["subscriptions"][0]["next_due"] > int(time.time()),
+      and b._load_subscriptions()["subscriptions"][0]["next_due"] > int(time.time())
+      and b.get_user_balance(NEW) == 100000,
       repr(_made))
 # harga langganan = harga Promo Setia (profit per akun benar)
 reset_files()
@@ -631,24 +746,58 @@ check("R8 pengingat bawa tombol Order Lagi (reorder:<id>)",
       repr(_last[2]))
 
 # ---------- 13. profit per akun tetap benar ----------
+# Audit mendalam kedua 7 Des 2026: F1/F2/F3 lama palsu — F3 hanya
+# dict literal + aritmetika (tidak memanggil fungsi bot sama sekali),
+# F1/F2 menghitung untung dari angka literal. Sekarang harga jual
+# dari fungsi bot asli + modal dari katalog asli + biaya all-in dari
+# rumus yang dipakai kode (modal x 1,082, dipakai _points_redeemable).
 reset_files()
 install_stubs([])
 set_tier_file()
 b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "voucher_code": "HEMAT10"}}
-check("F1 voucher 10%% 1d baru: jual 220 - biaya 162,30 = untung 57,70 (== Promo Setia)",
-      b.sell_price_for_user("regular_1d", 20, NEW) == 220
-      and round(220 - 150 * 1.082, 2) == 57.70)
-check("F2 kupon 15%% 1d tier lama 170 masih untung (biaya 162,30)",
-      b.discounted_price("regular_1d", "old", 15) == 170
-      and 170 - 150 * 1.082 > 0)
-check("F3 poin: pay_total berkurang, modal_total tidak berubah",
-      (lambda _o: (_o.update({"points_used": 100, "points_discount": 1000,
-                              "manual_total": _o["manual_total"] - 1000,
-                              "pay_total": _o["pay_total"] - 1000}),
-                   _o["modal_total"] == 27500 and _o["pay_total"] == 38000)[1])(
-          {"manual_total": 39000, "pay_total": 39000, "modal_total": 27500}))
+_sell = b.sell_price_for_user("regular_1d", 20, NEW)
+_modal_each = next(p["price_per_account"] for p in CATALOG
+                   if p["id"] == "regular_1d")
+_all_in_20 = _modal_each * 20 * 1082 // 1000
+check("F1 voucher 10%% 1d baru: jual 220/akun, untung 57,70/akun (== Promo Setia)",
+      _sell == 220 and round(_sell - _all_in_20 / 20, 2) == 57.70,
+      "sell=%s all_in_20=%s" % (_sell, _all_in_20))
+_kupon = b.discounted_price("regular_1d", "old", 15)
+check("F2 kupon 15%% 1d tier lama 170 masih untung (biaya all-in 162,30/akun)",
+      _kupon == 170 and _kupon - 150 * 1082 // 1000 > 0,
+      str(_kupon))
+# F3 (ditulis ulang): jalur ASLI — buat order 7d x50 lewat
+# create_order_and_show_qris asli, pakai poin lewat callback
+# pay:points: asli, lalu cek manual_total/pay_total turun dan
+# modal_total tetap.
+reset_files()
+install_stubs([])
+set_tier_file()
+b._add_points(NEW, 500)
+b.mm_get_account = lambda: {"ok": True,
+                            "json": {"data": {"balance": 1000000}}}
+b.create_order_and_show_qris = _REAL_CREATE
+b.pay_with_balance = _REAL_PAY
+state_store[str(NEW)] = {"draft": {"product": "regular_7d", "quantity": 50,
+                                   "dur": "7", "tipe": "otomatis"}}
+_o3 = b.create_order_and_show_qris(NEW, "newuser")
+check("F3a order asli 7d x50 dibuat (manual 43500 list, modal 27500)",
+      _o3 is not None and _o3.get("manual_total") == 43500
+      and _o3.get("modal_total") == 27500, repr(_o3))
+if _o3:
+    b.handle_callback({"id": "q1", "data": "pay:points:%s" % _o3["order_id"],
+                       "message": {"message_id": 5, "chat": {"id": NEW}},
+                       "from": {"id": NEW, "username": "newuser"}})
+    _o3b = [o for o in orders_now
+            if o["order_id"] == _o3["order_id"]][0]
+    check("F3 poin: pay_total berkurang 5000, modal_total tidak berubah",
+          _o3b.get("points_used") == 500
+          and _o3b.get("points_discount") == 5000
+          and _o3b.get("manual_total") == 38500
+          and _o3b.get("pay_total") == 39525
+          and _o3b.get("modal_total") == 27500, repr(_o3b))
 
 # ---------- 14. alur callback + input ----------
 def cb(data, cid, username="newuser"):
