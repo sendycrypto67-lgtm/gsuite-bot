@@ -20,6 +20,20 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
+# Audit mendalam kedua 7 Des 2026: pin file data ke /tmp supaya
+# tes tidak pernah membaca/menulis data live (PRICE_TIER_FILE
+# dibaca fungsi asli, REFERRALS_FILE ditulis kupon_aktif saat
+# menemukan kupon kedaluwarsa).
+_PIN_TIER = "/tmp/test_profit_summary_tier.json"
+_PIN_REF = "/tmp/test_profit_summary_referrals.json"
+for _pf in (_PIN_TIER, _PIN_REF):
+    try:
+        os.remove(_pf)
+    except Exception:
+        pass
+b.PRICE_TIER_FILE = _PIN_TIER
+b.REFERRALS_FILE = _PIN_REF
+
 _ORIGINALS = {n: getattr(b, n) for n in ['send_message', 'load_orders',
                                          '_load_balances', 'mm_get_account',
                                          'get_products', 'load_users',
