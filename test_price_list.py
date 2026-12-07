@@ -1,7 +1,8 @@
-"""Logic tests for the /start price list (Sendy 3 Des 2026, opsi B;
-GXP push Sendy 5 Des 2026; harga baru Sendy 6 Des 2026): 3 Hari +
-7 Hari menonjolkan hemat persen (tebal + miring). Aturan baru 5 Des
-2026: baris GXP PALING ATAS (list Rp1.580, promo Rp1.350 hemat 15%
+"""Logic tests for the price list (Sendy 3 Des 2026, opsi B;
+GXP push Sendy 5 Des 2026; harga baru Sendy 6 Des 2026; harga lengkap
+PINDAH dari /start ke layar Order, Sendy 7 Des 2026 22:00 WIB):
+3 Hari + 7 Hari menonjolkan hemat persen (tebal + miring). Aturan baru
+5 Des 2026: baris GXP PALING ATAS (list Rp1.580, promo Rp1.350 hemat 15%
 Jumat-Minggu), emoji Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA
 supaya GXP menonjol, baris lembut GXP di bawah Harga, caption tetap
 <= 1024 karakter supaya /start tetap terkirim sebagai foto banner.
@@ -56,18 +57,21 @@ b.get_user_balance = lambda cid: 0
 b.is_paused = lambda pid: pid == "youtube_b_35d"
 
 text = b.welcome_text(12345, "testuser", _fake_products())
+# Harga lengkap PINDAH ke layar Order (perapihan beranda, Sendy 7 Des
+# 2026 22:00 WIB): P1-P4 dicek di order_price_lines, bukan /start.
+_order_text = "\n".join(b.order_price_lines(12345))
 check("P1 1 Hari Rp240, tanpa emoji petir (dihapus sementara 5 Des)",
-      "◈ Regular 1 Hari: <b>Rp240</b>" in text
-      and "◈ Regular 1 Hari: <b>Rp240</b> ⚡" not in text, text[-600:])
+      "◈ Regular 1 Hari: <b>Rp240</b>" in _order_text
+      and "◈ Regular 1 Hari: <b>Rp240</b> ⚡" not in _order_text, _order_text[-600:])
 check("P2 3 Hari Rp560 + hemat 22% tebal miring, tanpa petir",
-      "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in text
-      and "Rp560</b> <b><i>(hemat 22%)</i></b> ⚡" not in text)
+      "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in _order_text
+      and "Rp560</b> <b><i>(hemat 22%)</i></b> ⚡" not in _order_text)
 check("P3 7 Hari Rp870 + hemat 48% tebal miring, tanpa petir",
-      "◈ Regular 7 Hari: <b>Rp870</b> <b><i>(hemat 48%)</i></b>" in text
-      and "Rp870</b> <b><i>(hemat 48%)</i></b> ⚡" not in text)
+      "◈ Regular 7 Hari: <b>Rp870</b> <b><i>(hemat 48%)</i></b>" in _order_text
+      and "Rp870</b> <b><i>(hemat 48%)</i></b> ⚡" not in _order_text)
 check("P4 Hotmail mulai Rp1.270, tanpa kotak surat (dihapus sementara)",
-      "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in text
-      and "Rp1.270</b> 📬" not in text)
+      "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in _order_text
+      and "Rp1.270</b> 📬" not in _order_text)
 check("P5 tidak ada kata dibanding",
       "dibanding" not in text.lower())
 check("P6 tidak ada kata lebih hemat",
@@ -77,14 +81,19 @@ check("P7 harga jual baru (tier default 6 Des 2026)",
       and b.SELL_PRICE_PER_ACCOUNT["regular_3d"] == 560
       and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 870
       and b.SELL_PRICE_PER_ACCOUNT["hotmail"] == 1270)
-# GXP paling atas (Sendy 5 Des 2026, push GXP).
-_gxp_idx = text.find("GSuite X Payment GPY")
-_reg1_idx = text.find("Regular 1 Hari")
-check("P8 baris harga GXP PALING ATAS, di atas Regular 1 Hari",
-      _gxp_idx != -1 and _gxp_idx < _reg1_idx, text[-600:])
+# GXP paling atas di LAYAR ORDER (Sendy 5 Des 2026, push GXP; harga
+# lengkap pindah dari /start ke Order, Sendy 7 Des 2026 22:00 WIB).
+_gxp_idx = _order_text.find("GSuite X Payment GPY")
+_reg1_idx = _order_text.find("Regular 1 Hari")
+check("P8 baris harga GXP PALING ATAS di layar Order, di atas Regular 1 Hari",
+      _gxp_idx != -1 and _gxp_idx < _reg1_idx, _order_text[-600:])
 _today_price = b.rp(b.gxp_sell_price())
-check("P9 baris harga GXP memuat harga hari ini %s + Pre-Order" % _today_price,
-      _today_price in text and "Pre-Order" in text, text[-600:])
+check("P9 baris harga GXP di layar Order memuat harga hari ini %s + Pre-Order" % _today_price,
+      _today_price in _order_text and "Pre-Order" in _order_text, _order_text[-600:])
+check("P9b /start hanya SATU baris harga ringkas (Regular mulai + Hotmail + GXP)",
+      "◈ Harga: Regular mulai <b>Rp240</b>/akun" in text
+      and "Hotmail <b>Rp1.270</b>/akun" in text
+      and _today_price in text, text[-400:])
 check("P10 baris lembut GXP di bawah Harga DIHAPUS (pindah: /start ringkas)",
       "✦ GSuite X Payment (Pre-Order) bisa dipesan kapan saja, "
       "akun dikirim begitu siap." not in text)
