@@ -357,9 +357,9 @@ check("D2 tanpa helper channel, approve tetap jalan (NameError dilewati)",
 tg_calls.clear()
 b.handle_callback(user_query(USER2, "testimoni"))
 _t, _kb = last_edit_text()
-check("D3 testimoni terbit tampil di layar pengguna lain",
+check("D3 testimoni terbit tampil di layar pengguna lain, username disensor",
       _t is not None and "Akun langsung aktif, harga bersahabat." in _t
-      and "@u111001" in _t,
+      and "@u1***1" in _t and "@u111001" not in _t,
       "got %r" % (_t,))
 # helper channel dipasang (simulasi pekerja lain) -> post dipanggil
 reset_files()
@@ -486,6 +486,29 @@ check("H1 layar tampil 5 terbaru: nomor 2-6 ada, nomor 1 tidak ada",
       "got %r" % (_t,))
 check("H2 keenam testimoni tetap tersimpan (hanya tampilan dibatasi 5)",
       len(b._load_testimonials().get("items") or []) == 6)
+
+# ================= J. username disensor di layar publik =================
+# Sendy, 8 Des 2026: username jangan tampil utuh di layar testimoni,
+# pakai sensor supaya data pengguna tidak bocor. Username utuh tetap
+# tersimpan di file dan tetap terlihat di notif admin (C5 tidak berubah).
+check("J1 mask panjang: sendycrypto -> se***o",
+      b._mask_username("sendycrypto") == "se***o")
+check("J2 mask pendek 3 huruf: abc -> a***",
+      b._mask_username("abc") == "a***")
+check("J3 mask 2 huruf: u1 -> u***",
+      b._mask_username("u1") == "u***")
+check("J4 mask kosong -> string kosong",
+      b._mask_username("") == "" and b._mask_username(None) == "")
+reset_files()
+install_stubs()
+_tid = submit_and_get_id(USER1, "Testimoni sensor, cek layar.")
+approve_id(_tid)
+tg_calls.clear()
+b.handle_callback(user_query(USER2, "testimoni"))
+_t, _kb = last_edit_text()
+check("J5 layar publik: sensor tampil, username utuh tidak bocor",
+      _t is not None and "@u1***1" in _t and "u111001" not in _t,
+      "got %r" % (_t,))
 
 # ================= I. file lain tidak berubah =================
 reset_files()
