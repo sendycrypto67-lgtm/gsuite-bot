@@ -199,6 +199,15 @@ PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
 # naiknya katalog adalah bukti supplier restock. Kalau katalog tidak naik,
 # batas tetap berlaku selamanya sampai salah satu dari dua itu terjadi.
 STOCK_CEILING_FILE = os.path.join(BASE_DIR, "stock_ceiling.json")
+# Batas stok belajar PER DOMAIN (Sendy, 7 Des 2026 12:24 WIB): stok
+# supplier terpecah per domain — total katalog 645 bisa terlihat
+# melimpah padahal satu domain cuma punya 5 (order -009, haranasX,
+# 1 Hari x50 di galrut.com: "tersedia 5", sementara kaelhub22 order
+# yang sama lolos karena domainnya otomatis -> geieml.my.id).
+# Angka "tersedia N" dari error yang menyebut satu domain dicatat
+# di sini (bukan sebagai batas tipe — aturan 6 Des 2026 18:28 WIB
+# tetap: domain lain bisa jadi masih ready).
+DOMAIN_CAP_FILE = os.path.join(BASE_DIR, "domain_caps.json")
 FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
 PREFS_FILE = os.path.join(BASE_DIR, "prefs.json")
@@ -5041,6 +5050,14 @@ def pay_with_balance(chat_id, order_id):
                 _balance_short = _resolved is not None
             else:
                 _balance_short = False
+            # 7 Des 2026: domain yang dikunci pembeli sudah terbukti
+            # kering untuk jumlah ini -> jalankan jalur maintenance
+            # yang sama (popup + layar order Habis + Pre-Order).
+            if _resolved is not None and _domain_cap_blocks(
+                    order.get("product"), _resolved, order.get("domain"),
+                    _qty):
+                _resolved = None
+                _balance_short = False
             if _resolved is not None:
                 if _switched:
                     order["tipe"] = _resolved
@@ -5884,6 +5901,98 @@ def clear_stock_ceiling(product_id, tipe=None):
         _save_stock_ceiling(data)
 
 
+# ---------------- Batas stok belajar per domain ----------------
+# Cerminan batas tipe (stock_ceiling.json), tapi kuncinya
+# produk:tipe:domain. Dipelajari dari error MM yang menyebut satu
+# domain ("di galrut.com tidak cukup (tersedia 5)"): angka itu hanya
+# stok domain itu, jadi gerbang bayar menahan order yang MENGUNCI
+# domain itu saja; pembeli domain otomatis tidak kena. Kedaluwarsa
+# 12 jam seperti batas tipe; order berhasil di domain itu menghapusnya.
+DOMAIN_CAP_TTL = 12 * 3600
+_DOMAIN_CAP_CACHE = {"at": 0, "data": {}}
+_DOMAIN_CAP_LOCK = threading.Lock()
+
+
+def _domain_cap_key(product_id, tipe, domain):
+    return "%s:%s:%s" % (product_id, tipe or "", (domain or "").lower())
+
+
+def load_domain_caps():
+    now = time.time()
+    with _DOMAIN_CAP_LOCK:
+        if now - _DOMAIN_CAP_CACHE["at"] < 30:
+            return dict(_DOMAIN_CAP_CACHE["data"])
+    data = _load_json(DOMAIN_CAP_FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    with _DOMAIN_CAP_LOCK:
+        _DOMAIN_CAP_CACHE["at"] = time.time()
+        _DOMAIN_CAP_CACHE["data"] = data
+    return dict(data)
+
+
+def _save_domain_caps(data):
+    _save_json(DOMAIN_CAP_FILE, data)
+    with _DOMAIN_CAP_LOCK:
+        _DOMAIN_CAP_CACHE["at"] = time.time()
+        _DOMAIN_CAP_CACHE["data"] = dict(data)
+
+
+def record_domain_cap(product_id, tipe, domain, n):
+    """Simpan angka 'tersedia N' dari MM sebagai batas domain itu."""
+    if not product_id or not domain or n is None:
+        return
+    data = load_domain_caps()
+    data[_domain_cap_key(product_id, tipe, domain)] = {
+        "n": int(n), "at": int(time.time())}
+    _save_domain_caps(data)
+    log("batas domain %s = %s (dari MM)" % (
+        _domain_cap_key(product_id, tipe, domain), n))
+
+
+def get_domain_cap(product_id, tipe, domain):
+    """Batas domain yang masih berlaku, atau None kalau tidak ada/basi."""
+    if not product_id or not domain:
+        return None
+    entry = load_domain_caps().get(_domain_cap_key(product_id, tipe, domain))
+    if not entry or entry.get("n") is None or entry.get("at") is None:
+        return None
+    try:
+        if int(time.time()) - int(entry["at"]) > DOMAIN_CAP_TTL:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return int(entry["n"])
+
+
+def clear_domain_cap(product_id, tipe, domain):
+    """Hapus batas domain (order produk+tipe itu berhasil di domain itu)."""
+    if not product_id or not domain:
+        return
+    data = load_domain_caps()
+    key = _domain_cap_key(product_id, tipe, domain)
+    if key in data:
+        del data[key]
+        _save_domain_caps(data)
+
+
+def _domain_cap_blocks(product_id, tipe, domain, qty):
+    """True kalau domain yang dikunci pembeli sudah terbukti tidak
+    cukup untuk jumlah ini (batas belajar per domain masih segar).
+    Domain otomatis / produk non-Regular / tanpa batas -> False."""
+    if not domain or domain in ("", "otomatis"):
+        return False
+    if product_id not in PO_REGULAR_PRODUCTS:
+        return False
+    cap = get_domain_cap(product_id, tipe, domain)
+    if cap is None:
+        return False
+    try:
+        return int(qty or 0) > int(cap)
+    except (TypeError, ValueError):
+        return False
+
+
 def _is_mm_out_of_stock(code, msg):
     """True kalau error MM berarti stok tidak cukup (Pengaman
     Maintenance, Sendy 6 Des 2026 01:57 WIB). Pengenalan
@@ -5923,8 +6032,15 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
         return
     dom = _mm_shortage_domain(msg)
     if dom:
+        # 7 Des 2026 12:24 WIB (order -009): kekurangan di SATU domain
+        # tetap dicatat — sebagai batas DOMAIN itu saja, bukan batas
+        # tipe. Gerbang bayar menahan order yang mengunci domain itu;
+        # pembeli domain otomatis dan domain lain tidak kena.
         log("batas stok TIDAK dicatat: kekurangan hanya di domain %s "
             "(bukan seluruh tipe)" % dom)
+        _dom_n = _parse_available_count(msg)
+        record_domain_cap(product_id, tipe, dom,
+                          _dom_n if _dom_n is not None else 0)
         return
     n = _parse_available_count(msg)
     # Audit mendalam 7 Des 2026, #8: out_of_stock TANPA angka
@@ -11356,6 +11472,55 @@ def _convert_paid_to_po(order):
     return True
 
 
+def _maybe_offer_domain_switch(order, code="", msg=""):
+    """Tawarkan pindah domain ke pembeli yang PO-nya macet karena
+    domain pilihannya kering (Sendy, 7 Des 2026 12:24 WIB: "Coba chat
+    via bot arahkan pembeli untuk beli domain lain. Jika mau makan
+    syukurlah. Tapi jika tetep ngotot gapapa.").
+    Dikirim SATU kali per order, hanya kalau error supplier menyebut
+    domain yang dikunci pembeli itu. Pembeli yang memilih Otomatis
+    langsung dilayani sapuan berikutnya; yang memilih tetap tunggu
+    tidak ditawari lagi (flag domain_offer_declined). Balik True kalau
+    tawaran terkirim."""
+    order_id = order.get("order_id")
+    if not order_id:
+        return False
+    fresh = find_order(load_orders(), order_id)
+    if not fresh or fresh.get("status") != "preorder_waiting" \
+            or not fresh.get("po_regular"):
+        return False
+    if fresh.get("domain_offer_sent") or fresh.get("domain_offer_declined"):
+        return False
+    domain = fresh.get("domain")
+    if not domain or domain in ("", "otomatis"):
+        return False
+    _err = "%s %s" % (code or "", msg or fresh.get("api_error") or "")
+    dom = _mm_shortage_domain(_err)
+    if not dom or dom.lower() != str(domain).lower():
+        return False
+    n = _parse_available_count(_err)
+    qty = fresh.get("quantity") or 0
+    _tersedia = (" (tersedia %s di sana)" % n) if n is not None else ""
+    send_message(
+        fresh["buyer_chat_id"],
+        "Domain %s yang kamu pilih sedang habis untuk pesanan %s akun "
+        "ini%s. Biar akun cepat dikirim, mau pindah ke Otomatis? Bot "
+        "pilihkan domain lain yang stoknya cukup. Kalau tetap mau "
+        "%s, pesananmu tetap antre sampai domain itu restock." % (
+            domain, qty, _tersedia, domain),
+        reply_markup=inline_keyboard([
+            [("🔄 Ganti ke Otomatis",
+              "po_domain:auto:%s" % order_id, "success")],
+            [("⏳ Tetap tunggu %s" % domain,
+              "po_domain:keep:%s" % order_id, "primary")],
+        ]))
+    fresh["domain_offer_sent"] = True
+    save_one_order(fresh)
+    log("tawaran pindah domain dikirim ke pembeli order %s (domain %s)"
+        % (order_id, domain))
+    return True
+
+
 def _po_back_to_waiting(order, reason=""):
     """Kembalikan order PO ke antrean (preorder_waiting) setelah upaya
     fulfill gagal karena stok/saldo — JANGAN dikredit (uang pembeli
@@ -11876,6 +12041,12 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
                 _po_prod, qty, _selected_tipe, _po_bal, strict=True)
             if _switched_from:
                 _switch_line = _tipe_switch_line(_switched_from)
+            # 7 Des 2026: domain yang dikunci pembeli sudah terbukti
+            # kering untuk jumlah ini -> layar tampil Habis + Pre-Order.
+            if (_resolved_tipe is not None and _domain_cap_blocks(
+                    _po_pid, _resolved_tipe, prefs.get("domain"), qty)):
+                _resolved_tipe = None
+                _switch_line = None
             if ((_po_prod.get("stock") or 0) < qty
                     or _resolved_tipe is None):
                 _po_mode = True
@@ -12449,6 +12620,14 @@ def show_dynamic_qris(chat_id, order, orders):
                 _resolved, _switched = _resolve_tipe(
                     product, quantity, order.get("tipe") or "urut", _free,
                     strict=_check_strict)
+                # 7 Des 2026: domain yang dikunci pembeli sudah
+                # terbukti kering untuk jumlah ini -> jalankan jalur
+                # maintenance yang sama (popup + layar order Habis).
+                if _resolved is not None and _domain_cap_blocks(
+                        product_id, _resolved, order.get("domain"),
+                        quantity):
+                    _resolved = None
+                    _switched = None
                 if _resolved is not None:
                     if _switched:
                         order["tipe"] = _resolved
@@ -12894,6 +13073,14 @@ def show_static_qris(chat_id, order, orders):
                 _resolved, _switched = _resolve_tipe(
                     _product, quantity, order.get("tipe") or "urut", _free,
                     strict=True)
+                # 7 Des 2026: domain yang dikunci pembeli sudah
+                # terbukti kering untuk jumlah ini -> jalankan jalur
+                # maintenance yang sama (popup + layar order Habis).
+                if _resolved is not None and _domain_cap_blocks(
+                        order.get("product"), _resolved,
+                        order.get("domain"), quantity):
+                    _resolved = None
+                    _switched = None
                 if _resolved is None:
                     _answer_maintenance_popup(
                         _product.get("name") or product_name)
@@ -13434,6 +13621,15 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
                              - po_committed_modal(before_created_at=int(time.time())))
                 _resolved_tipe, _switched_from = _resolve_tipe(
                     product, quantity, _selected_tipe, _live9, strict=True)
+        # 7 Des 2026: domain yang dikunci pembeli sudah terbukti
+        # kering untuk jumlah ini -> perlakukan seperti kedua tipe
+        # habis (popup + layar order Habis + Pre-Order). PO yang
+        # dibuat sengaja tetap lolos (pembeli memang mau antre).
+        if (_resolved_tipe is not None and _domain_cap_blocks(
+                product_id, _resolved_tipe,
+                prefs.get("domain") or "otomatis", quantity)):
+            _resolved_tipe = None
+            _switched_from = None
         if _resolved_tipe is None:
             if _is_po_regular:
                 pass  # PO: kedua tipe habis, tetap antre
@@ -14567,6 +14763,9 @@ def _fulfill_paid_order_inner(order_id, source):
             note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"),
                                  product.get("raw_stock") if product else None)
             _po_back_to_waiting(order, "%s %s" % (code, msg))
+            # 7 Des 2026: kalau macetnya karena domain pilihan pembeli
+            # yang kering, tawarkan pindah ke Otomatis (satu kali).
+            _maybe_offer_domain_switch(order, code, msg)
             fade_order_admin_msgs(order)
             return
         order["status"] = "failed_api"
@@ -14623,6 +14822,9 @@ def _fulfill_paid_order_inner(order_id, source):
             if (not _is_po and order.get("product") in PO_REGULAR_PRODUCTS
                     and _is_mm_out_of_stock(code, msg)):
                 _convert_paid_to_po(order)
+                # 7 Des 2026: kalau gagalnya karena domain pilihan
+                # pembeli yang kering, tawarkan pindah ke Otomatis.
+                _maybe_offer_domain_switch(order, code, msg)
                 fade_order_admin_msgs(order)
                 return
             _refund_balance_order_terminal(order, "%s %s" % (code, msg))
@@ -14726,6 +14928,11 @@ def _fulfill_paid_order_inner(order_id, source):
         # Order berhasil dibuat: katalog terbukti benar, hapus batas
         # stok belajar produk ini (Sendy 4 Des 2026).
         clear_stock_ceiling(order.get("product"), order.get("tipe"))
+        # 7 Des 2026: order berhasil di domain ini membuktikan batas
+        # domain itu sudah basi — hapus supaya pembeli berikutnya
+        # dengan domain yang sama tidak ditahan sia-sia.
+        clear_domain_cap(order.get("product"), order.get("tipe"),
+                         order.get("domain_final") or order.get("domain"))
         # KREDIT PARSIAL DOMPET: akun yang gagal dibuat supplier
         # masuk ke dompet pembeli (harga jual per akun); akun
         # yang jadi tetap dikirim seperti biasa.
@@ -15796,6 +16003,69 @@ def handle_callback(query):
         if message_id:
             delete_message(chat_id, message_id)
         send_message(chat_id, "Oke, pre-order kamu tetap antre. Begitu stok kembali, akun langsung dikirim.")
+        return
+    if data.startswith("po_domain:auto:"):
+        # Pembeli mau pindah ke Otomatis (tawaran 7 Des 2026): ganti
+        # domain order jadi otomatis, sapuan berikut buatkan akun dari
+        # domain lain yang stoknya cukup. Cek + ganti dalam satu
+        # DATA_LOCK seperti po_cancel_yes, supaya tidak balapan dengan
+        # klaim fulfill sapuan.
+        order_id = data.split(":", 2)[2]
+        _switched = None  # None = berhasil; "gone" / "done"
+        _old_domain = None
+        with DATA_LOCK:
+            orders = load_orders()
+            order = find_order(orders, order_id)
+            if not order or order.get("buyer_chat_id") != chat_id:
+                _switched = "gone"
+            elif order.get("status") != "preorder_waiting" or not order.get("po_regular"):
+                _switched = "done"
+            else:
+                _old_domain = order.get("domain")
+                order["domain_original"] = _old_domain
+                order["domain"] = "otomatis"
+                order["domain_switched"] = True
+                save_one_order(order)
+        if _switched == "gone":
+            return
+        if _switched == "done":
+            send_message(chat_id, "Pre-order ini sudah selesai, tidak perlu ganti domain lagi.")
+            return
+        if message_id:
+            edit_message(chat_id, message_id,
+                         "Siap, domain diganti ke Otomatis. Bot coba lagi sebentar lagi, akun dikirim begitu dapat dari domain lain.")
+        else:
+            send_message(chat_id, "Siap, domain diganti ke Otomatis. Bot coba lagi sebentar lagi, akun dikirim begitu dapat dari domain lain.")
+        log("pembeli order %s pindah domain %s -> otomatis (tawaran diterima)"
+            % (order_id, _old_domain))
+        return
+    if data.startswith("po_domain:keep:"):
+        # Pembeli tetap mau domain pilihannya: tandai supaya tidak
+        # ditawari lagi, PO tetap antre seperti biasa.
+        order_id = data.split(":", 2)[2]
+        _kept = None
+        _keep_domain = None
+        with DATA_LOCK:
+            orders = load_orders()
+            order = find_order(orders, order_id)
+            if not order or order.get("buyer_chat_id") != chat_id:
+                _kept = "gone"
+            elif order.get("status") != "preorder_waiting" or not order.get("po_regular"):
+                _kept = "done"
+            else:
+                _keep_domain = order.get("domain")
+                order["domain_offer_declined"] = True
+                save_one_order(order)
+        if _kept == "gone":
+            return
+        if _kept == "done":
+            send_message(chat_id, "Pre-order ini sudah selesai.")
+            return
+        if message_id:
+            edit_message(chat_id, message_id,
+                         "Siap, tetap tunggu %s. Pesananmu tetap antre, bot kabari begitu akun dikirim." % (_keep_domain or "domain pilihanmu"))
+        else:
+            send_message(chat_id, "Siap, tetap tunggu %s. Pesananmu tetap antre, bot kabari begitu akun dikirim." % (_keep_domain or "domain pilihanmu"))
         return
     if data.startswith("pay:auto_paused:"):
         # Sendy 1 Des 2026: tombol QRIS Otomatis tetap tampil walau
