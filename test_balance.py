@@ -749,6 +749,65 @@ check("J8: semua gerbang lolos -> bayar-saldo jalan",
       and b.get_user_balance(CHAT) == 5490
       and store_o["ORD-J8"]["status"] == "awaiting_admin",
       repr((b.get_user_balance(CHAT), store_o["ORD-J8"])))
+# ================= K. bonus top up (Sendy, 9 Des 2026) =================
+# Ambang: >=200rb +5%, >=500rb +7%, di bawah itu 0. Bonus dikredit
+# atomik bersama pokok di _credit_topup, tercatat bonus_credited.
+reset_all()
+check("K1: bonus 0 di bawah ambang, 5% di 200rb, 7% di 500rb",
+      b.topup_bonus(100000) == 0 and b.topup_bonus(199999) == 0
+      and b.topup_bonus(200000) == 10000 and b.topup_bonus(500000) == 35000
+      and b.topup_bonus(1000000) == 70000,
+      repr([b.topup_bonus(a) for a in (100000, 199999, 200000, 500000)]))
+
+
+def _topup_k(tid, amount):
+    t = {"topup_id": tid, "buyer_chat_id": CHAT, "buyer_username": "tester",
+         "amount": amount, "status": "awaiting_karuhun",
+         "karuhun_amount": amount + 50, "karuhun_token": "TOK-" + tid,
+         "created_at": int(time.time()), "karuhun_expired_at": int(time.time()) + 900}
+    store_t[tid] = dict(t)
+    return t
+
+
+def _buyer_topup_dm():
+    dms = [t for c, t in sent if c == CHAT and "Top up berhasil" in t]
+    return dms[-1] if dms else ""
+
+
+reset_all()
+sent.clear()
+check("K2: topup 200rb -> saldo 210rb, bonus_credited 10000",
+      b._credit_topup(_topup_k("TP-K2", 200000), "TX-K2") is True
+      and b.get_user_balance(CHAT) == 210000
+      and store_t["TP-K2"].get("bonus_credited") == 10000
+      and store_t["TP-K2"]["status"] == "done",
+      repr((b.get_user_balance(CHAT), store_t.get("TP-K2"))))
+check("K3: DM sukses sebut bonus Rp10.000",
+      "bonus Rp10.000" in _buyer_topup_dm(), repr(_buyer_topup_dm()))
+check("K4: txid sama lagi -> tidak kredit 2x (pokok+bonus tepat 1x)",
+      b._credit_topup(store_t["TP-K2"], "TX-K2") is False
+      and b.get_user_balance(CHAT) == 210000,
+      repr(b.get_user_balance(CHAT)))
+check("K5: topup 500rb -> +535rb, bonus 35000",
+      b._credit_topup(_topup_k("TP-K5", 500000), "TX-K5") is True
+      and b.get_user_balance(CHAT) == 745000
+      and store_t["TP-K5"].get("bonus_credited") == 35000,
+      repr(b.get_user_balance(CHAT)))
+check("K6: topup 100rb di bawah ambang -> +100rb, bonus 0",
+      b._credit_topup(_topup_k("TP-K6", 100000), "TX-K6") is True
+      and b.get_user_balance(CHAT) == 845000
+      and store_t["TP-K6"].get("bonus_credited") == 0
+      and "bonus" not in _buyer_topup_dm(),
+      repr((b.get_user_balance(CHAT), _buyer_topup_dm())))
+check("K7: topup gagal (nominal 0) -> False, saldo tidak berubah, tanpa bonus",
+      b._credit_topup(_topup_k("TP-K7", 0), "TX-K7") is False
+      and b.get_user_balance(CHAT) == 845000,
+      repr(b.get_user_balance(CHAT)))
+check("K8: topup 200rb beda txid -> kredit lagi (+210rb)",
+      b._credit_topup(_topup_k("TP-K8", 200000), "TX-K8") is True
+      and b.get_user_balance(CHAT) == 1055000,
+      repr(b.get_user_balance(CHAT)))
+
 if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
 b.STOCK_CEILING_FILE = _ORIG_CEIL_FILE
