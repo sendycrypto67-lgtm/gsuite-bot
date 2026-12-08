@@ -44,27 +44,27 @@ TAMPILAN (UI baru 29 Nov 2026, API_EXPLORATION_20261129.md):
   - History: 10 transaksi terakhir (ID, tanggal, total, status).
   - Refresh Stock: edit caption /start dengan stok live terbaru.
 
-SELL PRICES DECIDED BY SENDY 6 DEC 2026 (profit EXACTLY Rp50.000 per
-Rp100.000 modal; total cost = modal x 1.082; sell = modal x 1.582):
+SELL PRICES DECIDED BY SENDY 6 DEC 2026, RAISED 9 DEC 2026 (profit
+AT LEAST Rp50.000 per Rp100.000 modal; total cost = modal x 1.082;
+accounts per Rp100.000 modal = 100000 // modal, rounded down):
   - Regular 1 Hari Rp240/account (modal 150, cost 162, profit 78).
   - Regular 3 Hari Rp560/account (modal 350, cost 379, profit 181).
-  - Regular 7 Hari Rp870/account (modal 550, cost 595, profit 275).
+  - Regular 7 Hari Rp880/account (modal 550, cost 595, profit 285).
   - Hotmail Rp1.270/account (modal 800, cost 866, profit 404, min 200).
   - YouTube B 35 Hari: sell Rp2.100/account (modal 2.000) but the
     supplier has it under maintenance, so it is NOT sold until it is
     available again.
-  - GSuite X Payment GPY (Pre-Order, Sendy 3 Dec 2026; new prices
-    Sendy 6 Dec 2026): list Rp1.580/account, promo Rp1.350/account
-    (save 15%) Friday-Sunday (modal 1.000, profit 498 list /
-    350 promo, min 20). Pre-order: balance is charged up front, the
+  - GSuite X Payment GPY (Pre-Order, Sendy 3 Dec 2026; list raised
+    9 Dec 2026): FLAT list Rp1.590/account every day (modal 1.000,
+    profit 590, min 20). The Friday-Sunday promo Rp1.350 was REMOVED
+    9 Dec 2026 (Sendy: hapus semua jalur di bawah Rp50.000 untung
+    per Rp100.000 modal). Pre-order: balance is charged up front, the
     supplier admin sends the accounts once they are ready.
-  - OLD PRICES (grandfathered tier, only users whose wallet balance
-    was >= Rp200 when the new prices were deployed): 1 Hari Rp200,
-    3 Hari Rp470, 7 Hari Rp800, Hotmail Rp1.050, GXP list Rp1.500 —
-    PLUS the 7% topup fee on modal as before. The new tier does NOT
-    pay the 7% fee (the topup cost is already inside the sell price).
-    Once the balance drops below Rp200, the user moves to the new
-    prices and never goes back (see price_tier.json).
+  - OLD PRICES (grandfathered tier: 1 Hari Rp200, 3 Hari Rp470,
+    7 Hari Rp800, Hotmail Rp1.050, GXP list Rp1.500, PLUS 7% topup
+    fee) were REMOVED 9 Dec 2026 (Sendy: hapus semua jalur di bawah
+    Rp50.000). All new orders use the prices above; old orders keep
+    their frozen price_tier="old" + price (never repriced).
   Harga MODAL supplier TIDAK PERNAH tampil ke pembeli, hanya admin yang
   melihatnya di pesan konfirmasi. Teks internal tidak ada di pesan pembeli.
 
@@ -219,37 +219,25 @@ LOG_FILE = os.path.join(BASE_DIR, "gsuite_bot.log")
 MM_BASE = "https://apimmprojectgsuite.my.id/api/v1"
 PRODUCTS_URL = MM_BASE + "/products"
 
-# ---------- SELL PRICES (DECIDED BY SENDY 6 DEC 2026: profit EXACTLY
-# Rp50.000 per Rp100.000 modal) ----------
+# ---------- SELL PRICES (DECIDED BY SENDY 6 DEC 2026, RAISED 9 DEC
+# 2026: profit AT LEAST Rp50.000 per Rp100.000 modal) ----------
 # Formula: a Rp100.000 deposit incurs all fees (MM topup 6% + Rp1.000)
-# so it costs Rp108.200; profit Rp50.000; sell Rp158.200 per Rp100.000
-# modal. Factors: total cost = modal x 1.082; sell price = modal x 1.582,
-# rounded to the nearest Rp10. The 7% topup fee that used to be charged
-# to the buyer on top of the sell price is ALREADY INSIDE the new prices
-# (new tier). The live modal price is read from GET /products but NEVER
-# shown to buyers.
-# Two tiers (Sendy 6 Dec 2026): NEW = prices below (default, all new
-# users + old users whose balance is already below Rp200); OLD = 29 Nov
-# 2026 prices + 7% fee (only grandfathered users whose balance is still
-# >= Rp200 when the new prices are deployed; once they move to the new
-# tier, they never go back). See price_tier.json + user_price_tier.
+# so it costs Rp108.200; profit per Rp100.000 modal = (100000 // modal)
+# accounts x sell price - Rp108.200 (accounts rounded down). The 7%
+# topup fee that used to be charged to the buyer on top of the sell
+# price is ALREADY INSIDE the prices below. The live modal price is
+# read from GET /products but NEVER shown to buyers.
+# ONE flat price per product (Sendy 9 Dec 2026: hapus semua jalur di
+# bawah Rp50.000). The grandfathered OLD tier (29 Nov 2026 prices +
+# 7% fee) was REMOVED the same day; old orders keep their frozen
+# price_tier="old" + price and are never repriced.
 SELL_PRICE_PER_ACCOUNT = {
     "regular_1d": 240,      # jual 240/akun (modal 150, biaya 162, untung 78)
     "regular_3d": 560,      # jual 560/akun (modal 350, biaya 379, untung 181)
-    "regular_7d": 870,      # jual 870/akun (modal 550, biaya 595, untung 275)
+    "regular_7d": 880,      # jual 880/akun (modal 550, biaya 595, untung 285)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
     "hotmail": 1270,        # jual 1270/akun (modal 800, biaya 866, untung 404)
-    "gxp_gpy": 1580,        # jual 1580/akun LIST (modal 1000, biaya 1082, untung 498)
-}
-# OLD prices (29 Nov 2026) — grandfathered tier only. NEVER use directly
-# except through tier_sell_price() / sell_price_for_user().
-SELL_PRICE_PER_ACCOUNT_OLD = {
-    "regular_1d": 200,      # jual 200/akun (modal 150, untung 50, 33,3%)
-    "regular_3d": 470,      # jual 470/akun (modal 350, untung 120, 34,3%)
-    "regular_7d": 800,      # jual 800/akun (modal 550, untung 250, 45,5%)
-    "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
-    "hotmail": 1050,        # jual 1050/akun (modal 800, untung 250, 31,2%)
-    "gxp_gpy": 1500,        # jual 1500/akun LIST (modal 1000, untung 500)
+    "gxp_gpy": 1590,        # jual 1590/akun FLAT (modal 1000, biaya 1082, untung 508)
 }
 # Modal per account (Rp) from the MM catalog — used ONLY to compute the
 # wallet reserve (worst-case modal equivalent). Order billing uses the
@@ -258,143 +246,44 @@ MODAL_PER_ACCOUNT = {
     "regular_1d": 150, "regular_3d": 350, "regular_7d": 550,
     "youtube_b_35d": 2000, "hotmail": 800, "gxp_gpy": 1000,
 }
-# GSuite X Payment GPY — dynamic price per WIB day (Sendy 5 Dec 2026,
-# GXP push; list raised 6 Dec 2026 with the new prices): list NEW Rp1.580,
-# list OLD Rp1.500; promo Rp1.350 (save 10% old / 15% new) ONLY
-# Friday-Saturday-Sunday, UNCHANGED in both tiers.
-# SELL_PRICE_PER_ACCOUNT above stores the NEW tier LIST price; the price
+# GSuite X Payment GPY — FLAT list price every day (Sendy 9 Dec 2026:
+# promo Rp1.350 Jumat-Minggu DIHAPUS, list naik Rp1.580 -> Rp1.590).
+# SELL_PRICE_PER_ACCOUNT above stores the same flat price; the price
 # actually charged always goes through gxp_sell_price()
-# (sell_price_for_user) so the promo follows the WIB day + tier.
-GXP_LIST_PRICE = 1580
-GXP_LIST_PRICE_OLD = 1500
-GXP_PROMO_PRICE = 1350
-GXP_PROMO_WEEKDAYS = (4, 5, 6)  # Fri, Sat, Sun (Python weekday, Mon=0)
+# (sell_price_for_user).
+GXP_LIST_PRICE = 1590
 
 
-# ---------- PRICE TIER / GRANDFATHERING (Sendy 6 Dec 2026) ----------
-# File price_tier.json next to the bot (snapshot written at deploy time
-# from the live balances.json — whoever deploys writes it):
-#   {"grandfathered": {"<chat_id>": true, ...},
-#    "flipped": {"<chat_id>": true, ...}}
-# grandfathered = wallet balance >= Rp200 when the new prices deployed.
-# flipped = already moved to the new tier (permanent, never goes back).
-# Missing/empty/corrupt file = nobody is grandfathered (all new).
-PRICE_TIER_FILE = os.path.join(BASE_DIR, "price_tier.json")
-GRANDFATHERED_MIN_BALANCE = 200
-
-
-def _load_price_tier():
-    """Load price_tier.json; tolerates a missing/empty/corrupt file."""
-    d = _load_json(PRICE_TIER_FILE, {})
-    if not isinstance(d, dict):
-        return {"grandfathered": {}, "flipped": {}}
-    if not isinstance(d.get("grandfathered"), dict):
-        d["grandfathered"] = {}
-    if not isinstance(d.get("flipped"), dict):
-        d["flipped"] = {}
-    return d
-
-
-def _save_price_tier(data):
-    _save_json(PRICE_TIER_FILE, data)
-
-
-def _price_tier_no_flip(chat_id):
-    """Price tier WITHOUT side effects (for admin / read-only screens):
-    'old' if grandfathered, not flipped, and balance >= 200;
-    otherwise 'new'."""
-    try:
-        tier = _load_price_tier()
-        key = str(chat_id)
-        if key in (tier.get("flipped") or {}):
-            return "new"
-        if key not in (tier.get("grandfathered") or {}):
-            return "new"
-        return "old" if get_user_balance(chat_id) >= GRANDFATHERED_MIN_BALANCE else "new"
-    except Exception:
-        return "new"
-
-
-def user_price_tier(chat_id):
-    """User price tier ('old'/'new'). Grandfathered + current wallet
-    balance >= Rp200 -> 'old'. Once the balance drops below Rp200, the
-    user flips permanently to 'new' (stored in price_tier.json, never
-    flips back even after topping up again). Exactly Rp200 is still 'old'."""
-    try:
-        tier = _load_price_tier()
-        key = str(chat_id)
-        if key in (tier.get("flipped") or {}):
-            return "new"
-        if key not in (tier.get("grandfathered") or {}):
-            return "new"
-        if get_user_balance(chat_id) >= GRANDFATHERED_MIN_BALANCE:
-            return "old"
-        flipped = tier.setdefault("flipped", {})
-        flipped[key] = True
-        _save_price_tier(tier)
-        return "new"
-    except Exception:
-        return "new"
-
-
-def tier_sell_price(product_id, tier):
-    """LIST sell price per account of this product in this tier
-    ('old'/'new'). GXP: the LIST price (the day promo lives in
-    gxp_sell_price, not here). None if the product has no sell price."""
-    table = SELL_PRICE_PER_ACCOUNT_OLD if tier == "old" else SELL_PRICE_PER_ACCOUNT
-    return table.get(product_id)
+def tier_sell_price(product_id, tier=None):
+    """LIST sell price per account of this product (one flat price for
+    all users since 9 Dec 2026; the grandfathered tier was removed
+    9 Dec 2026 atas kata Sendy. The tier argument is kept for callers
+    and ignored). GXP: the flat list price. None if the product has
+    no sell price."""
+    return SELL_PRICE_PER_ACCOUNT.get(product_id)
 
 
 def _hemat_vs_1d(sell_n, n, sell_1):
     """Save percent of an n-day duration vs n x the 1 Hari price, rounded:
-    3 Hari old 22% / new 22%; 7 Hari old 43% / new 48%."""
+    3 Hari 22%; 7 Hari 48% (harga 9 Des 2026: 880 vs 7x240=1680)."""
     base = n * (sell_1 or 0)
     if not base:
         return 0
     return round((base - (sell_n or 0)) * 100 / base)
 
 
-def gxp_promo_day(epoch=None):
-    """True kalau hari WIB ini hari promo GXP (Jumat/Sabtu/Minggu)."""
-    t = time.gmtime((time.time() if epoch is None else epoch) + WIB_OFFSET)
-    return t.tm_wday in GXP_PROMO_WEEKDAYS
-
-
 def gxp_sell_price(epoch=None, chat_id=None, tier=None):
-    """GXP sell price per account today (WIB): promo Rp1.350 on
-    Friday-Sunday (both tiers), list Rp1.580 (new) / Rp1.500 (old)
-    Monday-Thursday. tier=None -> the chat_id user's tier (None -> new)."""
-    if tier is None:
-        tier = user_price_tier(chat_id) if chat_id is not None else "new"
-    lst = GXP_LIST_PRICE_OLD if tier == "old" else GXP_LIST_PRICE
-    return GXP_PROMO_PRICE if gxp_promo_day(epoch) else lst
-
-
-def gxp_hemat_pct(tier):
-    """GXP promo save percent vs this tier's list, rounded: old 10%,
-    new 15%. COMPUTED from the prices, never hardcoded."""
-    lst = GXP_LIST_PRICE_OLD if tier == "old" else GXP_LIST_PRICE
-    return round((lst - GXP_PROMO_PRICE) * 100 / lst)
+    """GXP sell price per account: FLAT list Rp1.590 every day since
+    9 Dec 2026 (promo Rp1.350 Jumat-Minggu dihapus atas kata Sendy).
+    The arguments are kept for callers and ignored."""
+    return GXP_LIST_PRICE
 
 
 def gxp_price_line(epoch=None, chat_id=None, tier=None):
-    """GXP price line for the welcome menu (Sendy 5 Dec 2026): ONE ⭐
-    at the start, after 🏷 (used to be ⭐⭐⭐ at the end, removed 5 Dec
-    12:48 WIB with Sendy's approval in the main chat). Promo days show
-    the list struck through + the promo price (save computed from the
-    tier); normal days show the plain list price.
-    New-tier promo-day format: "◈ 🏷 ⭐ GSuite X Payment GPY: Rp1.580 Rp1.350 (hemat 15%)
-    (Pre-Order)" — in HTML: list struck <s>, promo bold.
-    tier=None -> the chat_id user's tier (None -> new)."""
-    if tier is None:
-        tier = user_price_tier(chat_id) if chat_id is not None else "new"
-    lst = GXP_LIST_PRICE_OLD if tier == "old" else GXP_LIST_PRICE
-    if gxp_promo_day(epoch):
-        return ("◈ 🏷 ⭐ GSuite X Payment GPY: <s>%s</s> "
-                "<b>%s <i>(hemat %d%%)</i></b> (Pre-Order)"
-                % (rp(lst), rp(GXP_PROMO_PRICE), gxp_hemat_pct(tier)))
+    """GXP price line for the welcome menu: plain flat list price.
+    The arguments are kept for callers and ignored."""
     return ("◈ 🏷 ⭐ GSuite X Payment GPY: <b>%s</b> "
-            "(Pre-Order)" % rp(lst))
+            "(Pre-Order)" % rp(GXP_LIST_PRICE))
 # Jumlah akun yang ditawarkan saat Order (ikut bot MM GSuite):
 # GSuite: 10/20/50/100/200/300/500 (default 50, min 10). Hotmail: 200/500 (min 200).
 # Jumlah ketik manual ditolak kalau di bawah minimum (lihat handle_input_state).
@@ -416,29 +305,22 @@ GXP_QUANTITIES = [20, 50, 100, 200, 500]
 DEFAULT_GXP_QTY = 20
 MIN_GXP_QTY = 20
 
-# ---------- PROMO 10 PCS KHUSUS PENGGUNA BARU (Sendy, 2 Des 2026) ----------
-# 10 pcs adalah promo khusus pengguna baru, hanya bisa dibeli 1 kali.
-# Setelah pengguna punya 1 order SELESAI (status "done"), tombol 10
-# hilang untuk SEMUA durasi Regular (1/3/7 hari) sekaligus. Hanya status
-# "done" yang dihitung; order gagal/batal/kedaluwarsa tidak dihitung.
+# ---------- JUMLAH 10 PCS, HARGA LIST NORMAL (promo dihapus 9 Des 2026) ----------
+# Jumlah 10 pcs (Regular 1 Hari, harga list NORMAL Rp240/akun untuk
+# SEMUA pengguna). Promo 10 pcs DIHAPUS 9 Des 2026 atas kata Sendy
+# (hapus semua jalur di bawah Rp50.000 untung per Rp100.000 modal):
+# harga promo Rp230/Rp190, label "🔥 10 PROMO", gerbang pengguna baru,
+# dan pengecualian @modularbase tanpa batas semuanya dihapus. Qty 10
+# tetap bisa dipesan (MIN_GSUITE_QTY tetap 10, 10 tetap di
+# GSUITE_QUANTITIES), termasuk Pre-Order dan langganan — hanya saja
+# dengan harga normal, bukan promo.
 # Hotmail tidak terpengaruh (min 200, alur terpisah). YouTube B juga
-# tidak terpengaruh (produk dijeda permanen). MIN_GSUITE_QTY tetap 10
-# karena itu minimum API supplier; 10 di sini hanya DISEMBUNYIKAN
-# untuk pembeli lama, bukan dilarang di API.
-PROMO10_QTY = 10
-# Promo 10 pcs HANYA untuk Regular 1 Hari (Sendy, 4 Des 2026 01:53 WIB:
+# tidak terpengaruh (produk dijeda permanen).
+QTY10 = 10
+# 10 pcs HANYA untuk Regular 1 Hari (Sendy, 4 Des 2026 01:53 WIB:
 # "fitur beli 10 khusus pengguna baru hanya untuk beli 10 pcs 1 hari.
-# 3 dan 7 hari tidak bisa"). Dulu promo berlaku untuk 1/3/7 Hari
-# (harga 190/440/740) — itu KESALAHAN: pembeli baru bisa dapat harga
-# promo di 3/7 Hari. Sekarang: durasi 3/7 Hari qty 10 adalah jumlah
-# NORMAL (harga normal 470/800) untuk semua pengguna, bukan promo.
-PROMO10_DURS = ("1",)
-PROMO10_PRODUCTS = ("regular_1d",)
-PROMO10_LABEL = "🔥 10 PROMO"
-PROMO10_LINE = "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!"
-PROMO10_REJECT_MSG = ("Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. "
-                      "Silakan pilih 20 ke atas.")
-PROMO10_FALLBACK_QTY = 20
+# 3 dan 7 hari tidak bisa"). Aturan ini BUKAN promo — tetap jalan
+# setelah promo dihapus: durasi 3/7 Hari jumlah terkecilnya 20.
 # Durasi yang TIDAK PUNYA jumlah 10 pcs sama sekali (Sendy 4 Des 2026
 # 01:55 WIB: "Tidak ada 10pcs untuk 3 dan 7 hari"): jumlah terkecil
 # untuk 3/7 Hari adalah 20, untuk semua pengguna.
@@ -446,29 +328,6 @@ QTY10_FORBIDDEN_DURS = ("3", "7")
 QTY10_FORBIDDEN_PRODUCTS = ("regular_3d", "regular_7d")
 QTY10_ONLY_1D_MSG = ("10 pcs hanya tersedia untuk 1 Hari. "
                      "Silakan pilih 20 ke atas.")
-# HARGA PROMO 10 PCS (Sendy, 2 Des 2026; dibatasi ke 1 Hari saja 4 Des
-# 2026; NAIK 7 Des 2026 atas kata Sendy: promo harus ikut naik seperti
-# harga lain, fokus promo adalah jumlah 10 pcs, bukan harga murah):
-# harga per akun khusus pengguna baru yang beli 10 pcs 1 Hari
-# (qty 10 only, new users only, Regular 1 Hari only). Tier baru
-# Rp230 (normal 240, modal 150); tier lama tetap Rp190 (normal 200).
-# MODAL DOES NOT CHANGE: the topup cost and the balance/stock checks
-# still use modal; only the sell price per account drops. Save Rp100
-# per 10 pcs (total paid for 1 Hari Rp2.300, new tier).
-PROMO10_PRICE = {
-    "regular_1d": 230,
-}
-# Harga promo tier lama (grandfathered): harga mereka tidak naik
-# 6 Des 2026, jadi promonya tetap Rp190 (normal 200).
-PROMO10_PRICE_OLD = {
-    "regular_1d": 190,
-}
-# Pengecualian promo 10 pcs TANPA BATAS (Sendy, 6 Des 2026 01:24 WIB):
-# @modularbase (5310306538, akun kedua Sendy) boleh beli 10 pcs 1 Hari
-# harga promo Rp230/akun tier baru (Rp190 tier lama) BERULANG KALI, tanpa batas 1 kali. Akun lain
-# tetap 1 kali seperti biasa. Yang dikecualikan hanya batas 1 kali —
-# aturan lain tetap jalan: hanya 1 Hari, hanya qty 10, harga promo sama.
-PROMO10_UNLIMITED_USERS = {5310306538}
 
 
 # ---------- 2 FITUR (Sendy, 7 Des 2026 06:41 WIB) ----------
@@ -1878,13 +1737,10 @@ def get_products(force=False):
     # kalau harga jual <= modal, tiap akun yang terjual RUGI. Kabari admin
     # (throttle 1 jam per produk) supaya harga segera diperbaiki.
     for p in products:
-        # Check the LOWEST sell price across both tiers (the old tier
-        # is lower); if the old price <= modal, grandfathered users
-        # could still sell at a loss.
-        _sells = [_v for _v in (
-            SELL_PRICE_PER_ACCOUNT.get(p.get("id")),
-            SELL_PRICE_PER_ACCOUNT_OLD.get(p.get("id"))) if _v is not None]
-        _sell = min(_sells) if _sells else None
+        # Check the (single, flat) sell price; if it is <= modal, every
+        # account sold LOSES money. One price for all users since
+        # 9 Dec 2026 (grandfathered tier removed).
+        _sell = SELL_PRICE_PER_ACCOUNT.get(p.get("id"))
         _modal = p.get("modal_price")
         if _sell is not None and _modal is not None and _sell <= _modal:
             _pid = p.get("id")
@@ -1950,19 +1806,18 @@ def find_product(products, product_id):
 
 def format_catalog(products, chat_id=None):
     """Catalog for buyers: only the SELL price and live stock.
-    The supplier modal price is NEVER shown here. Prices follow the
-    user's tier (chat_id None -> new tier); GXP shows the LIST price."""
+    The supplier modal price is NEVER shown here. Prices are flat
+    for all users (tier dihapus 9 Des 2026); GXP shows the LIST price."""
     if not products:
         return "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi."
     lines = ["📦 Katalog & Harga",
              "",
              "BELI GSUITE PREMIUM - @Bahangarapan_bot",
              ""]
-    _tier = user_price_tier(chat_id) if chat_id is not None else "new"
     for p in products:
         pid = p.get("id")
         name = p.get("name", pid)
-        jual = tier_sell_price(pid, _tier)
+        jual = tier_sell_price(pid)
         stock = p.get("stock")
         avail = p.get("available")
         dur = p.get("duration_days")
@@ -4731,7 +4586,8 @@ def _balance_partial_refund(order, mm_data):
     sell_each = int(order.get("sell_each") or 0)
     # Audit mendalam kedua 7 Des 2026, S3: refund per akun harus dari
     # yang benar-benar dibayar (manual_total/qty — sudah termasuk
-    # topup 7% tier lama DAN sudah dikurangi diskon poin), bukan
+    # topup 7% (hanya order tier lama, dihapus 9 Des 2026) DAN sudah
+    # dikurangi diskon poin), bukan
     # sell_each + topup_each yang mengabaikan diskon poin. Selisih
     # pembulatan ke bawah < Rp1/akun, seperti sebelumnya. Fallback
     # sell_each + topup_each hanya untuk order lama tanpa
@@ -6398,7 +6254,7 @@ def format_stock_ready_broadcast(products, ready_names=None, now=None):
     lines = ["🔥 STOK GSUITE READY! 🔥",
              "",
              "📦 Regular 1 Hari — %s+ akun" % fmt_n(reg1_stock),
-             "💵 %s/akun" % rp(tier_sell_price("regular_1d", "new")),
+             "💵 %s/akun" % rp(tier_sell_price("regular_1d")),
              ""]
     if dom_list:
         lines.append("🌐 Domain Regular tersedia:")
@@ -6406,7 +6262,7 @@ def format_stock_ready_broadcast(products, ready_names=None, now=None):
         lines.append("• 1H — %s+ stok (gabungan)" % fmt_n(reg1_stock))
         lines.append("")
     lines += ["📧 Hotmail/Outlook — %s+ akun" % fmt_n(hot_stock),
-              "💵 mulai %s/akun (min. 200)" % rp(tier_sell_price("hotmail", "new")),
+              "💵 mulai %s/akun (min. 200)" % rp(tier_sell_price("hotmail")),
               "",
               "✅ Akun jadi otomatis dalam hitungan menit",
               "✅ Bayar QRIS",
@@ -8444,72 +8300,13 @@ def buyer_stats(chat_id):
     return total, akun
 
 
-def has_completed_order(chat_id):
-    """True kalau pengguna sudah pernah punya order SELESAI (status
-    "done"). Dipakai promo 10 pcs (Sendy, 2 Des 2026): hanya pengguna
-    baru (belum pernah order selesai) yang boleh beli 10 pcs. Order
-    gagal/batal/kedaluwarsa TIDAK dihitung."""
-    orders = load_orders()
-    for o in orders:
-        if o.get("buyer_chat_id") == chat_id and o.get("status") == "done":
-            return True
-    return False
-
-
-def promo10_unlimited(chat_id):
-    """True kalau pengguna ini bebas batas 1 kali promo 10 pcs
-    (Sendy, 6 Des 2026: @modularbase, akun keduanya)."""
-    try:
-        return int(chat_id) in PROMO10_UNLIMITED_USERS
-    except Exception:
-        return False
-
-
-def promo10_is_new(chat_id):
-    """True kalau pengguna berhak promo 10 pcs: pengguna baru (belum
-    pernah order selesai) ATAU pengguna pengecualian tanpa batas."""
-    return not has_completed_order(chat_id) or promo10_unlimited(chat_id)
-
-
-def _reprice_order_without_coupon(order):
-    """Hitung ulang harga order ke harga list (tier beku order).
-    Dulu: hitung ulang ke cabang diskon berikutnya (kupon referral /
-    voucher / Promo Setia). Diskon lama dihapus 9 Des 2026 (Sendy:
-    untung bersih minimal Rp50.000 per Rp100.000 modal), jadi hanya
-    harga list yang tersisa. Mengubah dict order di tempat; pemanggil
-    yang menyimpan. Balik None (tidak ada lagi cabang diskon)."""
-    _pid = order.get("product")
-    _qty = int(order.get("quantity") or 0)
-    _tier = order.get("price_tier") or "new"
-    _sell = tier_sell_price(_pid, _tier)
-    _sell_total = int(_sell or 0) * _qty
-    _modal_total = int(order.get("modal_total") or 0)
-    _topup = _modal_total * 7 // 100 if _tier == "old" else 0
-    _net = _sell_total + _topup
-    if KARUHUN_ENABLED and not IPAYMU_ENABLED:
-        _pay, _fee = _net, 0
-    else:
-        _pay, _fee = ipaymu_gross_up(_net)
-    order["sell_each"] = int(_sell or 0)
-    order["sell_total"] = _sell_total
-    order["topup_cost"] = _topup
-    order["manual_total"] = _net
-    order["pay_total"] = _pay
-    order["pay_fee"] = _fee
-    return None
-
-
 def gsuite_quantities_for_user(chat_id, dur):
     """Daftar jumlah GSuite yang ditampilkan ke pengguna ini.
-    10 pcs adalah promo pengguna baru (Regular 1 Hari). Sejak 4 Des
-    2026 08:18 WIB tombol 10 tetap tampil di SEMUA durasi Regular
-    untuk pengguna baru — mengetuknya di 3/7 Hari memindahkan durasi
-    ke 1 Hari (promo), bukan memesan 10 pcs di 3/7 Hari. Tombol 10
-    disembunyikan HANYA untuk pembeli lama (sudah pernah order
-    selesai), di semua durasi Regular. YouTube B (dur 35) tidak kena
-    aturan promo: jumlahnya tetap seperti dulu."""
-    if dur != "35" and not promo10_is_new(chat_id):
-        return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
+    Qty 10 tampil untuk SEMUA pengguna sejak 9 Des 2026 (promo 10 pcs
+    dihapus, qty 10 kini harga list normal Rp240). Sejak 4 Des 2026
+    08:18 WIB tombol 10 tetap tampil di SEMUA durasi Regular —
+    mengetuknya di 3/7 Hari memindahkan durasi ke 1 Hari, bukan
+    memesan 10 pcs di 3/7 Hari. YouTube B (dur 35) tidak berubah."""
     return list(GSUITE_QUANTITIES)
 
 
@@ -8599,17 +8396,15 @@ def subscription_create(chat_id, product_id, quantity):
 
 
 def _subscription_expected_charge(chat_id, product_id, quantity, product):
-    """Tagihan per siklus langganan (harga order ulang + biaya tier):
-    rumus yang sama seperti create_order_and_show_qris (sell_price_
-    for_user + topup 7% tier lama). Dipakai cek saldo sebelum order
-    dibuat, supaya saldo kurang ketahuan sebelum ada order nyangkut."""
+    """Tagihan per siklus langganan (harga order ulang, harga flat):
+    rumus yang sama seperti create_order_and_show_qris
+    (sell_price_for_user; topup 7% tier lama dihapus 9 Des 2026).
+    Dipakai cek saldo sebelum order dibuat, supaya saldo kurang
+    ketahuan sebelum ada order nyangkut."""
     sell_each = sell_price_for_user(product_id, quantity, chat_id)
     if sell_each is None:
         sell_each = product.get("price_per_account") or 0
-    sell_total = sell_each * quantity
-    modal_total = (product.get("price_per_account") or 0) * quantity
-    topup = modal_total * 7 // 100 if user_price_tier(chat_id) == "old" else 0
-    return sell_total + topup
+    return sell_each * quantity
 
 
 def _subscription_fire(sub, now):
@@ -8676,7 +8471,7 @@ def _subscription_fire(sub, now):
         # S2: tagihan dihitung SETELAH draf direset (dulu SEBELUM —
         # draf lama ikut terhitung, tampil Rp39.000 padahal
         # tagihan sebenarnya Rp43.500). Harga di sini = harga list
-        # + topup tier lama (diskon lama dihapus 9 Des 2026).
+        # (topup tier lama + diskon lama dihapus 9 Des 2026).
         expected = _subscription_expected_charge(buyer, pid, qty, product)
         if get_user_balance(buyer) < expected:
             return _skip("saldo kamu kurang (%s, butuh %s)."
@@ -8961,35 +8756,17 @@ def expiry_reminder_loop():
 
 
 def sell_price_for_user(product_id, quantity, chat_id):
-    """Sell price per account for this order (tier-aware, Sendy 6 Dec 2026).
-    10 pcs promo (Sendy, 2 Des 2026, narrowed to 1 Hari only 4 Dec 2026,
-    raised 7 Des 2026: Rp230 new tier / Rp190 old tier):
-    qty 10 + new user (never had a completed order) + Regular 1 Hari
-    -> promo price (PROMO10_PRICE new tier / PROMO10_PRICE_OLD old
-    tier); otherwise the
-    user's tier price (SELL_PRICE_PER_ACCOUNT new /
-    SELL_PRICE_PER_ACCOUNT_OLD old). Hotmail is never promo.
-    GXP follows the WIB day + tier (gxp_sell_price).
-    Layered defense: this function does NOT replace the rejection gate
-    in create_order_and_show_qris — returning buyers never reach the
-    promo price because their 10-pcs order is rejected first; even if
-    one slipped through, this helper still returns the normal price
-    because promo10_is_new is False (except for exempted users)."""
-    tier = user_price_tier(chat_id)
+    """Sell price per account for this order (one flat price for all
+    users since 9 Dec 2026, Sendy: hapus semua jalur di bawah
+    Rp50.000 untung per Rp100.000 modal).
+    Dihapus 9 Des 2026: promo 10 pcs (qty 10 + pengguna baru ->
+    Rp230/Rp190), promo GXP Rp1.350 Jumat-Minggu, dan tier lama
+    grandfathered (harga lama + 7% topup). Qty 10 kini harga list
+    normal Rp240 seperti jumlah lainnya. GXP harga list flat
+    Rp1.590 setiap hari. Hotmail tidak pernah promo."""
     if product_id == "gxp_gpy":
-        # Harga GXP dinamis per hari WIB (Sendy 5 Des 2026, push GXP):
-        # promo Rp1.350 Jumat-Minggu (kedua tier), list Rp1.580 baru /
-        # Rp1.500 lama Senin-Kamis.
-        return gxp_sell_price(tier=tier)
-    if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
-            and promo10_is_new(chat_id)):
-        _promo = (PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD)
-        return _promo.get(product_id, tier_sell_price(product_id, tier))
-    # Diskon lama (Promo Setia 10%, referral Model C, voucher umum)
-    # DIHAPUS 9 Des 2026 atas kata Sendy (target untung bersih
-    # minimal Rp50.000 per Rp100.000 modal): harga jual = harga tier.
-    # Promo 10 pcs di atas tetap jalan.
-    return tier_sell_price(product_id, tier)
+        return gxp_sell_price()
+    return tier_sell_price(product_id)
 
 
 def bot_stats():
@@ -9047,15 +8824,14 @@ def order_price_lines(chat_id):
     """Daftar harga LENGKAP untuk layar Order (perapihan beranda,
     Sendy 7 Des 2026 22:00 WIB): harga lengkap PINDAH dari /start ke
     sini. Harga yang tampil adalah harga JUAL, modal tidak pernah
-    tampil, dan ikut tier pengguna (tier baru vs tier lama
-    grandfathered, angka tidak diubah)."""
-    _tier = user_price_tier(chat_id)
-    _p1 = tier_sell_price("regular_1d", _tier)
-    _p3 = tier_sell_price("regular_3d", _tier)
-    _p7 = tier_sell_price("regular_7d", _tier)
-    _ph = tier_sell_price("hotmail", _tier)
+    tampil; satu harga flat untuk semua pengguna (tier dihapus
+    9 Des 2026)."""
+    _p1 = tier_sell_price("regular_1d")
+    _p3 = tier_sell_price("regular_3d")
+    _p7 = tier_sell_price("regular_7d")
+    _ph = tier_sell_price("hotmail")
     return ["<blockquote>✦ Harga ❞</blockquote>",
-            gxp_price_line(chat_id=chat_id),
+            gxp_price_line(),
             "◈ Regular 1 Hari: <b>%s</b>" % rp(_p1),
             "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
                 rp(_p3), _hemat_vs_1d(_p3, 3, _p1)),
@@ -9116,19 +8892,17 @@ def welcome_text(chat_id, username, products):
                 lines.append("◈ Hotmail: <b>%s</b> ✅" % fmt_n(hot_stock))
     else:
         lines.append("◈ Hotmail: ❌ Habis")
-    # Prices follow the viewing user's tier (Sendy 6 Dec 2026): new
-    # 240/560/870/1270, old 200/470/800/1050. Perapihan beranda
-    # (Sendy 7 Des 2026 22:00 WIB): di beranda tinggal SATU baris
-    # ringkas — Regular mulai (harga 1 Hari, yang termurah), Hotmail,
-    # dan GXP hari ini (promo Jumat-Minggu ikut gxp_sell_price);
+    # Prices are flat for all users (Sendy 9 Des 2026): 240/560/880/
+    # 1270, GXP 1590. Perapihan beranda (Sendy 7 Des 2026 22:00 WIB):
+    # di beranda tinggal SATU baris ringkas — Regular mulai (harga
+    # 1 Hari, yang termurah), Hotmail, dan GXP (harga flat);
     # daftar lengkapnya ada di layar Order (order_price_lines).
-    _tier = user_price_tier(chat_id)
-    _p1 = tier_sell_price("regular_1d", _tier)
-    _ph = tier_sell_price("hotmail", _tier)
+    _p1 = tier_sell_price("regular_1d")
+    _ph = tier_sell_price("hotmail")
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
               "◈ Harga: Regular mulai <b>%s</b>/akun • Hotmail <b>%s</b>/akun • GXP <b>%s</b>/akun" % (
-                  rp(_p1), rp(_ph), rp(gxp_sell_price(chat_id=chat_id)))]
+                  rp(_p1), rp(_ph), rp(gxp_sell_price()))]
     return "\n".join(lines)
 
 
@@ -10366,8 +10140,9 @@ def admin_log(chat_id):
 # Buyer wallet balance is a debt that must be payable whenever they
 # order with balance. Every Rp of wallet spent consumes reseller modal;
 # the required reserve = the sum of each user's worst-case modal
-# equivalent (per tier, Sendy 6 Dec 2026): the largest modal/paid ratio
-# is old-tier Hotmail 800/1106 = 72.3%; new-tier GXP 1000/1350 = 74.1%
+# equivalent: the largest modal/paid ratio is Hotmail 800/1270 = 63,0%
+# since 9 Dec 2026 (promo GXP Rp1.350 + promo 10 pcs + tier lama
+# dihapus; sebelumnya GXP promo 1000/1350 = 74,1%).
 # (lihat _wallet_worst_modal_paid_pair). YouTube B
 # is excluded (maintenance, not sold). The equivalent is computed per
 # user, rounded up, without floats. This screen only reads data — it
@@ -10376,37 +10151,24 @@ WALLET_RESERVE_WARN_COOLDOWN = 3600
 _LAST_WALLET_RESERVE_WARN_AT = [0]
 
 
-def _paid_price_per_account(pid, tier):
-    """What the buyer pays per account of this product in this tier:
-    sell price + 7% topup fee on modal for the old tier; new tier has
-    no fee. GXP uses the PROMO price (the wallet-reserve worst case).
-    Audit mendalam 7 Des 2026, F1: pakai harga MINIMUM yang mungkin
-    dibayar (list, promo 10 pcs) — cadangan dompet harus menutup
-    kasus terburuk, bukan harga list. Diskon lama (Promo Setia 10%,
-    kupon referral 15%) dihapus 9 Des 2026, jadi tidak lagi jadi
-    kandidat minimum."""
-    if pid == "gxp_gpy":
-        base = GXP_PROMO_PRICE
-    else:
-        _candidates = [tier_sell_price(pid, tier)]
-        if pid in PROMO10_PRODUCTS:
-            _promo = PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD
-            if pid in _promo:
-                _candidates.append(_promo[pid])
-        _candidates = [c for c in _candidates if c]
-        base = min(_candidates) if _candidates else 0
+def _paid_price_per_account(pid, tier=None):
+    """What the buyer pays per account of this product: the flat list
+    price (one price for all users since 9 Dec 2026; tier argument
+    kept for callers and ignored). Cadangan dompet harus menutup kasus
+    terburuk: harga minimum yang mungkin dibayar = harga list, karena
+    semua diskon (Promo Setia 10%, kupon referral 15%, promo 10 pcs,
+    promo GXP Rp1.350) dan tier lama sudah dihapus."""
+    base = tier_sell_price(pid)
     if base is None or base <= 0:
         return 0
-    if tier == "old":
-        return base + MODAL_PER_ACCOUNT.get(pid, 0) * 7 // 100
     return base
 
 
-def _wallet_worst_modal_paid_pair(tier):
-    """Worst (modal, paid) product pair for this tier's wallet reserve:
-    the largest modal/paid ratio. Old tier: Hotmail 800/1106 = 72.3%.
-    New tier: GXP 1000/1350 = 74.1% (diskon lama dihapus 9 Des 2026,
-    jadi kupon 15% tidak lagi jadi kasus terburuk)."""
+def _wallet_worst_modal_paid_pair(tier=None):
+    """Worst (modal, paid) product pair for the wallet reserve:
+    the largest modal/paid ratio. Since 9 Dec 2026: Hotmail
+    800/1270 = 63,0% (promo GXP Rp1.350 + promo 10 pcs + tier lama
+    dihapus; sebelumnya GXP promo 1000/1350 = 74,1%)."""
     best_modal, best_paid = 0, 1
     for pid, modal in MODAL_PER_ACCOUNT.items():
         if pid == "youtube_b_35d":
@@ -10419,7 +10181,7 @@ def _wallet_worst_modal_paid_pair(tier):
 
 def _wallet_modal_equivalent(balance, tier):
     """Worst-case reseller modal if the whole balance were spent on
-    this tier's worst product (see _wallet_worst_modal_paid_pair).
+    the worst product (see _wallet_worst_modal_paid_pair).
     Rounded up per user, without floats."""
     balance = int(balance or 0)
     if balance <= 0:
@@ -10439,10 +10201,10 @@ def _wallet_spending_power(cid, bal):
 
 def _wallet_reserve_required_entries(entries):
     """Required reseller reserve (Rp) from a list of (chat_id, wallet
-    balance): the sum of each user's worst-case modal equivalent (per
-    tier). The caller adds the PO reserve."""
+    balance): the sum of each user's worst-case modal equivalent.
+    The caller adds the PO reserve."""
     return sum(_wallet_modal_equivalent(_wallet_spending_power(cid, bal),
-                                        _price_tier_no_flip(cid))
+                                        "new")
                for cid, bal in entries)
 
 
@@ -10456,7 +10218,7 @@ def wallet_reserve_summary():
     entries = [(cid, bal) for cid, bal in entries if bal > 0]
     total = sum(bal for _, bal in entries)
     # PO modal reserve (Sendy, 6 Dec 2026): required reseller balance
-    # = each user's worst-case modal equivalent (per tier) + the modal
+    # = each user's worst-case modal equivalent + the modal
     # of all waiting Regular POs — the reseller balance must cover
     # both, so a PO's turn never runs out of modal. With no waiting PO,
     # the value is the same as before the PO feature.
@@ -10509,7 +10271,7 @@ def show_wallet_reserve(chat_id):
             "%s\n"
             "\n"
             "Saldo wajib = sum of each user's worst-case modal equivalent "
-            "(per price tier) + Pre-Order reserve (modal of POs already "
+            "(harga flat) + Pre-Order reserve (modal of POs already "
             "paid, so a PO's turn never runs out of balance)." % (
                 s["n_users"], rp(s["total"]), rp(s["required"]),
                 rp(s.get("po_committed") or 0),
@@ -10695,7 +10457,7 @@ def _check_wallet_reserve_warn():
             return
         # The PO modal reserve is included (Sendy, 6 Dec 2026): the
         # required balance = each user's worst-case modal equivalent
-        # (per tier) + the modal of waiting POs.
+        # + the modal of waiting POs.
         required = _wallet_reserve_required_entries(entries) + po_committed_modal()
         bal = load_balance_snapshot()
         if bal is None or bal >= required:
@@ -11483,43 +11245,32 @@ def _send_po_done_opener(order):
                      order.get("order_id"), _po_product_label(order)))
 
 
-def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False,
+def gsuite_summary_text(chat_id, qty, dur, tipe, po_mode=False,
                         tipe_label=None, tipe_switch_line=None,
                         show_otomatis_note=False):
     """Teks ringkasan pesanan GSuite ala supplier. Total dihitung live
     (jumlah x harga jual). Domain Otomatis, Password acak otomatis,
     gaya email Berurut/Acak ikut pengaturan pembeli.
-    po_mode (Pre-Order Regular, Sendy 6 Des 2026): pilihan pembeli
+    po_mode (Pre-Order Regular, Sendy 6 Dec 2026): pilihan pembeli
     habis, jadi ringkasan menampilkan peringatan PO (teks persis draf
     desain) dan tombolnya Pre-Order, bukan Bayar.
     tipe_label: label baris Tipe (misal "Random (otomatis)" kalau
     Tipe Otomatis yang memilih). tipe_switch_line: baris pendek
-    pindah otomatis tebal-miring (kalimat persis Sendy) — tampil
-    setelah baris promo, dipisah SATU baris kosong kalau baris promo
-    ikut tampil (Sendy 6 Des 2026 01:43 WIB). show_otomatis_note:
-    sisipkan "Otomatis: bot pakai tipe yang stoknya ready." setelah
-    baris Tipe."""
+    pindah otomatis tebal-miring (kalimat persis Sendy).
+    show_otomatis_note: sisipkan "Otomatis: bot pakai tipe yang
+    stoknya ready." setelah baris Tipe."""
     products = get_products(force=True)
     product_id = DUR_TO_PRODUCT.get(dur, "regular_1d")
     product = find_product(products, product_id)
     prefs = get_prefs(chat_id)
-    # Harga promo 10 pcs (Sendy, 2 Des 2026): pengguna baru yang
-    # pesan 10 pcs melihat harga promo di ringkasan (Harga Satuan
-    # dan Total Produk); selain itu harga normal. Harga di sini
-    # harus SAMA dengan yang dipakai create_order_and_show_qris
-    # (sell_price_for_user) supaya tidak ada selisih antara yang
-    # dilihat pembeli dan yang ditagihkan.
+    # Harga di sini harus SAMA dengan yang dipakai
+    # create_order_and_show_qris (sell_price_for_user) supaya tidak
+    # ada selisih antara yang dilihat pembeli dan yang ditagihkan.
     sell_each = sell_price_for_user(product_id, qty, chat_id)
     sell_total = sell_each * qty
-    # Audit mendalam 7 Des 2026, F5: tier lama membayar sell_total +
-    # 7% modal (manual_total), tapi ringkasan menampilkan sell_total
-    # saja — pembeli lama melihat Rp10.000 padahal tagihannya
-    # Rp10.525. Total di sini sekarang = yang benar-benar ditagih
-    # (manual_total). Tier baru tidak berubah (topup_cost 0).
-    _tier = user_price_tier(chat_id)
-    _modal_total = (product.get("price_per_account") or 0) * qty if product else 0
-    _topup_cost = _modal_total * 7 // 100 if _tier == "old" else 0
-    _total_bayar = sell_total + _topup_cost
+    # Total = yang benar-benar ditagih (sell_total; topup 7% tier
+    # lama dihapus 9 Des 2026 bersama tiernya).
+    _total_bayar = sell_total
     domain = prefs.get("domain") or "otomatis"
     password = prefs.get("password") or ""
     stock = product.get("stock") if product else 0
@@ -11548,18 +11299,6 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
                 lines.insert(_i + 1,
                              "<i>Otomatis: bot pakai tipe yang stoknya ready.</i>")
                 break
-    if is_new_user is None:
-        is_new_user = promo10_is_new(chat_id)
-    # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026;
-    # teks diubah 4 Des 2026 08:18 WIB): baris promo HANYA tampil kalau
-    # promo benar-benar berlaku untuk order ini — gerbang yang sama
-    # seperti sell_price_for_user (Regular 1 Hari + 10 pcs + pengguna
-    # baru). Pengguna baru di 1 Hari x 20 tidak lagi melihatnya.
-    _promo_shown = False
-    if (product_id in PROMO10_PRODUCTS and qty == PROMO10_QTY
-            and is_new_user):
-        lines.append(PROMO10_LINE)
-        _promo_shown = True
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if product_id == "youtube_b_35d" or not avail:
@@ -11579,12 +11318,7 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
         # lagi — Tipe Otomatis memindahkannya ke tipe satunya.
         lines.append(PO_SUMMARY_NOTE)
     if tipe_switch_line:
-        # Baris pindah otomatis (Sendy, 6 Des 2026 01:43 WIB): kalau
-        # baris promo ikut tampil, sisipkan SATU baris kosong di
-        # antara keduanya; kalau hanya baris pindah yang tampil,
-        # tidak perlu baris kosong tambahan.
-        if _promo_shown:
-            lines.append("")
+        # Baris pindah otomatis (Sendy, 6 Des 2026 01:43 WIB).
         lines.append(tipe_switch_line)
     return "\n".join(lines), product_id
 
@@ -11600,18 +11334,17 @@ UPSELL_7D_BUTTON = "⚡ Lihat 7 Hari"
 # text (default).
 UPSELL_7D_AFTER_DELIVERY_TEXT = (
     "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
-    "Buat order berikutnya, coba 7 Hari: Rp870 buat seminggu, "
-    "jatuhnya Rp124 per hari. Beli 1 Hari 7 kali habis Rp1.680, "
-    "jadi hemat Rp810.")
+    "Buat order berikutnya, coba 7 Hari: Rp880 buat seminggu, "
+    "jatuhnya Rp125 per hari. Beli 1 Hari 7 kali habis Rp1.680, "
+    "jadi hemat Rp800.")
 
 
 def upsell_7d_after_delivery_text(chat_id=None):
-    """7 Hari offer text after delivery, numbers follow the buyer's tier:
-    new Rp870/Rp124/Rp1.680/save Rp810; old Rp800/Rp114/Rp1.400/
-    save Rp600. Per-day is rounded down (870//7=124, 800//7=114)."""
-    tier = user_price_tier(chat_id) if chat_id is not None else "new"
-    p1 = tier_sell_price("regular_1d", tier)
-    p7 = tier_sell_price("regular_7d", tier)
+    """7 Hari offer text after delivery: Rp880/Rp125/Rp1.680/save
+    Rp800 (harga flat 9 Des 2026). Per-day is rounded down
+    (880//7=125)."""
+    p1 = tier_sell_price("regular_1d")
+    p7 = tier_sell_price("regular_7d")
     return ("Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
             "Buat order berikutnya, coba 7 Hari: %s buat seminggu, "
             "jatuhnya %s per hari. Beli 1 Hari 7 kali habis %s, "
@@ -11904,18 +11637,13 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # supaya alurnya persis seperti sebelum fitur ini.
     if dur == "35" and tipe == "otomatis":
         tipe = "urut"
-    # Promo 10 pcs (Sendy, 2 Des 2026; hanya 1 Hari sejak 4 Des 2026):
-    # 10 pcs TIDAK ADA di 3/7 Hari: draft berisi 10 di durasi 3/7
-    # PINDAH ke 1 Hari dengan jumlah tetap 10 (promo untuk pengguna
-    # baru), bukan diam-diam diubah ke 20 (diubah 4 Des 2026 08:18).
-    # Pembeli lama (sudah pernah order selesai) tidak lagi melihat
-    # tombol 10 di durasi apa pun, jadi draft lama berisi 10
-    # dinormalkan ke 20 untuk mereka.
-    is_new_user = promo10_is_new(chat_id)
-    if qty == PROMO10_QTY and dur in QTY10_FORBIDDEN_DURS:
+    # 10 pcs hanya ada di 1 Hari (Sendy, 4 Des 2026): draft berisi 10
+    # di durasi 3/7 PINDAH ke 1 Hari dengan jumlah tetap 10, bukan
+    # diam-diam diubah ke 20 (diubah 4 Des 2026 08:18). Qty 10 kini
+    # harga list normal untuk semua pengguna (promo 10 pcs dihapus
+    # 9 Des 2026).
+    if qty == QTY10 and dur in QTY10_FORBIDDEN_DURS:
         dur = "1"
-    if qty == PROMO10_QTY and dur in PROMO10_DURS and not is_new_user:
-        qty = PROMO10_FALLBACK_QTY
     # Pre-Order Regular (Sendy, 6 Des 2026) + Tipe Otomatis: kalau
     # pilihan pembeli habis — stok katalog kurang dari jumlah, ATAU
     # KEDUA tipe kurang (satu tipe kurang saja PINDAH ke satunya,
@@ -11956,31 +11684,26 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     else:
         _tipe_label = "Urut" if _display_tipe == "urut" else "Random"
     text, product_id = gsuite_summary_text(
-        chat_id, qty, dur, _display_tipe, is_new_user=is_new_user,
+        chat_id, qty, dur, _display_tipe,
         po_mode=_po_mode, tipe_label=_tipe_label,
         tipe_switch_line=_switch_line,
         show_otomatis_note=(_selected_tipe == "otomatis"))
-    # Promo 10 pcs is live on this screen exactly when the promo price
-    # applies (regular_1d + 10 pcs + new user, same gate as
-    # sell_price_for_user). Baris upsell 7 Hari (💡) DIHAPUS dari layar
-    # ini 5 Des 2026 atas kata Sendy — fungsi upsell_7d_nudge_text ikut
-    # dihapus. Pesan tawaran 7 Hari SETELAH akun terkirim TIDAK
-    # disentuh (UPSELL_7D_AFTER_DELIVERY_TEXT masih live).
+    # Baris upsell 7 Hari (💡) DIHAPUS dari layar ini 5 Des 2026 atas
+    # kata Sendy — fungsi upsell_7d_nudge_text ikut dihapus. Pesan
+    # tawaran 7 Hari SETELAH akun terkirim TIDAK disentuh
+    # (UPSELL_7D_AFTER_DELIVERY_TEXT masih live).
     qrow = []
     for q in gsuite_quantities_for_user(chat_id, dur):
-        # Tombol 10 berlabel PROMO untuk pengguna baru di semua durasi
-        # Regular: mengetuknya di 3/7 Hari pindah ke 1 Hari (promo).
-        # YouTube B (dur 35) bukan promo: labelnya jumlah biasa.
-        if q == PROMO10_QTY and dur != "35" and is_new_user:
-            label = ("✓ " + PROMO10_LABEL) if q == qty else PROMO10_LABEL
-        else:
-            label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
+        # Tombol 10 label jumlah biasa (promo 10 pcs dihapus 9 Des
+        # 2026): mengetuknya di 3/7 Hari pindah ke 1 Hari, bukan
+        # memesan 10 pcs di 3/7 Hari. YouTube B (dur 35) sama.
+        label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
         qrow.append((label, "oq:%s" % q,
                      "success" if q == qty else "primary"))
     # Baris durasi (Sendy 4 Des 2026 08:18 WIB): kalau jumlah yang
     # terpilih 10 pcs, hanya 1 Hari yang tampil — 10 pcs tidak ada
     # di 3/7 Hari. Jumlah 20 ke atas: ketiga tombol muncul lagi.
-    if qty == PROMO10_QTY and dur == "1":
+    if qty == QTY10 and dur == "1":
         dur_row = [("✓ 1 Hari", "odur:1", "success")]
     else:
         dur_row = [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1",
@@ -11997,12 +11720,9 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # di layar ini (khusus Batalkan saja).
     pay_total = sell_price_for_user(product_id, qty, chat_id) * qty
     # Audit mendalam kedua 7 Des 2026, R1: tombol Bayar/Pre-Order
-    # harus menampilkan tagihan sebenarnya (sell + 7% modal tier
-    # lama), sama seperti baris Total Produk di ringkasan (F5).
-    # Dulu hanya sell x qty — tier lama 1 Hari x50 tampil Rp10.000
-    # padahal tagihan Rp10.525.
-    if user_price_tier(chat_id) == "old":
-        pay_total += MODAL_PER_ACCOUNT.get(product_id, 0) * qty * 7 // 100
+    # menampilkan tagihan sebenarnya = sell x qty (topup 7% tier
+    # lama dihapus 9 Des 2026), sama seperti baris Total Produk di
+    # ringkasan (F5).
     # TIPE (Sendy, 6 Des 2026): Otomatis paling atas (default, hijau
     # terpilih), Urut + Random di bawahnya (preview 1). Pilihan yang
     # tampil hijau = pilihan pembeli (selected), bukan tipe hasil
@@ -12059,14 +11779,9 @@ def hotmail_summary_text(chat_id, qty):
     product = find_product(get_products(force=True), "hotmail")
     sell_each = sell_price_for_user("hotmail", qty, chat_id)
     sell_total = sell_each * qty
-    # Audit mendalam 7 Des 2026, F5: tier lama membayar sell_total +
-    # 7% modal (manual_total), tapi ringkasan menampilkan sell_total
-    # saja (Hotmail 200: Rp210.000 vs tagihan Rp221.200). Total di
-    # sini sekarang = yang benar-benar ditagih. Tier baru tidak berubah.
-    _tier = user_price_tier(chat_id)
-    _modal_total = (product.get("price_per_account") or 0) * qty if product else 0
-    _topup_cost = _modal_total * 7 // 100 if _tier == "old" else 0
-    _total_bayar = sell_total + _topup_cost
+    # Total = yang benar-benar ditagih (sell_total; topup 7% tier
+    # lama dihapus 9 Des 2026).
+    _total_bayar = sell_total
     stock = product.get("stock") if product else 0
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
@@ -12142,19 +11857,12 @@ def show_hotmail_order(chat_id, qty=None, message=None):
 
 def gxp_summary_text(chat_id, qty):
     """GXP GPY order summary (Pre-Order, Sendy 3 Dec 2026).
-    Price follows the WIB day (Sendy 5 Dec 2026, GXP push) + the user's
-    tier (Sendy 6 Dec 2026): promo Rp1.350 Friday-Sunday (both tiers),
-    list Rp1.580 new / Rp1.500 old Monday-Thursday; save is computed."""
+    Harga flat Rp1.590 setiap hari sejak 9 Des 2026 (promo Rp1.350
+    Jumat-Minggu + tier lama dihapus)."""
     product = find_product(get_products(force=True), "gxp_gpy")
-    _tier = user_price_tier(chat_id)
-    sell_each = gxp_sell_price(chat_id=chat_id, tier=_tier)
+    sell_each = gxp_sell_price()
     sell_total = sell_each * qty
-    # Audit mendalam 7 Des 2026, F5: tier lama membayar sell_total +
-    # 7% modal (manual_total). Total di sini sekarang = yang
-    # benar-benar ditagih. Tier baru tidak berubah.
-    _modal_total = (product.get("price_per_account") or 0) * qty if product else 0
-    _topup_cost = _modal_total * 7 // 100 if _tier == "old" else 0
-    _total_bayar = sell_total + _topup_cost
+    _total_bayar = sell_total
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
              "┌ Paket: GSuite X Payment GPY (Pre-Order)",
@@ -12163,9 +11871,7 @@ def gxp_summary_text(chat_id, qty):
              "├ Durasi: 1 hari",
              "├ Garansi: hanya kalau akun tidak bisa login",
              "└─────────────────────",
-             "✦ Harga Satuan: %s%s" % (rp(sell_each),
-                                        (" (hemat %d%%)" % gxp_hemat_pct(_tier)
-                                         if gxp_promo_day() else "")),
+             "✦ Harga Satuan: %s" % rp(sell_each),
              "✦ Total Produk: %s" % rp(_total_bayar),
              "<i>PRE-ORDER: bayar dulu, akun dikirim begitu admin supplier mengirimnya. Bisa makan waktu, bukan 1-4 menit. Kalau dibatalkan admin, uang balik penuh ke dompet kamu.</i>",
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
@@ -12178,16 +11884,10 @@ def gxp_summary_text(chat_id, qty):
 
 def show_gxp_intro(chat_id, message=None):
     """GSUITE X PAYMENT GPY screen, supplier-style: pre-order info,
-    minimum order, price, pick a quantity. Price follows the WIB day
-    (Sendy 5 Dec 2026, GXP push) + the user's tier (Sendy 6 Dec 2026):
-    promo Rp1.350 Friday-Sunday (both tiers), list Rp1.580 new /
-    Rp1.500 old Monday-Thursday; save is computed."""
-    _tier = user_price_tier(chat_id)
-    sell_each = gxp_sell_price(chat_id=chat_id, tier=_tier)
-    price_line = ("• 20+ akun: %s/akun (hemat %d%%, Jumat-Minggu)"
-                  % (rp(sell_each), gxp_hemat_pct(_tier))
-                  if gxp_promo_day()
-                  else "• 20+ akun: %s/akun" % rp(sell_each))
+    minimum order, price, pick a quantity. Harga flat Rp1.590 setiap
+    hari sejak 9 Des 2026 (promo Rp1.350 Jumat-Minggu dihapus)."""
+    sell_each = gxp_sell_price()
+    price_line = "• 20+ akun: %s/akun" % rp(sell_each)
     text = ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)\n"
             "◈ Pre-Order: bayar dulu, akun dikirim admin supplier begitu siap\n"
             "◈ Minimal order: 20 akun\n"
@@ -13355,28 +13055,9 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     # tolak dan tampilkan lagi layar jumlah dengan 20, JANGAN buat
     # order.
     if (product_id in QTY10_FORBIDDEN_PRODUCTS
-            and quantity == PROMO10_QTY):
+            and quantity == QTY10):
         send_message(chat_id, QTY10_ONLY_1D_MSG)
-        show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                          dur=draft.get("dur") or "7",
-                          tipe=draft.get("tipe") or "otomatis")
-        return
-    # Promo 10 pcs (Sendy, 2 Des 2026): pertahanan terakhir. 10 pcs
-    # hanya untuk pengguna baru; kalau pembeli yang sudah pernah order
-    # selesai lolos sampai sini (mis. keyboard lama), tolak dan
-    # tampilkan lagi layar jumlah tanpa 10, JANGAN buat order.
-    # Pre-Order (Sendy, 6 Des 2026 01:53 WIB): gerbang penolakan ini
-    # Does NOT apply to PO — returning users MAY Pre-Order 10 pcs,
-    # at the NORMAL price Rp240/account new tier (Rp200 old tier, not
-    # promo); the promo price (Rp230 new tier / Rp190 old tier) is only
-    # for new users / modularbase, computed by the same helper
-    # (sell_price_for_user).
-    # So a PO is never rejected here, only its price follows the
-    # promo gate.
-    if (product_id in PROMO10_PRODUCTS and quantity == PROMO10_QTY
-            and not promo10_is_new(chat_id) and not is_po):
-        send_message(chat_id, PROMO10_REJECT_MSG)
-        show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
+        show_gsuite_order(chat_id, qty=20,
                           dur=draft.get("dur") or "7",
                           tipe=draft.get("tipe") or "otomatis")
         return
@@ -13535,33 +13216,24 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     # lambat). Popup maintenance di atas tetap bisa menang kalau
     # gerbang gagal. No-op kalau bukan dari callback.
     _answer_callback_plain_once()
-    # 10 pcs promo price (Sendy, 2 Dec 2026): qty 10 + new user
-    # -> promo price per account; otherwise the normal price. The
-    # rejection gate above already rejected 10-pcs orders from
-    # returning buyers, so only new users can bring qty 10 here;
-    # the helper itself still checks has_completed_order as a
-    # second defense. Prices are frozen on the order (sell_each /
-    # sell_total / manual_total / pay_total / price_tier) so the
-    # payable total, QRIS, and admin notification stay consistent.
-    # Modal does NOT change (balance checks still use modal); the 7%
-    # fee applies to the old tier only, the new tier already includes
-    # it in the sell price.
+    # Harga jual flat untuk semua pengguna (Sendy 9 Des 2026: promo
+    # 10 pcs + tier lama dihapus). Prices are frozen on the order
+    # (sell_each / sell_total / manual_total / pay_total /
+    # price_tier="new") so the payable total, QRIS, and admin
+    # notification stay consistent. Modal does NOT change (balance
+    # checks still use modal).
     sell_each = sell_price_for_user(product_id, quantity, chat_id)
     if sell_each is None:
         sell_each = product.get("price_per_account") or 0
     sell_total = sell_each * quantity
     modal_total = (product.get("price_per_account") or 0) * quantity
-    # 7% topup fee (Sendy decision 29 Nov 2026): MM topup cost 6% +
-    # Rp1.000 per Rp100.000 = 7% of modal, paid by the buyer.
-    # SINCE 6 Dec 2026 (profit exactly Rp50.000/100rb modal): the NEW
-    # tier already includes the topup cost in the sell price
-    # (modal x 1.582), so topup_cost = 0 and target = sell_total only.
-    # The OLD tier (grandfathered) still pays +7% as before. Target to
-    # receive: new tier = sell price; old tier = sell price + 7% modal.
-    # Otomatis = grossed-up target (iPaymu fee on top); Manual = target
-    # only (no iPaymu fee, but the old tier still includes topup cost).
-    _tier = user_price_tier(chat_id)
-    topup_cost = modal_total * 7 // 100 if _tier == "old" else 0
+    # 7% topup fee (Sendy decision 29 Nov 2026) DULU ditagih ke
+    # pembeli tier lama; sejak 6 Des 2026 biaya topup sudah termasuk
+    # di harga jual, jadi topup_cost = 0 dan target = sell_total.
+    # Tier lama (yang masih membayar +7%) dihapus 9 Des 2026.
+    # Otomatis = grossed-up target (iPaymu fee on top); Manual =
+    # target only (no iPaymu fee).
+    topup_cost = 0
     net_target = sell_total + topup_cost
     # Harga Otomatis: kalau Karuhun yang dipakai (pengganti iPaymu,
     # 1 Des 2026), TIDAK ada gross-up — Karuhun tidak memotong fee
@@ -13582,7 +13254,7 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         "sell_each": sell_each, "sell_total": sell_total,
         "topup_cost": topup_cost, "manual_total": net_target,
         "pay_total": pay_total, "pay_fee": pay_fee,
-        "price_tier": _tier,
+        "price_tier": "new",
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
         "tipe": _order_tipe,
@@ -14969,22 +14641,11 @@ def handle_input_state(chat_id, username, text):
         # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): 10 yang
         # diketik manual di durasi 3/7 ditolak juga, bukan diam-diam
         # diubah.
-        if (not is_hotmail and qty == PROMO10_QTY
+        if (not is_hotmail and qty == QTY10
                 and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS):
             send_message(chat_id, QTY10_ONLY_1D_MSG)
             clear_state(chat_id)
-            show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                              dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "otomatis")
-            return True
-        # Promo 10 pcs (Sendy, 2 Des 2026): 10 yang diketik manual
-        # oleh pembeli lama ditolak juga, bukan diam-diam diubah.
-        if (not is_hotmail and qty == PROMO10_QTY
-                and (draft.get("dur") or "7") in PROMO10_DURS
-                and not promo10_is_new(chat_id)):
-            send_message(chat_id, PROMO10_REJECT_MSG)
-            clear_state(chat_id)
-            show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
+            show_gsuite_order(chat_id, qty=20,
                               dur=draft.get("dur") or "7",
                               tipe=draft.get("tipe") or "otomatis")
             return True
@@ -15600,23 +15261,11 @@ def handle_callback(query):
             show_gsuite_order(chat_id, qty=MAX_ORDER_QTY, dur=draft.get("dur") or "7",
                               tipe=draft.get("tipe") or "otomatis", message=msg)
             return
-        # Promo 10 pcs (Sendy, 2 Des 2026): tombol 10 dari keyboard
-        # lama yang masih tampil di HP pembeli lama ditolak di sini,
-        # sebelum layar jumlah dimuat ulang tanpa 10. Penjaga ini
-        # dicek DULU supaya pembeli lama selalu mendapat pesan promo,
-        # di durasi apa pun.
-        if qty == PROMO10_QTY and not promo10_is_new(chat_id):
-            send_message(chat_id, PROMO10_REJECT_MSG)
-            show_gsuite_order(chat_id, qty=PROMO10_FALLBACK_QTY,
-                              dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "otomatis", message=msg)
-            return
         # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026 08:18 WIB):
         # tombol 10 yang diketuk saat durasi 3/7 memindahkan durasi
-        # ke 1 Hari dengan jumlah tetap 10 (promo untuk pengguna
-        # baru), bukan ditolak.
-        if qty == PROMO10_QTY and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS:
-            show_gsuite_order(chat_id, qty=PROMO10_QTY, dur="1",
+        # ke 1 Hari dengan jumlah tetap 10, bukan ditolak.
+        if qty == QTY10 and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS:
+            show_gsuite_order(chat_id, qty=QTY10, dur="1",
                               tipe=draft.get("tipe") or "otomatis", message=msg)
             return
         if qty == draft.get("quantity"):
