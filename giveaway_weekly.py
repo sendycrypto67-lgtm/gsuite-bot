@@ -9,7 +9,8 @@ ATURAN:
 - Peserta: pembeli dengan minimal 1 order SELESAI (status "done")
   dalam 7 hari terakhir sebelum jam undian. SATU entri per pembeli,
   berapa pun jumlah order selesainya.
-- Dikecualikan: admin (581445854 dan 5310306538), order tes
+- Dikecualikan: admin (581445854 dan 5310306538), akun bot
+  @Bahangarapan_bot (8498473221), order tes
   GSB-TEST-1 (diabaikan saat hitung peserta), dan pemenang minggu
   lalu (dibaca dari giveaways.json).
 - Hadiah: 10 akun Regular 1 Hari gratis. Order dibuat di MM
@@ -32,18 +33,25 @@ ATURAN:
   dicetak) + post_to_channel ke channel toko (helper ada di
   gsuite_bot setelah gabung fitur channel 7 Des 2026).
 
-DRAF TEKS PENGUMUMAN PEMENANG (broadcast, lihat juga
-build_announcement_text di bawah):
+DRAF TEKS PENGUMUMAN PEMENANG (broadcast + channel, format disetujui
+Sendy 8 Des 2026; username pemenang tampil UTUH, bukti undian
+dicantumkan supaya tidak dikira settingan):
 
-    🎁 Pemenang Giveaway Mingguan!
+    🎁 Pemenang Giveaway Mingguan! 🎉
 
-    Selamat untuk <nama pemenang>! Kamu menang 10 akun GSuite
-    Regular 1 Hari gratis. Akun hadiah sudah dikirim lewat chat
-    bot, cek pesan kamu.
+    Selamat untuk @Deynaja627! 🥳
+    Dia menang 10 akun GSuite Regular 1 Hari gratis. Akun hadiah
+    sudah dikirim lewat chat bot ke pemenang. 📩
+
+    🧾 Bukti Undian:
+    🆔 ID Undian: GW-20261208
+    👥 Peserta: 60 orang
+    🧾 No. Order Hadiah: RS-XXXXXX
+    🕖 Waktu Undian: 2026-12-08 19:00 WIB
 
     Terima kasih untuk semua yang sudah order minggu ini. Undian
     berikutnya Minggu depan jam 19:00 WIB. Makin sering order,
-    makin besar kesempatan menang. Semoga beruntung!
+    makin besar kesempatan menang. Semoga beruntung! 🍀
 
 Jalankan: python3 giveaway_weekly.py [--dry-run] [--seed N]
   --dry-run : tampilkan peserta + pemenang terpilih, tanpa kirim
@@ -78,7 +86,7 @@ PRIZE_PRODUCT = "regular_1d"
 PRIZE_QTY = 10
 PRIZE_MODAL = 1500  # 10 akun x Rp150 modal per akun Regular 1 Hari
 WINDOW_SECONDS = 7 * 86400
-EXCLUDED_CHAT_IDS = {581445854, 5310306538}
+EXCLUDED_CHAT_IDS = {581445854, 5310306538, 8498473221}
 TEST_ORDER_ID = "GSB-TEST-1"
 VPS = "root@207.180.238.59"
 SSH_KEY = "/home/hatch/.ssh/id_ed25519"
@@ -113,7 +121,7 @@ def eligible_participants(orders, now=None):
 
     Syarat: minimal 1 order status "done" dengan created_at dalam
     7 hari terakhir (now - 7 hari s.d. now). Satu entri per pembeli.
-    Dikecualikan: admin, order tes GSB-TEST-1, dan pemenang minggu
+    Dikecualikan: admin, akun bot, order tes GSB-TEST-1, dan pemenang minggu
     lalu. TIDAK ada cek kedua via has_completed_order: cek itu baca
     ulang orders.json lokal (basi di folder skrip), dan loop ini
     sendiri sudah membuktikan pembeli punya order done dalam jendela.
@@ -210,20 +218,40 @@ def build_winner_dm_texts(draw_id, account_lines):
     return [header] + chunks + [closing]
 
 
-def build_announcement_text(winner_name, draw_id, participant_count):
-    """Draf teks pengumuman pemenang untuk broadcast + channel."""
+def build_announcement_text(winner_name, draw_id, participant_count,
+                            trx_id=None, draw_date=None):
+    """Draf teks pengumuman pemenang untuk broadcast + channel.
+
+    Username pemenang tampil UTUH (perintah Sendy 8 Des 2026
+    19:03 WIB, membatalkan aturan sensor sebelumnya) supaya semua
+    tahu siapa yang menang. Bukti undian dicantumkan supaya tidak
+    dikira settingan: ID undian, jumlah peserta, nomor order hadiah
+    (trx), dan waktu undian. Kalimat orang ketiga ("Dia menang"),
+    jangan "kamu menang", supaya tidak terbaca semua orang menang.
+    """
     name = winner_name or "pemenang minggu ini"
-    return ("🎁 Pemenang Giveaway Mingguan!\n"
-            "\n"
-            "Selamat untuk %s! Kamu menang %d akun GSuite Regular "
-            "1 Hari gratis. Akun hadiah sudah dikirim lewat chat "
-            "bot, cek pesan kamu.\n"
-            "\n"
-            "Terima kasih untuk semua yang sudah order minggu ini "
-            "(%d peserta ikut undian). Undian berikutnya Minggu "
-            "depan jam 19:00 WIB. Makin sering order, makin besar "
-            "kesempatan menang. Semoga beruntung!" % (
-                name, PRIZE_QTY, participant_count))
+    lines = [
+        "🎁 Pemenang Giveaway Mingguan! 🎉",
+        "",
+        "Selamat untuk %s! 🥳" % name,
+        "Dia menang %d akun GSuite Regular 1 Hari gratis. "
+        "Akun hadiah sudah dikirim lewat chat bot ke pemenang. 📩" % PRIZE_QTY,
+        "",
+        "🧾 Bukti Undian:",
+        "🆔 ID Undian: %s" % draw_id,
+        "👥 Peserta: %d orang" % participant_count,
+    ]
+    if trx_id:
+        lines.append("🧾 No. Order Hadiah: %s" % trx_id)
+    if draw_date:
+        lines.append("🕖 Waktu Undian: %s" % draw_date)
+    lines += [
+        "",
+        "Terima kasih untuk semua yang sudah order minggu ini. "
+        "Undian berikutnya Minggu depan jam 19:00 WIB. Makin sering "
+        "order, makin besar kesempatan menang. Semoga beruntung! 🍀",
+    ]
+    return "\n".join(lines)
 
 
 # ---------------- kirim hadiah ----------------
@@ -244,17 +272,43 @@ def deliver_prize(winner_chat_id, accounts, draw_id, password):
 
 
 def _winner_display_name(winner_chat_id):
-    """Nama tampil pemenang dari users.json (username dulu, lalu
-    first_name). None kalau tidak ketemu."""
+    """Nama tampil pemenang: username dulu, lalu first_name.
+
+    Sumbernya users.json FRESH dari VPS (sama seperti broadcast),
+    BUKAN USERS_FILE lokal yang basi. File lokal itu penyebab
+    pengumuman GW-20261208 tanpa nama: pemenang tidak ada di file
+    lokal, jadi nama balik None. Kalau tetap tidak ketemu, coba
+    getChat via Bot API; terakhir, pakai ID chat tersensor supaya
+    pengumuman tidak pernah tanpa identitas lagi.
+    """
+    users = {}
     try:
-        users = b._load_json(b.USERS_FILE, {})
-        u = users.get(str(winner_chat_id)) or {}
-        if u.get("username"):
-            return "@" + u["username"]
-        if u.get("first_name"):
-            return u["first_name"]
+        users, _src = fetch_users_fresh()
+    except Exception:
+        users = {}
+    u = users.get(str(winner_chat_id)) or {}
+    if u.get("username"):
+        return "@" + u["username"]
+    if u.get("first_name"):
+        return u["first_name"]
+    try:
+        token = _load_bot_token()
+        if token:
+            data = json.dumps({"chat_id": int(winner_chat_id)}).encode()
+            req = urllib.request.Request(
+                "https://api.telegram.org/bot%s/getChat" % token,
+                data=data, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                r = json.loads(resp.read()).get("result") or {}
+            if r.get("username"):
+                return "@" + r["username"]
+            if r.get("first_name"):
+                return r["first_name"]
     except Exception:
         pass
+    cid = str(winner_chat_id)
+    if len(cid) > 7:
+        return "ID %s***%s" % (cid[:4], cid[-3:])
     return None
 
 
@@ -479,7 +533,8 @@ def run_giveaway(now=None, rng=None, dry_run=False):
             b.send_message(b.ADMIN_CHAT_ID, msg)
         return dict(record, participants=peserta)
     name = _winner_display_name(winner)
-    text = build_announcement_text(name, draw_id, len(peserta))
+    text = build_announcement_text(name, draw_id, len(peserta),
+                                   trx_id=trx, draw_date=draw_date)
     ok, fail = announce_winner(text)
     print("Pengumuman terkirim ke %d pengguna, gagal %d" % (ok, fail))
     return dict(record, participants=peserta,
