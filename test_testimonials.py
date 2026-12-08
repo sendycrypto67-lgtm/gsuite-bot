@@ -262,13 +262,20 @@ def approve_id(tid):
     b.handle_callback(admin_query("testi:approve:%s" % tid))
 
 
-# ================= A. tombol menu utama =================
+# ================= A. tombol di Akun Saya =================
 reset_files()
 install_stubs()
+b.handle_callback(user_query(USER1, "account"))
+_t, _kb = last_edit_text()
+_btns = kb_texts(_kb)
+check("A1 menu Akun Saya ada tombol ⭐ Testimoni (callback testimoni), bukan di beranda",
+      _t is not None and "👤 Akun Saya" in _t
+      and any(txt == "⭐ Testimoni" and cb == "testimoni" for txt, cb in _btns),
+      "got %r %r" % (_t, _btns))
 _kb = b.main_menu_keyboard(USER1)
 _btns = kb_texts(_kb)
-check("A1 menu utama ada tombol ⭐ Testimoni sendiri (callback testimoni)",
-      any(txt == "⭐ Testimoni" and cb == "testimoni" for txt, cb in _btns),
+check("A1b beranda TIDAK lagi ada tombol Testimoni",
+      not any(cb == "testimoni" for _, cb in _btns),
       "got %r" % (_btns,))
 check("A2 tombol Ajak Teman tetap ada dan tidak berubah",
       any(txt == "🎁 Ajak Teman" and cb == "referral" for txt, cb in _btns))
@@ -280,12 +287,12 @@ tg_calls.clear()
 b.handle_callback(user_query(USER1, "testimoni"))
 _t, _kb = last_edit_text()
 _btns = kb_texts(_kb)
-check("B1 layar kosong: judul + belum ada testimoni + tombol Tulis + Kembali",
+check("B1 layar kosong: judul + belum ada testimoni + tombol Tulis + Kembali ke Akun Saya",
       _t is not None and "⭐ Testimoni Pembeli" in _t
       and "Belum ada testimoni" in _t
       and any(txt == "✏️ Tulis Testimoni" and cb == "testi:new"
               for txt, cb in _btns)
-      and any(txt == "« Kembali" and cb == "menu" for txt, cb in _btns),
+      and any(txt == "« Kembali" and cb == "account" for txt, cb in _btns),
       "got %r %r" % (_t, _btns))
 check("B2 non-admin tidak melihat tombol hapus di layar kosong",
       not any("Hapus" in (txt or "") for txt, _ in _btns))
