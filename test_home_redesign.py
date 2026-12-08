@@ -117,8 +117,8 @@ def reset_tier():
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 5 tombol (Order, Saldo, Langganan, Info, Akun Saya)",
-      [cb_ for _, cb_ in _btns] == ["order", "saldo", "sub:list",
+check("R1 beranda: tepat 5 tombol callback (Order, Saldo, Langganan, Info, Akun Saya)",
+      [cb_ for _, cb_ in _btns if cb_] == ["order", "saldo", "sub:list",
                                     "info", "account"],
       repr(_btns))
 check("R2 beranda: TIDAK ada tombol GXP di beranda",
@@ -306,6 +306,35 @@ check("R30 GXP dari layar Order: intro Pre-Order tampil + pilih jumlah",
       edits and "GSUITE X PAYMENT GPY (PRE-ORDER)" in edits[-1][1]
       and ("20pcs", "ogq:20") in flat(edits[-1][2]),
       repr(edits[-1][1][:300] if edits else edits))
+
+# ---------- 10. tombol TopNod: paling bawah, merah, buka bot baru ----------
+# (Sendy 9 Des 2026 06:10 WIB, disetujui: warna merah seperti kemarin,
+# posisi paling bawah saja.)
+install_stubs(_cat())
+_kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
+_rows = _kb["inline_keyboard"]
+check("R31 TopNod: tombol paling bawah, teks 🎡 TopNod, URL bot baru, merah",
+      _rows[-1] == [{"text": "🎡 TopNod",
+                     "url": "https://t.me/topnodreff_bot",
+                     "style": "danger"}],
+      repr(_rows))
+install_stubs(_cat(s1=9))
+_kb_po = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
+check("R32 TopNod: tetap paling bawah walau Pre-Order muncul",
+      _kb_po["inline_keyboard"][-1] == [{"text": "🎡 TopNod",
+                                         "url": "https://t.me/topnodreff_bot",
+                                         "style": "danger"}],
+      repr(_kb_po["inline_keyboard"]))
+_kb2 = b.main_menu_keyboard(NEW)
+check("R33 TopNod: tetap ada walau tanpa katalog",
+      _kb2["inline_keyboard"][-1] == [{"text": "🎡 TopNod",
+                                       "url": "https://t.me/topnodreff_bot",
+                                       "style": "danger"}],
+      repr(_kb2))
+check("R34 inline_keyboard: tombol URL 4 elemen membawa style",
+      b.inline_keyboard([[("X", "https://t.me/x", "url", "danger")]]) ==
+      {"inline_keyboard": [[{"text": "X", "url": "https://t.me/x",
+                             "style": "danger"}]]})
 
 print("---")
 print("PASS %d FAIL %d" % (len(PASS), len(FAIL)))
