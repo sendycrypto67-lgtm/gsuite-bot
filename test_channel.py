@@ -16,8 +16,9 @@ via Bot API, plus pesan sambutan sudah dipost dan dipin.
   nama+foto+deskripsi yang sama sekali lagi.
 - Gagal setChatTitle/setChatPhoto/setChatDescription -> admin diberitahu
   jelas soal hak "Change channel info"; channel_id TETAP tersimpan.
-- post_to_channel(): promo mingguan + broadcast stok ready kirim teks
-  yang sama persis ke channel, sekali per event.
+- post_to_channel(): HANYA pengumuman pemenang giveaway yang dipost
+  ke channel (Sendy 8 Des 2026 19:12 WIB). Promo mingguan, broadcast
+  stok ready, dan testimoni TIDAK lagi dipost ke channel.
 
 Mock-based, no RDP, no network, no Telegram, no bot live. Semua file
 data yang dibaca kode dipin ke fixture /tmp dan dipulihkan di akhir
@@ -571,9 +572,8 @@ check("G1 broadcast stok ready: teks sama ke pengguna (3 ok, 1 blokir gagal)",
       and all(t == _expected for _, t in _user_texts)
       and "STOK GSUITE READY" in _expected,
       "ok=%s fail=%s" % (ok, fail))
-check("G2 broadcast stok ready: teks yang sama persis dikirim sekali ke channel",
-      len(_ch) == 1 and _ch[0].get("chat_id") == CHANNEL_ID
-      and _ch[0].get("text") == _expected,
+check("G2 broadcast stok ready: TIDAK lagi dipost ke channel (aturan 8 Des 2026)",
+      _ch == [],
       "calls=%r" % (_ch,))
 
 # ================= H. batal =================
