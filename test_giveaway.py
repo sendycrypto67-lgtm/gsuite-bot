@@ -54,7 +54,6 @@ TMP = "/tmp/test_giveaway"
 TMP_GIVEAWAYS = TMP + "_giveaways.json"
 TMP_ORDERS = TMP + "_orders.json"
 TMP_USERS = TMP + "_users.json"
-TMP_PRICE_TIER = TMP + "_price_tier.json"
 TMP_BALANCES = TMP + "_balances.json"
 TMP_SUBS = TMP + "_subscriptions.json"
 TMP_CEILING = TMP + "_stock_ceiling.json"
@@ -66,7 +65,6 @@ TMP_STATES = TMP + "_states.json"
 TMP_STOCK = TMP + "_stock_snapshot.json"
 
 _ORIG = {
-    "PRICE_TIER_FILE": b.PRICE_TIER_FILE,
     "USER_BALANCES_FILE": b.USER_BALANCES_FILE,
     "ORDERS_FILE": b.ORDERS_FILE,
     "SUBSCRIPTIONS_FILE": b.SUBSCRIPTIONS_FILE,
@@ -80,7 +78,6 @@ _ORIG = {
     "STOCK_FILE": b.STOCK_FILE,
     "ADMIN_CHAT_ID": b.ADMIN_CHAT_ID,
 }
-b.PRICE_TIER_FILE = TMP_PRICE_TIER
 b.USER_BALANCES_FILE = TMP_BALANCES
 b.ORDERS_FILE = TMP_ORDERS
 b.SUBSCRIPTIONS_FILE = TMP_SUBS
@@ -197,8 +194,7 @@ def install_stubs():
 
 
 def reset_files(orders=None, giveaways=None, users=None):
-    for p in (TMP_GIVEAWAYS, TMP_ORDERS, TMP_USERS, TMP_PRICE_TIER,
-              TMP_BALANCES,
+    for p in (TMP_GIVEAWAYS, TMP_ORDERS, TMP_USERS, TMP_BALANCES,
               TMP_SUBS, TMP_CEILING, TMP_DOMAIN_CAP, TMP_WATCHLIST,
               TMP_LOG, TMP_PREFS, TMP_STATES, TMP_STOCK,
               TMP_GIVEAWAYS + ".bak", TMP_ORDERS + ".bak"):
@@ -211,7 +207,7 @@ def reset_files(orders=None, giveaways=None, users=None):
                   else {"draws": []}, f)
     with open(TMP_USERS, "w", encoding="utf-8") as f:
         json.dump(users if users is not None else {}, f)
-    for p, default in ((TMP_PRICE_TIER, {}), (TMP_BALANCES, {}),
+    for p, default in ((TMP_BALANCES, {}),
                        (TMP_SUBS, {}), (TMP_CEILING, {}),
                        (TMP_DOMAIN_CAP, {}), (TMP_WATCHLIST, {}),
                        (TMP_PREFS, {}), (TMP_STATES, {}),
