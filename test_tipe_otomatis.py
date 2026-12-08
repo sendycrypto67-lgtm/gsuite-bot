@@ -235,19 +235,19 @@ check("T20 pesan bawah acak->urut: isi PERSIS baris pendek",
       b._send_tipe_switch_line(NEW, _o2, "acak") is True
       and sent[-1][1] == LINE_ACAK_OUT, repr(sent))
 
-# ---------- 6. jarak promo -> baris kosong -> baris pindah ----------
+# ---------- 6. qty 10 + baris pindah (promo 10 pcs dihapus 9 Des 2026) ----------
 reset_ceiling()
 b.record_stock_ceiling("regular_1d", 0, "urut")
 b.record_stock_ceiling("regular_1d", 27, "acak")
-install_stubs([])  # pengguna baru -> promo 10 pcs tampil
+install_stubs([])  # qty 10 harga list normal, tanpa baris promo
 b.show_gsuite_order(NEW, qty=10, dur="1")
 _lines = summary_of_last_edit().split("\n")
-_promo_i = next(i for i, l in enumerate(_lines) if b.PROMO10_LINE in l)
 _switch_i = next(i for i, l in enumerate(_lines) if LINE_URUT_OUT in l)
-check("T21 promo + pindah: promo, SATU baris kosong, lalu baris pindah",
-      _switch_i == _promo_i + 2 and _lines[_promo_i + 1] == "",
-      repr(_lines[_promo_i:_switch_i + 1]))
-# Tanpa promo (qty 20 / pengguna lama): tidak ada baris kosong tambahan.
+check("T21 qty 10 + pindah: tanpa baris promo, baris pindah tampil",
+      "🔥" not in summary_of_last_edit()
+      and _switch_i >= 0,
+      repr(_lines[max(0, _switch_i - 2):_switch_i + 1]))
+# qty 20: tidak ada baris kosong tambahan sebelum baris pindah.
 reset_ceiling()
 b.record_stock_ceiling("regular_1d", 0, "urut")
 b.record_stock_ceiling("regular_1d", 27, "acak")
@@ -257,7 +257,7 @@ b.show_gsuite_order(OLD, qty=20, dur="1")
 _lines = summary_of_last_edit().split("\n")
 _switch_i = next(i for i, l in enumerate(_lines) if LINE_URUT_OUT in l)
 check("T22 tanpa promo: baris pindah tampil tanpa baris kosong sebelumya",
-      b.PROMO10_LINE not in summary_of_last_edit()
+      "🔥" not in summary_of_last_edit()
       and _lines[_switch_i - 1] != "",
       repr(_lines[max(0, _switch_i - 2):_switch_i + 1]))
 
@@ -283,14 +283,14 @@ check("T26 kedua tipe habis -> ada peringatan PO di ringkasan",
 reset_ceiling()
 install_stubs([])
 b.show_gsuite_order(OLD, qty=50, dur="7")
-check("T27 harga 50pcs 7 Hari tetap Rp43.500",
-      "Total Produk: Rp43.500" in summary_of_last_edit()
-      and "✦ Bayar • Rp43.500" in [t for row in rows_of_last_edit()
+check("T27 harga 50pcs 7 Hari = Rp44.000 (harga baru 880)",
+      "Total Produk: Rp44.000" in summary_of_last_edit()
+      and "✦ Bayar • Rp44.000" in [t for row in rows_of_last_edit()
                                    for (t, _, _) in row])
 install_stubs([])
 b.show_gsuite_order(NEW, qty=10, dur="1")
-check("T28 harga promo 10pcs 1 Hari pengguna baru tetap Rp2.300",
-      "Total Produk: Rp2.300" in summary_of_last_edit())
+check("T28 harga 10pcs 1 Hari pengguna baru = Rp2.400 (harga list)",
+      "Total Produk: Rp2.400" in summary_of_last_edit())
 reset_ceiling()
 install_stubs([])
 b.show_gsuite_order(OLD, qty=20, dur="3")
