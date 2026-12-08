@@ -15,17 +15,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 # Audit mendalam kedua 7 Des 2026: pin file data ke /tmp supaya
-# tes tidak pernah membaca/menulis data live (PRICE_TIER_FILE
-# dibaca fungsi asli, REFERRALS_FILE ditulis kupon_aktif saat
-# menemukan kupon kedaluwarsa).
-_PIN_TIER = "/tmp/test_order_screen_design_tier.json"
+# tes tidak pernah membaca/menulis data live (REFERRALS_FILE ditulis
+# kupon_aktif saat menemukan kupon kedaluwarsa; PRICE_TIER_FILE
+# dihapus 9 Des 2026 bersama mesin tier).
 _PIN_REF = "/tmp/test_order_screen_design_referrals.json"
-for _pf in (_PIN_TIER, _PIN_REF):
-    try:
-        os.remove(_pf)
-    except Exception:
-        pass
-b.PRICE_TIER_FILE = _PIN_TIER
+try:
+    os.remove(_PIN_REF)
+except Exception:
+    pass
 b.REFERRALS_FILE = _PIN_REF
 
 PASS = []
@@ -110,13 +107,13 @@ rows = rows_of_last_edit()
 check("O1 urutan baris: judul JUMLAH, jumlah 2 baris, judul DURASI, "
       "durasi, judul TIPE, Otomatis, Urut|Random, Bayar, Kembali",
       [r[0][0] for r in rows] == [
-          "📦 ── JUMLAH ──", "✓ 20pcs", "200pcs", "⏱ ── DURASI ──",
+          "📦 ── JUMLAH ──", "10pcs", "100pcs", "⏱ ── DURASI ──",
           "✓ 1 Hari", "🔀 ── TIPE ──", "✓ Otomatis", "Urut",
           "✦ Bayar • Rp4.800", "« Kembali"],
       repr(rows))
-check("O2 jumlah: 2 baris x 3 tombol (20/50/100, 200/300/500)",
-      [t for t, _, _ in rows[1]] == ["✓ 20pcs", "50pcs", "100pcs"]
-      and [t for t, _, _ in rows[2]] == ["200pcs", "300pcs", "500pcs"],
+check("O2 jumlah: 2 baris (10/20/50, 100/200/300/500)",
+      [t for t, _, _ in rows[1]] == ["10pcs", "✓ 20pcs", "50pcs"]
+      and [t for t, _, _ in rows[2]] == ["100pcs", "200pcs", "300pcs", "500pcs"],
       repr(rows[1:3]))
 check("O3 durasi: 1 baris x 3 tombol",
       [t for t, _, _ in rows[4]] == ["✓ 1 Hari", "3 Hari", "7 Hari"],
@@ -151,8 +148,8 @@ check("O9 yang dipilih hijau ✓, yang lain biru",
 # ---------- 3. total Bayar dinamis ikut jumlah + durasi ----------
 install_stubs()
 b.show_gsuite_order(OLD, qty=50, dur="7")
-check("O10 Bayar 50pcs 7 Hari = Rp43.500 (harga list)",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp43.500",
+check("O10 Bayar 50pcs 7 Hari = Rp44.000 (harga list)",
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp44.000",
       repr(rows_of_last_edit()[8]))
 install_stubs()
 b.show_gsuite_order(OLD, qty=20, dur="3")
@@ -160,10 +157,10 @@ check("O11 Bayar 20pcs 3 Hari = Rp11.200 (harga list)",
       rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp11.200",
       repr(rows_of_last_edit()[8]))
 install_stubs()
-b.load_orders = lambda: []  # pengguna baru -> promo 10 pcs Rp230
+b.load_orders = lambda: []  # qty 10 harga list normal Rp240
 b.show_gsuite_order(NEW, qty=10, dur="1")
-check("O12 Bayar promo 10pcs 1 Hari pengguna baru = Rp2.300",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp2.300",
+check("O12 Bayar 10pcs 1 Hari = Rp2.400 (harga list normal)",
+      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp2.400",
       repr(rows_of_last_edit()[8]))
 check("O12b tombol voucher TIDAK ada lagi (dihapus 9 Des 2026)",
       all(not (btn[1] or "").startswith("voucher:")
