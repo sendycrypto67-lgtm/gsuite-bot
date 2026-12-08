@@ -33,17 +33,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 # Audit mendalam kedua 7 Des 2026: pin file data ke /tmp supaya
-# tes tidak pernah membaca/menulis data live (PRICE_TIER_FILE
-# dibaca fungsi asli, REFERRALS_FILE ditulis kupon_aktif saat
-# menemukan kupon kedaluwarsa).
-_PIN_TIER = "/tmp/test_default_7d_tier.json"
+# tes tidak pernah membaca/menulis data live (REFERRALS_FILE ditulis
+# kupon_aktif saat menemukan kupon kedaluwarsa; PRICE_TIER_FILE
+# dihapus 9 Des 2026 bersama mesin tier).
 _PIN_REF = "/tmp/test_default_7d_referrals.json"
-for _pf in (_PIN_TIER, _PIN_REF):
+for _pf in (_PIN_REF,):
     try:
         os.remove(_pf)
     except Exception:
         pass
-b.PRICE_TIER_FILE = _PIN_TIER
 b.REFERRALS_FILE = _PIN_REF
 
 PASS = []
@@ -165,17 +163,17 @@ check("D1c fresh screen for returning user is also 1 Hari x 50",
       and "Jumlah: 50 pcs" in edits[-1][1],
       repr(edits[-1][1]))
 
-# ---------- 2. qty 10: only 1 Hari button, new promo line ----------
+# ---------- 2. qty 10: only 1 Hari button, harga list normal ----------
 install_stubs()
 b.show_gsuite_order(NEW, qty=10, dur="1")
-check("D2 qty 10: promo line is the NEW exact text",
-      b.PROMO10_LINE in edits[-1][1]
-      and b.PROMO10_LINE == "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!",
+check("D2 qty 10: tanpa baris promo, harga list Rp240 / Rp2.400",
+      "🔥" not in edits[-1][1]
+      and "Harga Satuan: Rp240" in edits[-1][1]
+      and "Total Produk: Rp2.400" in edits[-1][1],
       repr(edits[-1][1]))
-check("D2b qty 10: promo price Rp230 / Rp2.300",
-      "Harga Satuan: Rp230" in edits[-1][1]
-      and "Total Produk: Rp2.300" in edits[-1][1],
-      repr(edits[-1][1]))
+check("D2b qty 10: tombol 10 label jumlah biasa (bukan PROMO)",
+      ("✓ 10pcs", "oq:10") in buttons_of_last_edit(),
+      repr(buttons_of_last_edit()))
 check("D2c qty 10: duration row shows ONLY 1 Hari",
       ("✓ 1 Hari", "odur:1") in buttons_of_last_edit()
       and ("3 Hari", "odur:3") not in buttons_of_last_edit()
@@ -190,8 +188,8 @@ check("D3 qty 20 dur 1: all three duration buttons back",
       and ("3 Hari", "odur:3") in buttons_of_last_edit()
       and ("7 Hari", "odur:7") in buttons_of_last_edit(),
       repr(buttons_of_last_edit()))
-check("D3b qty 20 dur 1: promo line NOT shown",
-      b.PROMO10_LINE not in edits[-1][1],
+check("D3b qty 20 dur 1: tanpa baris promo",
+      "🔥" not in edits[-1][1],
       repr(edits[-1][1]))
 check("D3c qty 20 dur 1: baris hemat 💡 SUDAH HILANG (dihapus 5 Des 2026)",
       "💡 7 Hari" not in edits[-1][1],
@@ -209,7 +207,7 @@ for _dur, _prod in (("7", "regular_7d"), ("3", "regular_3d")):
           sent == []
           and "Durasi: 1 hari" in edits[-1][1]
           and "Jumlah: 10 pcs" in edits[-1][1]
-          and b.PROMO10_LINE in edits[-1][1],
+          and "🔥" not in edits[-1][1],
           "sent=%s edits=%s" % ([t for _, t, _ in sent],
                                  edits[-1][1] if edits else ""))
     check("D4b oq:10 from dur %s: draft updated to dur 1 qty 10" % _dur,
@@ -217,13 +215,13 @@ for _dur, _prod in (("7", "regular_7d"), ("3", "regular_3d")):
           and (state_store.get(str(NEW)) or {}).get("draft", {}).get("quantity") == 10,
           str(state_store.get(str(NEW))))
 
-# ---------- 5. returning user never sees the 10 button ----------
+# ---------- 5. returning user LIHAT tombol 10 (promo dihapus 9 Des 2026) ----------
 install_stubs(orders_with_done(OLD))
 for _dur in ("1", "3", "7"):
     edits.clear()
     b.show_gsuite_order(OLD, qty=20, dur=_dur)
-    check("D5 returning user dur %s: no oq:10 button" % _dur,
-          not any(cb == "oq:10" for _, cb in buttons_of_last_edit()),
+    check("D5 returning user dur %s: oq:10 button tampil (harga list)" % _dur,
+          any(cb == "oq:10" for _, cb in buttons_of_last_edit()),
           repr(buttons_of_last_edit()))
 
 # ---------- 6. Lihat 7 Hari button gone, baris 💡 juga dihapus ----------
