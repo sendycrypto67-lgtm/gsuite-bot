@@ -108,14 +108,14 @@ check("A3: baru 1351 -> 1001 (dibulatkan ke atas)",
       b._wallet_modal_equivalent(1351, "new") == 1001)
 check("A4: worst pair baru = GXP promo (1000, 1350)",
       b._wallet_worst_modal_paid_pair("new") == (1000, 1350))
-check("A5: worst pair lama = Hotmail (800, 1106)",
-      b._wallet_worst_modal_paid_pair("old") == (800, 1106))
-check("A6: lama 1106 -> 800 (Hotmail 800/1106)",
-      b._wallet_modal_equivalent(1106, "old") == 800)
+check("A5: worst pair lama = 1 Hari promo 10 pcs (150, 200)",
+      b._wallet_worst_modal_paid_pair("old") == (150, 200))
+check("A6: lama 1106 -> 830 (1 Hari 150/200)",
+      b._wallet_modal_equivalent(1106, "old") == 830)
 check("A7: baru 4212 -> 3120 (ceil 4212*1000/1350)",
       b._wallet_modal_equivalent(4212, "new") == 3120)
-check("A8: lama 4212 -> 3047 (ceil 4212*800/1106)",
-      b._wallet_modal_equivalent(4212, "old") == 3047)
+check("A8: lama 4212 -> 3159 (ceil 4212*150/200)",
+      b._wallet_modal_equivalent(4212, "old") == 3159)
 check("A9: entries baru 1350+1350 -> 2000",
       b._wallet_reserve_required_entries([(CHAT_A, 1350), (CHAT_B, 1350)]) == 2000)
 check("A10: paid per akun baru: GXP promo 1350; lama: GXP 1350 + 7% modal",
