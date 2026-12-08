@@ -6,8 +6,9 @@ Spec (approved Sendy 4 Des 2026 01:47 WIB "Setuju, pasang"; per-tier
 - Admin panel button "💰 Cadangan Dompet" (callback admin_wallet,
   admin-only) shows: users with wallet balance, total wallet, required
   reseller reserve (= jumlah ekuivalen modal terburuk tiap pengguna,
-  per tier: baru GXP promo 1000/1350 = 74,1%; lama Hotmail 800/1106 =
-  72,3%; dibulatkan ke atas per pengguna), live reseller balance,
+  flat untuk semua pengguna: Hotmail 800/1270 = 63,0% (sejak 9 Des
+  2026, promo GXP + promo 10 pcs + tier lama dihapus); dibulatkan ke
+  atas per pengguna), live reseller balance,
   status cukup/kurang, and the full user list largest first.
 - Warn admin when reseller balance < required reserve, with striking
   emojis, throttled to 1x/hour (checked in the stock sync, every 3 min).
@@ -21,7 +22,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 _ORIGINALS = {n: getattr(b, n) for n in ['send_message', 'USER_BALANCES_FILE',
-                                         'PRICE_TIER_FILE',
                                          'load_users', 'mm_get_account',
                                          'load_balance_snapshot',
                                          'ADMIN_CHAT_ID', 'get_products',
@@ -52,15 +52,8 @@ TMP_BAL = "/tmp/test_wallet_reserve_balances.json"
 if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
 b.USER_BALANCES_FILE = TMP_BAL
-# Pin the price-tier file too: the reserve math resolves each user's
-# tier from price_tier.json, and the real snapshot (written at deploy,
-# 6 Dec 2026) grandfathers 3 of the 4 fixture chat ids, which would
-# silently change the expected reserve. Fixture users are new tier.
-TMP_TIER = "/tmp/test_wallet_reserve_price_tier.json"
-if os.path.exists(TMP_TIER):
-    os.remove(TMP_TIER)
-b.PRICE_TIER_FILE = TMP_TIER
-b._save_json(TMP_TIER, {"grandfathered": {}, "flipped": {}})
+# Mesin tier dihapus 9 Des 2026: cadangan dihitung dari harga list
+# flat (worst pair Hotmail 800/1270) untuk semua pengguna.
 
 sent = []  # (chat_id, text, reply_markup)
 
@@ -100,45 +93,46 @@ def reset_run():
     b._LAST_WALLET_RESERVE_WARN_AT[0] = 0
 
 
-# ================= A. reserve math (per-tier, Sendy 6 Des 2026) =================
+# ================= A. reserve math (flat, 9 Des 2026) =================
+# Worst pair untuk semua pengguna: Hotmail 800/1270 = 63,0%.
 check("A1: saldo 0 -> ekuivalen 0", b._wallet_modal_equivalent(0, "new") == 0)
-check("A2: baru 1350 -> 1000 (GXP promo 1000/1350)",
-      b._wallet_modal_equivalent(1350, "new") == 1000)
-check("A3: baru 1351 -> 1001 (dibulatkan ke atas)",
-      b._wallet_modal_equivalent(1351, "new") == 1001)
-check("A4: worst pair baru = GXP promo (1000, 1350)",
-      b._wallet_worst_modal_paid_pair("new") == (1000, 1350))
-check("A5: worst pair lama = 1 Hari promo 10 pcs (150, 200)",
-      b._wallet_worst_modal_paid_pair("old") == (150, 200))
-check("A6: lama 1106 -> 830 (1 Hari 150/200)",
-      b._wallet_modal_equivalent(1106, "old") == 830)
-check("A7: baru 4212 -> 3120 (ceil 4212*1000/1350)",
-      b._wallet_modal_equivalent(4212, "new") == 3120)
-check("A8: lama 4212 -> 3159 (ceil 4212*150/200)",
-      b._wallet_modal_equivalent(4212, "old") == 3159)
-check("A9: entries baru 1350+1350 -> 2000",
-      b._wallet_reserve_required_entries([(CHAT_A, 1350), (CHAT_B, 1350)]) == 2000)
-check("A10: paid per akun baru: GXP promo 1350; lama: GXP 1350 + 7% modal",
-      b._paid_price_per_account("gxp_gpy", "new") == 1350
-      and b._paid_price_per_account("gxp_gpy", "old") == 1420
+check("A2: 1350 -> 851 (Hotmail 800/1270, ceil)",
+      b._wallet_modal_equivalent(1350, "new") == 851)
+check("A3: 1351 -> 852 (dibulatkan ke atas)",
+      b._wallet_modal_equivalent(1351, "new") == 852)
+check("A4: worst pair baru = Hotmail (800, 1270)",
+      b._wallet_worst_modal_paid_pair("new") == (800, 1270))
+check("A5: worst pair lama = Hotmail juga (flat, tier diabaikan)",
+      b._wallet_worst_modal_paid_pair("old") == (800, 1270))
+check("A6: lama 1106 -> 697 (Hotmail 800/1270, ceil)",
+      b._wallet_modal_equivalent(1106, "old") == 697)
+check("A7: baru 4212 -> 2654 (ceil 4212*800/1270)",
+      b._wallet_modal_equivalent(4212, "new") == 2654)
+check("A8: lama 4212 -> 2654 (flat, sama seperti baru)",
+      b._wallet_modal_equivalent(4212, "old") == 2654)
+check("A9: entries 1350+1350 -> 1702 (851 + 851)",
+      b._wallet_reserve_required_entries([(CHAT_A, 1350), (CHAT_B, 1350)]) == 1702)
+check("A10: paid per akun flat: GXP 1590; Hotmail 1270 (baru = lama)",
+      b._paid_price_per_account("gxp_gpy", "new") == 1590
+      and b._paid_price_per_account("gxp_gpy", "old") == 1590
       and b._paid_price_per_account("hotmail", "new") == 1270
-      and b._paid_price_per_account("hotmail", "old") == 1106)
+      and b._paid_price_per_account("hotmail", "old") == 1270)
 
 # ================= B. summary =================
 reset_run()
 seed_wallet({CHAT_A: 4212, CHAT_B: 4211, CHAT_C: 3785, CHAT_D: 2006})
 set_mm(83000)
 s = b.wallet_reserve_summary()
-check("B1: summary 4 pengguna, total 14214, wajib 10530 (per-tier)",
-      s["n_users"] == 4 and s["total"] == 14214 and s["required"] == 10530,
+check("B1: summary 4 pengguna, total 14214, wajib 8956 (flat)",
+      s["n_users"] == 4 and s["total"] == 14214 and s["required"] == 8956,
       repr(s))
 check("B2: reseller 83000 -> cukup, kurang 0",
       s["sufficient"] is True and s["shortfall"] == 0
       and s["reseller"] == 83000, repr(s))
 set_mm(5000)
 s = b.wallet_reserve_summary()
-check("B3: reseller 5000 -> kurang 5530",
-      s["sufficient"] is False and s["shortfall"] == 5530, repr(s))
+check("B3: reseller 5000 -> kurang 3956",
+      s["sufficient"] is False and s["shortfall"] == 3956, repr(s))
 # Fallback snapshot kalau API MM gagal.
 b.mm_get_account = lambda: {"ok": False, "json": {}}
 b.load_balance_snapshot = lambda: 83000
@@ -162,7 +156,7 @@ check("C1: layar tampil 1 pesan saat daftar pendek", len(sent) == 1,
 _text = sent[0][1]
 check("C2: layar berisi total, wajib, reseller, status cukup",
       "Total saldo dompet: Rp14.214" in _text
-      and "Saldo wajib reseller: Rp10.530" in _text
+      and "Saldo wajib reseller: Rp8.956" in _text
       and "Saldo reseller sekarang: Rp83.000" in _text
       and "✅ CUKUP" in _text, repr(_text))
 check("C3: daftar diurutkan dari saldo terbesar",
@@ -178,8 +172,8 @@ check("C4: tombol kembali ke panel admin ada",
 reset_run()
 set_mm(5000)
 b.show_wallet_reserve(ADMIN)
-check("C5: layar saat kurang tampil 🚨🚨 KURANG Rp5.530",
-      len(sent) == 1 and "🚨🚨 KURANG Rp5.530" in sent[0][1],
+check("C5: layar saat kurang tampil 🚨🚨 KURANG Rp3.956",
+      len(sent) == 1 and "🚨🚨 KURANG Rp3.956" in sent[0][1],
       repr(sent))
 # Kosong.
 reset_run()
@@ -219,7 +213,7 @@ b._check_wallet_reserve_warn()
 check("D1: saldo kurang -> peringatan terkirim dengan emoji mencolok",
       len(sent) == 1 and sent[0][0] == ADMIN
       and "🚨🚨 SALDO WAJIB KURANG!" in sent[0][1]
-      and "KURANG Rp5.530" in sent[0][1], repr(sent))
+      and "KURANG Rp3.956" in sent[0][1], repr(sent))
 b._check_wallet_reserve_warn()
 check("D2: peringatan kedua dalam 1 jam ditahan (throttle)",
       len(sent) == 1, repr(len(sent)))
@@ -267,5 +261,3 @@ for _n, _v in _ORIGINALS.items():
     setattr(b, _n, _v)
 if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
-if os.path.exists(TMP_TIER):
-    os.remove(TMP_TIER)
