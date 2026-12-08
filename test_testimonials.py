@@ -1,8 +1,9 @@
 """Tests for Testimoni Pembeli (Sendy 7 Des 2026): pembeli kirim
 testimoni dari menu utama (maks 300 karakter) -> tersimpan pending ->
 admin 581445854 setujui/tolak lewat tombol -> yang disetujui tampil di
-layar ⭐ Testimoni (5 terbaru) + dipost ke channel kalau helper
-post_to_channel tersedia -> admin bisa hapus dari layar (tombol hapus
+layar ⭐ Testimoni (5 terbaru); TIDAK dipost ke channel lagi (Sendy
+8 Des 2026 19:12 WIB: channel hanya untuk pengumuman pemenang
+giveaway) -> admin bisa hapus dari layar (tombol hapus
 hanya terlihat admin).
 
 Mock-based, no RDP, no network, no Telegram, no bot live. Semua file
@@ -368,16 +369,17 @@ check("D3 testimoni terbit tampil di layar pengguna lain, username disensor",
       _t is not None and "Akun langsung aktif, harga bersahabat." in _t
       and "@u1***1" in _t and "@u111001" not in _t,
       "got %r" % (_t,))
-# helper channel dipasang (simulasi pekerja lain) -> post dipanggil
+# helper channel dipasang pun testimoni TIDAK dipost ke channel lagi
+# (Sendy 8 Des 2026 19:12 WIB: channel hanya untuk pengumuman
+# pemenang giveaway). Approve tetap jalan, tampil di layar saja.
 reset_files()
 install_stubs()
 b.post_to_channel = fake_post_to_channel
 _tid2 = submit_and_get_id(USER2, "Pelayanan cepat, akun langsung bisa dipakai.")
 channel_posts.clear()
 approve_id(_tid2)
-check("D4 helper channel ada: teks testimoni dipost ke channel",
-      len(channel_posts) == 1
-      and "Pelayanan cepat, akun langsung bisa dipakai." in channel_posts[0],
+check("D4 helper channel ada: testimoni TIDAK dipost ke channel lagi",
+      channel_posts == [],
       "posts=%r" % (channel_posts,))
 # approve dua kali -> ditolak, status tetap published
 sent.clear()
