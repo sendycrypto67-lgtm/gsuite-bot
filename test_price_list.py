@@ -2,12 +2,12 @@
 GXP push Sendy 5 Des 2026; harga baru Sendy 6 Des 2026; harga lengkap
 PINDAH dari /start ke layar Order, Sendy 7 Des 2026 22:00 WIB):
 3 Hari + 7 Hari menonjolkan hemat persen (tebal + miring). Aturan baru
-5 Des 2026: baris GXP PALING ATAS (list Rp1.580, promo Rp1.350 hemat 15%
-Jumat-Minggu), emoji Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA
+9 Des 2026: baris GXP PALING ATAS (list Rp1.590 flat setiap hari),
+emoji Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA
 supaya GXP menonjol, baris lembut GXP di bawah Harga, caption tetap
 <= 1024 karakter supaya /start tetap terkirim sebagai foto banner.
 Harga baru (tier default): 1 Hari Rp240, 3 Hari Rp560 (hemat 22%),
-7 Hari Rp870 (hemat 48%), Hotmail Rp1.270.
+7 Hari Rp880 (hemat 48%), Hotmail Rp1.270.
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_price_list.py
 """
 import os
@@ -17,17 +17,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 # Audit mendalam kedua 7 Des 2026: pin file data ke /tmp supaya
-# tes tidak pernah membaca/menulis data live (PRICE_TIER_FILE
-# dibaca fungsi asli, REFERRALS_FILE ditulis kupon_aktif saat
-# menemukan kupon kedaluwarsa).
-_PIN_TIER = "/tmp/test_price_list_tier.json"
+# tes tidak pernah membaca/menulis data live (REFERRALS_FILE ditulis
+# kupon_aktif saat menemukan kupon kedaluwarsa; PRICE_TIER_FILE
+# dihapus 9 Des 2026 bersama mesin tier).
 _PIN_REF = "/tmp/test_price_list_referrals.json"
-for _pf in (_PIN_TIER, _PIN_REF):
-    try:
-        os.remove(_pf)
-    except Exception:
-        pass
-b.PRICE_TIER_FILE = _PIN_TIER
+try:
+    os.remove(_PIN_REF)
+except Exception:
+    pass
 b.REFERRALS_FILE = _PIN_REF
 
 PASS = []
@@ -66,9 +63,9 @@ check("P1 1 Hari Rp240, tanpa emoji petir (dihapus sementara 5 Des)",
 check("P2 3 Hari Rp560 + hemat 22% tebal miring, tanpa petir",
       "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in _order_text
       and "Rp560</b> <b><i>(hemat 22%)</i></b> ⚡" not in _order_text)
-check("P3 7 Hari Rp870 + hemat 48% tebal miring, tanpa petir",
-      "◈ Regular 7 Hari: <b>Rp870</b> <b><i>(hemat 48%)</i></b>" in _order_text
-      and "Rp870</b> <b><i>(hemat 48%)</i></b> ⚡" not in _order_text)
+check("P3 7 Hari Rp880 + hemat 48% tebal miring, tanpa petir",
+      "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in _order_text
+      and "Rp880</b> <b><i>(hemat 48%)</i></b> ⚡" not in _order_text)
 check("P4 Hotmail mulai Rp1.270, tanpa kotak surat (dihapus sementara)",
       "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in _order_text
       and "Rp1.270</b> 📬" not in _order_text)
@@ -76,10 +73,10 @@ check("P5 tidak ada kata dibanding",
       "dibanding" not in text.lower())
 check("P6 tidak ada kata lebih hemat",
       "lebih hemat" not in text.lower())
-check("P7 harga jual baru (tier default 6 Des 2026)",
+check("P7 harga jual flat (harga 9 Des 2026)",
       b.SELL_PRICE_PER_ACCOUNT["regular_1d"] == 240
       and b.SELL_PRICE_PER_ACCOUNT["regular_3d"] == 560
-      and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 870
+      and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 880
       and b.SELL_PRICE_PER_ACCOUNT["hotmail"] == 1270)
 # GXP paling atas di LAYAR ORDER (Sendy 5 Des 2026, push GXP; harga
 # lengkap pindah dari /start ke Order, Sendy 7 Des 2026 22:00 WIB).
