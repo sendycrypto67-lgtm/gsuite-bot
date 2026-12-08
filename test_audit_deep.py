@@ -27,13 +27,10 @@ def check(name, ok, extra=""):
 
 
 GIVER = 555555
-TMP_TIER = "/tmp/test_audit_deep_tier.json"
 TMP_BAL = "/tmp/test_audit_deep_balances.json"
 TMP_ORD = "/tmp/test_audit_deep_orders.json"
-_ORIG_TIER = b.PRICE_TIER_FILE
 _ORIG_BAL = b.USER_BALANCES_FILE
 _ORIG_ORD = b.ORDERS_FILE
-b.PRICE_TIER_FILE = TMP_TIER
 b.USER_BALANCES_FILE = TMP_BAL
 b.ORDERS_FILE = TMP_ORD
 
@@ -44,10 +41,9 @@ NOW = int(time.time())
 
 
 def reset_files():
-    for p in (TMP_TIER, TMP_BAL, TMP_ORD, TMP_ORD + ".bak"):
+    for p in (TMP_BAL, TMP_ORD, TMP_ORD + ".bak"):
         if os.path.exists(p):
             os.remove(p)
-    b._save_price_tier({"grandfathered": {}, "flipped": {}})
 
 
 def set_orders(orders):
@@ -224,10 +220,9 @@ if os.path.exists(TMP_TOP):
 
 # Restore: kembalikan file + stub.
 b.send_message = _ORIG_SEND
-b.PRICE_TIER_FILE = _ORIG_TIER
 b.USER_BALANCES_FILE = _ORIG_BAL
 b.ORDERS_FILE = _ORIG_ORD
-for p in (TMP_TIER, TMP_BAL, TMP_ORD, TMP_ORD + ".bak"):
+for p in (TMP_BAL, TMP_ORD, TMP_ORD + ".bak"):
     if os.path.exists(p):
         os.remove(p)
 
