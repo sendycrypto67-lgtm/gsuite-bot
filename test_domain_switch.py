@@ -55,7 +55,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 # Pin semua file data ke /tmp supaya tes tidak pernah menyentuh data asli.
-b.PRICE_TIER_FILE = "/tmp/test_domain_switch_tier.json"
 b.USER_BALANCES_FILE = "/tmp/test_domain_switch_balances.json"
 b.REFERRALS_FILE = "/tmp/test_domain_switch_referrals.json"
 b.SUBSCRIPTIONS_FILE = "/tmp/test_domain_switch_subs.json"
@@ -73,7 +72,7 @@ b.PREFS_FILE = "/tmp/test_domain_switch_prefs.json"
 b.STATES_FILE = "/tmp/test_domain_switch_states.json"
 for _f in (b.STOCK_CEILING_FILE, b.DOMAIN_CAP_FILE, b.ORDERS_FILE,
            b.USERS_FILE, b.BALANCE_FILE, b.STOCK_FILE, b.PREFS_FILE,
-           b.STATES_FILE, b.PRICE_TIER_FILE, b.USER_BALANCES_FILE,
+           b.STATES_FILE, b.USER_BALANCES_FILE,
            b.REFERRALS_FILE):
     try:
         os.remove(_f)
