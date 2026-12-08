@@ -231,8 +231,8 @@ check("C1 teman baru qty 20 tier baru: 1d 220 / 3d 500 / 7d 780",
       b.sell_price_for_user("regular_1d", 20, FRIEND) == 220
       and b.sell_price_for_user("regular_3d", 20, FRIEND) == 500
       and b.sell_price_for_user("regular_7d", 20, FRIEND) == 780)
-check("C2 teman baru Hotmail 200 tier baru: 1140",
-      b.sell_price_for_user("hotmail", 200, FRIEND) == 1140)
+check("C2 teman baru Hotmail 200 tier baru: reseller 1120 menang atas teman 1140",
+      b.sell_price_for_user("hotmail", 200, FRIEND) == 1120)
 check("C3 teman baru qty 10: promo 10 pcs 230, BUKAN diskon referral 220",
       b.sell_price_for_user("regular_1d", 10, FRIEND) == 230)
 check("C4 GXP tidak ikut referral teman baru",
@@ -252,8 +252,8 @@ check("C6 teman baru tier lama qty 20: 1d 180 / 3d 420 / 7d 720",
       b.sell_price_for_user("regular_1d", 20, FRIEND) == 180
       and b.sell_price_for_user("regular_3d", 20, FRIEND) == 420
       and b.sell_price_for_user("regular_7d", 20, FRIEND) == 720)
-check("C7 teman baru tier lama Hotmail 200: 950",
-      b.sell_price_for_user("hotmail", 200, FRIEND) == 950)
+check("C7 teman baru tier lama Hotmail 200: reseller 920 menang atas teman 950",
+      b.sell_price_for_user("hotmail", 200, FRIEND) == 920)
 
 # C8: jendela 30 hari — referral dibuat 31 hari lalu, diskon habis.
 reset_files()
