@@ -35,7 +35,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 # Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
 # tes tidak pernah menyentuh file data asli di folder repo.
-b.PRICE_TIER_FILE = "/tmp/test_mixed_stock_lock_tier.json"
 b.USER_BALANCES_FILE = "/tmp/test_mixed_stock_lock_balances.json"
 b.REFERRALS_FILE = "/tmp/test_mixed_stock_lock_referrals.json"
 
@@ -189,11 +188,6 @@ if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
 _ORIG_CEIL = b.STOCK_CEILING_FILE
 b.STOCK_CEILING_FILE = TMP_CEIL
-TMP_TIER = "/tmp/test_mixed_stock_lock_price_tier.json"
-with open(TMP_TIER, "w") as _f:
-    json.dump({}, _f)
-_ORIG_TIER = b.PRICE_TIER_FILE
-b.PRICE_TIER_FILE = TMP_TIER
 
 
 def write_ceiling(data):
@@ -337,8 +331,5 @@ if FAIL:
 
 # Pulihkan.
 b.STOCK_CEILING_FILE = _ORIG_CEIL
-b.PRICE_TIER_FILE = _ORIG_TIER
 if os.path.exists(TMP_CEIL):
     os.remove(TMP_CEIL)
-if os.path.exists(TMP_TIER):
-    os.remove(TMP_TIER)
