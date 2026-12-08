@@ -64,13 +64,10 @@ TMP_STATES = TMP + "_states.json"
 TMP_USERS = TMP + "_users.json"
 TMP_ORDERS = TMP + "_orders.json"
 TMP_PAUSED = TMP + "_paused.json"
-TMP_REF = TMP + "_referrals.json"
 TMP_KARUHUN = TMP + "_karuhun.json"
 TMP_VOTES = TMP + "_votes.json"
 TMP_PRICE_TIER = TMP + "_price_tier.json"
 TMP_BALANCES = TMP + "_balances.json"
-TMP_VOUCHERS = TMP + "_vouchers.json"
-TMP_POINTS = TMP + "_points.json"
 TMP_SUBS = TMP + "_subscriptions.json"
 TMP_CEILING = TMP + "_stock_ceiling.json"
 TMP_DOMAIN_CAP = TMP + "_domain_caps.json"
@@ -82,9 +79,6 @@ _ORIG = {
     "PRICE_TIER_FILE": b.PRICE_TIER_FILE,
     "USER_BALANCES_FILE": b.USER_BALANCES_FILE,
     "ORDERS_FILE": b.ORDERS_FILE,
-    "VOUCHERS_FILE": b.VOUCHERS_FILE,
-    "POINTS_FILE": b.POINTS_FILE,
-    "REFERRALS_FILE": b.REFERRALS_FILE,
     "SUBSCRIPTIONS_FILE": b.SUBSCRIPTIONS_FILE,
     "STOCK_CEILING_FILE": b.STOCK_CEILING_FILE,
     "DOMAIN_CAP_FILE": b.DOMAIN_CAP_FILE,
@@ -103,9 +97,6 @@ _ORIG = {
 b.PRICE_TIER_FILE = TMP_PRICE_TIER
 b.USER_BALANCES_FILE = TMP_BALANCES
 b.ORDERS_FILE = TMP_ORDERS
-b.VOUCHERS_FILE = TMP_VOUCHERS
-b.POINTS_FILE = TMP_POINTS
-b.REFERRALS_FILE = TMP_REF
 b.SUBSCRIPTIONS_FILE = TMP_SUBS
 b.STOCK_CEILING_FILE = TMP_CEILING
 b.DOMAIN_CAP_FILE = TMP_DOMAIN_CAP
@@ -153,8 +144,8 @@ FLAGS = {"photo": False, "desc": False, "title": False}
 
 def reset_files():
     for p in (TMP_PREFS, TMP_STATES, TMP_USERS, TMP_ORDERS, TMP_PAUSED,
-              TMP_REF, TMP_KARUHUN, TMP_VOTES, TMP_PRICE_TIER,
-              TMP_BALANCES, TMP_VOUCHERS, TMP_POINTS, TMP_SUBS,
+              TMP_KARUHUN, TMP_VOTES, TMP_PRICE_TIER,
+              TMP_BALANCES, TMP_SUBS,
               TMP_CEILING, TMP_DOMAIN_CAP, TMP_WATCHLIST, TMP_LOG,
               TMP_STOCK, TMP_AVATAR,
               TMP_PREFS + ".bak", TMP_STATES + ".bak",
@@ -166,14 +157,10 @@ def reset_files():
     _w(TMP_USERS, USERS_FIXTURE)
     _w(TMP_ORDERS, [])
     _w(TMP_PAUSED, {})
-    _w(TMP_REF, {"codes": {}, "user_codes": {}, "referrals": [],
-                 "coupons": []})
     _w(TMP_KARUHUN, {})
     _w(TMP_VOTES, {"polls": []})
     _w(TMP_PRICE_TIER, {})
     _w(TMP_BALANCES, {})
-    _w(TMP_VOUCHERS, {})
-    _w(TMP_POINTS, {})
     _w(TMP_SUBS, {})
     _w(TMP_CEILING, {})
     _w(TMP_DOMAIN_CAP, {})
