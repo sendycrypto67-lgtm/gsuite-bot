@@ -107,11 +107,14 @@ def flat_last_edit():
 install_stubs()
 b.show_gsuite_order(OLD, qty=20, dur="1")
 rows = rows_of_last_edit()
+# 9 Des 2026: baris "📦 Paket Coba" (bundel) disisipkan di antara
+# Urut|Random dan Bayar; Bayar/Kembali geser satu baris ke bawah.
 check("O1 urutan baris: judul JUMLAH, jumlah 2 baris, judul DURASI, "
-      "durasi, judul TIPE, Otomatis, Urut|Random, Bayar, Kembali",
+      "durasi, judul TIPE, Otomatis, Urut|Random, Paket Coba, Bayar, Kembali",
       [r[0][0] for r in rows] == [
           "📦 ── JUMLAH ──", "✓ 20pcs", "200pcs", "⏱ ── DURASI ──",
           "✓ 1 Hari", "🔀 ── TIPE ──", "✓ Otomatis", "Urut",
+          "📦 Paket Coba (30 akun, hemat 10%)",
           "✦ Bayar • Rp4.400", "« Kembali"],
       repr(rows))
 check("O2 jumlah: 2 baris x 3 tombol (20/50/100, 200/300/500)",
@@ -132,11 +135,11 @@ check("O5 judul kelompok transparan (tanpa style), callback noop",
           for r in (rows[0], rows[3], rows[5]) for btn in r),
       repr([rows[0], rows[3], rows[5]]))
 check("O6 Bayar SATU BARIS PENUH sendiri, hijau, label total dinamis",
-      len(rows[8]) == 1 and rows[8][0] == ("✦ Bayar • Rp4.400", "bayar", "success"),
-      repr(rows[8]))
-check("O7 Kembali SATU BARIS PENUH sendiri di bawah Bayar, transparan",
-      len(rows[9]) == 1 and rows[9][0] == ("« Kembali", "order", None),
+      len(rows[9]) == 1 and rows[9][0] == ("✦ Bayar • Rp4.400", "bayar", "success"),
       repr(rows[9]))
+check("O7 Kembali SATU BARIS PENUH sendiri di bawah Bayar, transparan",
+      len(rows[10]) == 1 and rows[10][0] == ("« Kembali", "order", None),
+      repr(rows[10]))
 check("O8 merah TIDAK dipakai di layar ini",
       all(btn[2] != "danger" for btn in flat_last_edit()),
       repr(flat_last_edit()))
@@ -152,22 +155,22 @@ check("O9 yang dipilih hijau ✓, yang lain biru",
 install_stubs()
 b.show_gsuite_order(OLD, qty=50, dur="7")
 check("O10 Bayar 50pcs 7 Hari = Rp39.000 (Promo Setia)",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp39.000",
-      repr(rows_of_last_edit()[8]))
+      rows_of_last_edit()[9][0][0] == "✦ Bayar • Rp39.000",
+      repr(rows_of_last_edit()[9]))
 install_stubs()
 b.show_gsuite_order(OLD, qty=20, dur="3")
 check("O11 Bayar 20pcs 3 Hari = Rp10.000 (Promo Setia)",
-      rows_of_last_edit()[8][0][0] == "✦ Bayar • Rp10.000",
-      repr(rows_of_last_edit()[8]))
+      rows_of_last_edit()[9][0][0] == "✦ Bayar • Rp10.000",
+      repr(rows_of_last_edit()[9]))
 install_stubs()
 b.load_orders = lambda: []  # pengguna baru -> promo 10 pcs Rp230
 b.show_gsuite_order(NEW, qty=10, dur="1")
 check("O12 Bayar promo 10pcs 1 Hari pengguna baru = Rp2.300",
-      rows_of_last_edit()[9][0][0] == "✦ Bayar • Rp2.300",
+      rows_of_last_edit()[10][0][0] == "✦ Bayar • Rp2.300",
+      repr(rows_of_last_edit()[10]))
+check("O12b tombol voucher tampil untuk pengguna baru (baris sebelum Bayar, setelah bundel)",
+      rows_of_last_edit()[9][0][1] == "voucher:enter",
       repr(rows_of_last_edit()[9]))
-check("O12b tombol voucher tampil untuk pengguna baru (baris sebelum Bayar)",
-      rows_of_last_edit()[8][0][1] == "voucher:enter",
-      repr(rows_of_last_edit()[8]))
 
 # ---------- 4. judul noop tidak mengubah apa pun saat diketuk ----------
 install_stubs()
