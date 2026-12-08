@@ -303,9 +303,11 @@ state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "voucher_code": "HEMAT10"}}
 check("V15 voucher 10%% 1d baru = 220 (== Promo Setia)",
       b.sell_price_for_user("regular_1d", 20, NEW) == 220)
-check("V16 voucher 10%% 7d baru = 780, Hotmail = 1140",
+# 9 Des 2026: Hotmail 200 ikut reseller 12% (1120) yang menang atas
+# voucher 10%; 7d qty 20 tetap voucher 10% = 780.
+check("V16 voucher 10%% 7d baru = 780, Hotmail 200 reseller = 1120",
       b.sell_price_for_user("regular_7d", 20, NEW) == 780
-      and b.sell_price_for_user("hotmail", 200, NEW) == 1140)
+      and b.sell_price_for_user("hotmail", 200, NEW) == 1120)
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "voucher_code": "HEMAT10"}}
 check("V17 qty 10 tetap promo 10pcs (Rp230), bukan voucher",
@@ -379,8 +381,10 @@ check("V26 ringkasan Hotmail tanpa kode tidak tampil baris voucher",
 state_store[str(NEW)] = {"draft": {"product": "hotmail", "quantity": 200,
                                    "voucher_code": "HEMAT10"}}
 _txt3 = b.hotmail_summary_text(NEW, 200)
-check("V27 ringkasan Hotmail tampil baris voucher 10%%",
-      "🎟️ Voucher: hemat 10% untuk order ini!" in _txt3, _txt3[:400])
+# 9 Des 2026: Hotmail qty 200 ikut reseller 12% yang menang atas
+# voucher 10%, jadi ringkasan tampil baris reseller, bukan voucher.
+check("V27 ringkasan Hotmail 200 tampil baris reseller 12%% (voucher 10%% kalah)",
+      "🏪 Diskon reseller: hemat 12% untuk order ini!" in _txt3, _txt3[:400])
 
 # ---------- 6. poin: dapat + tukar ----------
 reset_files()
