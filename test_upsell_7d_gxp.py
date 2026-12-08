@@ -10,9 +10,9 @@ Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
    08:18 — dobel dengan tombol 7 Hari di baris durasi.)
 2. After 1 Hari accounts are delivered: ONE message per order
    "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\nBuat order
-   berikutnya, coba 7 Hari: Rp870 buat seminggu, jatuhnya Rp124 per
-   hari. Beli 1 Hari 7 kali habis Rp1.680, jadi hemat Rp810."
-   (tier baru; tier lama Rp800/Rp114/Rp1.400/hemat Rp600)
+   berikutnya, coba 7 Hari: Rp880 buat seminggu, jatuhnya Rp125 per
+   hari. Beli 1 Hari 7 kali habis Rp1.680, jadi hemat Rp800."
+   (harga flat sejak 9 Des 2026; sebelumnya Rp870/Rp124/hemat Rp810)
    with a "⚡ Lihat 7 Hari" button (oview7:<qty>). Only for
    regular_1d done orders, exactly once (flag upsell_7d_sent guards
    delivery resends / manual resends). Never for 3d/7d/Hotmail/GXP,
@@ -23,9 +23,9 @@ Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
    the rotating 365 template text (templates are NOT edited), with NO
    price, plus a "◈ Lihat GSuite X Payment" button (order_gxp).
    Hotmail-only empty: no GXP line, no button.
-4. Promo 10 pcs vs upsell (Sendy 4 Des 2026 08:03): baris 💡 sudah
+4. Qty 10 vs upsell (promo 10 pcs dihapus 9 Des 2026): baris 💡 sudah
    dihapus total 5 Des 2026 (lihat poin 1), jadi tidak ada lagi
-   tabrakan angka dengan harga promo Rp190.
+   tabrakan angka dengan harga promo.
 """
 import calendar as _cal
 import os
@@ -35,17 +35,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 # Audit mendalam kedua 7 Des 2026: pin file data ke /tmp supaya
-# tes tidak pernah membaca/menulis data live (PRICE_TIER_FILE
-# dibaca fungsi asli, REFERRALS_FILE ditulis kupon_aktif saat
-# menemukan kupon kedaluwarsa).
-_PIN_TIER = "/tmp/test_upsell_7d_gxp_tier.json"
+# tes tidak pernah membaca/menulis data live (REFERRALS_FILE ditulis
+# kupon_aktif saat menemukan kupon kedaluwarsa; PRICE_TIER_FILE
+# dihapus 9 Des 2026 bersama mesin tier).
 _PIN_REF = "/tmp/test_upsell_7d_gxp_referrals.json"
-for _pf in (_PIN_TIER, _PIN_REF):
+for _pf in (_PIN_REF,):
     try:
         os.remove(_pf)
     except Exception:
         pass
-b.PRICE_TIER_FILE = _PIN_TIER
 b.REFERRALS_FILE = _PIN_REF
 
 PASS = []
@@ -155,12 +153,12 @@ check("U2 tidak ada lagi teks '7 Hari ×' di kode bot",
       "7 Hari ×" not in open(os.path.join(
           os.path.dirname(os.path.abspath(__file__)),
           "gsuite_bot.py"), encoding="utf-8").read())
-check("U3 teks tawaran setelah terkirim TIDAK disentuh (masih live)",
+check("U3 teks tawaran setelah terkirim (harga baru Rp880, hemat Rp800)",
       b.UPSELL_7D_AFTER_DELIVERY_TEXT ==
       "Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
-      "Buat order berikutnya, coba 7 Hari: Rp870 buat seminggu, "
-      "jatuhnya Rp124 per hari. Beli 1 Hari 7 kali habis Rp1.680, "
-      "jadi hemat Rp810.")
+      "Buat order berikutnya, coba 7 Hari: Rp880 buat seminggu, "
+      "jatuhnya Rp125 per hari. Beli 1 Hari 7 kali habis Rp1.680, "
+      "jadi hemat Rp800.")
 check("U5 GXP empty line is the exact approved text, no price",
       b.STOCK_EMPTY_GXP_LINE ==
       "Kalau tidak mau menunggu restock, GSuite X Payment (Pre-Order) "
@@ -307,7 +305,7 @@ check("U29 broadcast empty list sends nothing",
       b.broadcast_stock_empty([]) == (0, 0) and _bcast == [])
 b.broadcast_message = _orig_broadcast
 
-# ---------- 6. promo 10 pcs vs upsell 7 Hari: no collision ----------
+# ---------- 6. qty 10 vs upsell 7 Hari: no collision (promo dihapus 9 Des 2026) ----------
 OLD = 222222
 
 
@@ -317,21 +315,22 @@ def orders_with_done(chat_id):
 
 install_stubs()
 b.show_gsuite_order(NEW, qty=10, dur="1")
-check("U30 new user qty 10 dur 1: promo line, no nudge, no button",
-      b.PROMO10_LINE in edits[-1][1]
+check("U30 new user qty 10 dur 1: tanpa baris promo, harga list Rp240, no nudge, no button",
+      "🔥" not in edits[-1][1]
+      and "Harga Satuan: Rp240" in edits[-1][1]
+      and "Total Produk: Rp2.400" in edits[-1][1]
       and "💡 7 Hari" not in edits[-1][1]
       and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
       repr(edits[-1][1]))
-check("U30b new user qty 10 dur 1: promo price Rp230 shown",
-      "Harga Satuan: Rp230" in edits[-1][1]
-      and "Total Produk: Rp2.300" in edits[-1][1],
-      repr(edits[-1][1]))
+check("U30b new user qty 10 dur 1: tombol 10 label jumlah biasa",
+      ("✓ 10pcs", "oq:10") in buttons_of_last_edit(),
+      repr(buttons_of_last_edit()))
 install_stubs()
 b.load_orders = lambda: orders_with_done(OLD)
 b.show_gsuite_order(OLD, qty=10, dur="1")
-check("U31 returning user qty 10 dur 1: normalized to 20, tanpa baris 💡,"
+check("U31 returning user qty 10 dur 1: tetap 10 pcs (tidak dinormalkan ke 20), tanpa baris 💡,"
       " no Lihat 7 Hari button",
-      "Jumlah: 20 pcs" in edits[-1][1]
+      "Jumlah: 10 pcs" in edits[-1][1]
       and "💡 7 Hari" not in edits[-1][1]
       and ("⚡ Lihat 7 Hari", "odur:7") not in buttons_of_last_edit(),
       repr(edits[-1][1]))
