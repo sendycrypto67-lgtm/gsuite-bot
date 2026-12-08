@@ -145,18 +145,8 @@ def main():
             print("gagal ke %s: %s" % (cid, e))
         time.sleep(0.05)
     log_line("Promo GXP Jumat selesai: ok %d, gagal %d" % (ok, fail))
-    # Channel toko (Sendy, 7 Des 2026): teks yang sama juga ke channel,
-    # sekali. Import lazy dari gsuite_bot; kalau tidak ada, lewati
-    # diam-diam (channel belum dikonfigurasi / modul tidak kebaca).
-    try:
-        from gsuite_bot import post_to_channel
-    except Exception:
-        post_to_channel = None
-    if post_to_channel is not None:
-        try:
-            post_to_channel(TEXT)
-        except Exception:
-            pass
+    # Channel TIDAK ikut dipost lagi (Sendy 8 Des 2026 19:12 WIB:
+    # channel hanya untuk pengumuman pemenang giveaway).
     if failed_ids:
         print("Gagal ke: %s" % ", ".join(failed_ids))
 
