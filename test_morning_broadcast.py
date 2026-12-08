@@ -73,6 +73,14 @@ def _fake_broadcast(text):
 
 b.broadcast_message = _fake_broadcast
 
+# Gate stok (Sendy 9 Des 2026): mock katalog — ketiga Regular stok
+# efektif 25 (>= 20) supaya M6-M8 yang lama tetap terkirim.
+b.get_products = lambda force=False: [
+    {"id": pid, "name": pid, "stock": 25, "raw_stock": 25,
+     "available": True, "price_per_account": 150}
+    for pid in ("regular_1d", "regular_3d", "regular_7d")]
+b.is_paused = lambda pid: False
+
 # Hari 1 (3 Des 2026): kirim template 1, state maju ke 2
 res1 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 3))
 check("M6 hari 1 kirim template 1",
@@ -101,6 +109,100 @@ check("M8 state bungkus ke index 0 + tanggal 31 Des",
 res4 = b.send_morning_broadcast(now=wib_epoch(2027, 1, 1))
 check("M8 hari berikut kirim template 1 lagi",
       res4 == (5, 0) and _sent[-1] == b.MORNING_TEMPLATES[0])
+
+# ---------- M9-M14: gate stok (Sendy 9 Des 2026) ----------
+# "Ada stok" = minimal satu Regular stok efektif >= 20. Stok < 20 =
+# zonk (hanya pengguna baru 10 pcs bisa order) -> dilewati, rotasi
+# tidak maju, last_sent_date tidak ditandai.
+def _set_products(stocks):
+    # stocks: dict pid -> (stock, available)
+    def _gp(force=False):
+        out = []
+        for pid in ("regular_1d", "regular_3d", "regular_7d", "hotmail"):
+            s, av = stocks.get(pid, (0, True))
+            out.append({"id": pid, "name": pid, "stock": s, "raw_stock": s,
+                        "available": av, "price_per_account": 150})
+        return out
+    b.get_products = _gp
+
+
+def _reset_morning(idx=0):
+    json.dump({"next_index": idx, "last_sent_date": "2026-12-01"},
+              open(_state, "w"))
+    _sent[:] = []
+
+
+def _state_now():
+    return json.load(open(_state))
+
+
+# M9: satu Regular stok 20 -> terkirim, rotasi maju
+_reset_morning(idx=5)
+_set_products({"regular_1d": (20, True)})
+res9 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 9))
+check("M9 satu Regular stok 20 -> terkirim",
+      res9 == (5, 0) and len(_sent) == 1
+      and _sent[0] == b.MORNING_TEMPLATES[5],
+      "res=%r sent=%r" % (res9, _sent))
+_st = _state_now()
+check("M9 state maju setelah kirim",
+      _st.get("next_index") == 6 and _st.get("last_sent_date") == "2026-12-09",
+      "state=%r" % _st)
+
+# M10: semua Regular stok 19 -> tidak terkirim, state tidak berubah
+_reset_morning(idx=5)
+_set_products({"regular_1d": (19, True), "regular_3d": (19, True),
+               "regular_7d": (19, True)})
+res10 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 10))
+check("M10 semua Regular stok 19 -> tidak terkirim",
+      res10 is None and len(_sent) == 0, "res=%r sent=%r" % (res10, _sent))
+check("M10 rotasi tidak maju + tanggal tidak ditandai",
+      _state_now() == {"next_index": 5, "last_sent_date": "2026-12-01"},
+      "state=%r" % _state_now())
+
+# M11: kondisi live terakhir 14/8/8 -> tidak terkirim, state tidak berubah
+_reset_morning(idx=5)
+_set_products({"regular_1d": (14, True), "regular_3d": (8, True),
+               "regular_7d": (8, True)})
+res11 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 11))
+check("M11 stok live 14/8/8 -> tidak terkirim",
+      res11 is None and len(_sent) == 0, "res=%r" % (res11,))
+check("M11 rotasi tidak maju + tanggal tidak ditandai",
+      _state_now() == {"next_index": 5, "last_sent_date": "2026-12-01"},
+      "state=%r" % _state_now())
+
+# M12: cek stok gagal (katalog None) -> tidak terkirim, state tidak berubah
+_reset_morning(idx=5)
+b.get_products = lambda force=False: None
+res12 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 12))
+check("M12 cek stok gagal -> tidak terkirim",
+      res12 is None and len(_sent) == 0, "res=%r" % (res12,))
+check("M12 rotasi tidak maju + tanggal tidak ditandai",
+      _state_now() == {"next_index": 5, "last_sent_date": "2026-12-01"},
+      "state=%r" % _state_now())
+
+# M13: Hotmail stok 500 tapi Regular 0 -> tidak terkirim (Hotmail bukan syarat)
+_reset_morning(idx=5)
+_set_products({"hotmail": (500, True)})
+res13 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 13))
+check("M13 Hotmail 500 + Regular 0 -> tidak terkirim",
+      res13 is None and len(_sent) == 0, "res=%r" % (res13,))
+
+# M14: Regular stok 50 tapi maintenance (available False) -> tidak terkirim
+_reset_morning(idx=5)
+_set_products({"regular_1d": (50, False)})
+res14 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 14))
+check("M14 Regular stok 50 tapi maintenance -> tidak terkirim",
+      res14 is None and len(_sent) == 0, "res=%r" % (res14,))
+
+# M15: besok stok ada lagi -> jalan otomatis seperti biasa (template 6)
+_reset_morning(idx=5)
+_set_products({"regular_3d": (30, True)})
+res15 = b.send_morning_broadcast(now=wib_epoch(2026, 12, 15))
+check("M15 besok stok ada lagi -> terkirim template 6",
+      res15 == (5, 0) and len(_sent) == 1
+      and _sent[0] == b.MORNING_TEMPLATES[5],
+      "res=%r sent=%r" % (res15, _sent))
 
 print("---")
 print("PASS %d FAIL %d" % (len(PASS), len(FAIL)))
