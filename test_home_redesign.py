@@ -1,9 +1,10 @@
 """Tests for the home tidy-up (Sendy 7 Des 2026 22:00 WIB):
 - /start: stock + ONE short price line; full price list moves to Order.
-- Main menu: 6 buttons only (Order, Saldo Saya, Ajak Teman, Testimoni,
+- Main menu: 6 buttons only (Order, Saldo Saya, Ajak Teman, Langganan,
   Info, Akun Saya). GXP button removed from home (still in Order).
 - Pre-Order button ONLY when a Regular product is out of stock.
-- History, Langganan, Settings, Refresh Stok move into "Akun Saya".
+- History, Testimoni, Settings, Refresh Stok move into "Akun Saya"
+  (tukar posisi Testimoni/Langganan, Sendy 8 Des 2026 11:53 WIB).
 - S&K moves into Info.
 Mock-based, no network, no Telegram. Run: python3 test_home_redesign.py
 """
@@ -125,14 +126,14 @@ def set_old_tier():
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 6 tombol (Order, Saldo, Ajak Teman, Testimoni, Info, Akun Saya)",
-      [cb_ for _, cb_ in _btns] == ["order", "saldo", "referral", "testimoni",
+check("R1 beranda: tepat 6 tombol (Order, Saldo, Ajak Teman, Langganan, Info, Akun Saya)",
+      [cb_ for _, cb_ in _btns] == ["order", "saldo", "referral", "sub:list",
                                     "info", "account"],
       repr(_btns))
 check("R2 beranda: TIDAK ada tombol GXP di beranda",
       not any(cb_ == "order_gxp" for _, cb_ in _btns), repr(_btns))
-check("R3 beranda: History/Langganan/Settings/Refresh/S&K TIDAK di beranda",
-      not any(cb_ in ("riwayat", "sub:list", "settings", "stock", "sk")
+check("R3 beranda: History/Testimoni/Settings/Refresh/S&K TIDAK di beranda",
+      not any(cb_ in ("riwayat", "testimoni", "settings", "stock", "sk")
               for _, cb_ in _btns), repr(_btns))
 check("R4 beranda: Pre-Order TIDAK tampil kalau semua Regular ada stok",
       not any(cb_ == "preorder_list" for _, cb_ in _btns), repr(_btns))
@@ -236,10 +237,10 @@ b.send_photo_cached = _real_send_photo
 install_stubs(_cat())
 edits.clear()
 b.show_account(NEW)
-check("R19 Akun Saya: judul + 4 item (History, Langganan, Settings, Refresh Stok)",
+check("R19 Akun Saya: judul + 4 item (History, Testimoni, Settings, Refresh Stok)",
       "👤 Akun Saya" in edits[-1][1]
       and flat(edits[-1][2]) == [("◈ History", "riwayat"),
-                                 ("🔄 Langganan", "sub:list"),
+                                 ("⭐ Testimoni", "testimoni"),
                                  ("◈ Settings", "settings"),
                                  ("↻ Refresh Stok", "stock"),
                                  ("« Kembali", "menu")],
@@ -248,7 +249,7 @@ edits.clear()
 cb("account")
 check("R20 callback Akun Saya membuka menu Akun Saya",
       edits and "👤 Akun Saya" in edits[-1][1]
-      and ("🔄 Langganan", "sub:list") in flat(edits[-1][2]),
+      and ("⭐ Testimoni", "testimoni") in flat(edits[-1][2]),
       repr(edits[-1][1][:200] if edits else edits))
 
 # ---------- 7. anak Akun Saya jalan + kembali ke Akun Saya ----------
@@ -260,9 +261,9 @@ check("R21 History dari Akun Saya: tampil + tombol Kembali ke Akun Saya",
       repr(flat(edits[-1][2]) if edits else edits))
 edits.clear()
 cb("sub:list")
-check("R22 Langganan dari Akun Saya: tampil + tombol Kembali ke Akun Saya",
+check("R22 Langganan dari beranda: tampil + tombol Kembali ke beranda",
       edits and "Langganan Otomatis" in edits[-1][1]
-      and ("« Kembali", "account") in flat(edits[-1][2]),
+      and ("« Kembali", "menu") in flat(edits[-1][2]),
       repr(flat(edits[-1][2]) if edits else edits))
 edits.clear()
 cb("settings")
