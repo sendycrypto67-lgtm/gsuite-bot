@@ -1,6 +1,6 @@
 """Tests for the home tidy-up (Sendy 7 Des 2026 22:00 WIB):
 - /start: stock + ONE short price line; full price list moves to Order.
-- Main menu: 6 buttons only (Order, Saldo Saya, Ajak Teman, Langganan,
+- Main menu: 5 buttons only (Order, Saldo Saya, Langganan,
   Info, Akun Saya). GXP button removed from home (still in Order).
 - Pre-Order button ONLY when a Regular product is out of stock.
 - History, Testimoni, Settings, Refresh Stok move into "Akun Saya"
@@ -122,12 +122,12 @@ def set_old_tier():
     b.get_user_balance = lambda cid: 500 if cid == OLD else 0
 
 
-# ---------- 1. menu utama: 6 tombol, tanpa GXP/History/dll ----------
+# ---------- 1. menu utama: 5 tombol, tanpa GXP/History/dll ----------
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 6 tombol (Order, Saldo, Ajak Teman, Langganan, Info, Akun Saya)",
-      [cb_ for _, cb_ in _btns] == ["order", "saldo", "referral", "sub:list",
+check("R1 beranda: tepat 5 tombol (Order, Saldo, Langganan, Info, Akun Saya)",
+      [cb_ for _, cb_ in _btns] == ["order", "saldo", "sub:list",
                                     "info", "account"],
       repr(_btns))
 check("R2 beranda: TIDAK ada tombol GXP di beranda",
