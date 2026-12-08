@@ -873,20 +873,20 @@ check("C9 admin ketik HEMAT10 10 20 30 100 -> voucher dibuat",
 cb("voucher:admin", ADMIN, username="admin")
 check("C10 layar admin voucher tampilkan HEMAT10",
       "HEMAT10" in edits[-1][1] and "hemat 10%" in edits[-1][1])
-# menu utama ada tombol Akun Saya; Langganan pindah ke dalam Akun Saya
-# (perapihan beranda, Sendy 7 Des 2026 22:00 WIB)
+# menu utama ada tombol Akun Saya; Langganan keluar ke beranda, Testimoni
+# masuk ke Akun Saya (tukar posisi, Sendy 8 Des 2026 11:53 WIB)
 reset_files()
 install_stubs([])
 _kb = b.main_menu_keyboard(NEW)
 _flat = [btn.get("text") for row in _kb["inline_keyboard"] for btn in row]
-check("C11 menu utama ada tombol Akun Saya, Langganan TIDAK lagi di beranda",
-      "👤 Akun Saya" in _flat and "🔄 Langganan" not in _flat, repr(_flat))
+check("C11 menu utama ada tombol Akun Saya + Langganan di beranda",
+      "👤 Akun Saya" in _flat and "🔁 Langganan" in _flat, repr(_flat))
 edits.clear()
 b.show_account(NEW)
 _flat_acc = [btn.get("text") for row in
              (edits[-1][2] or {}).get("inline_keyboard", []) for btn in row]
-check("C11b menu Akun Saya ada tombol Langganan",
-      "🔄 Langganan" in _flat_acc, repr(_flat_acc))
+check("C11b menu Akun Saya ada tombol Testimoni, Langganan sudah keluar",
+      "⭐ Testimoni" in _flat_acc and "🔁 Langganan" not in _flat_acc, repr(_flat_acc))
 # batal langganan: pesan konfirmasi diedit jadi daftar (tidak dihapus)
 reset_files()
 install_stubs([])
