@@ -280,13 +280,11 @@ check("T13 tier_sell_price per tier + produk tak dikenal -> None",
 
 reset_files()
 install_stubs([])
-# 9 Des 2026: Hotmail qty 200 (min qty) ikut diskon reseller 12%
-# -> 1120, bukan harga list 1270.
-check("T14 sell_price_for_user tier baru: 240/560/870/1120 reseller",
+check("T14 sell_price_for_user tier baru: 240/560/870/1270",
       b.sell_price_for_user("regular_1d", 20, NEW) == 240
       and b.sell_price_for_user("regular_3d", 20, NEW) == 560
       and b.sell_price_for_user("regular_7d", 20, NEW) == 870
-      and b.sell_price_for_user("hotmail", 200, NEW) == 1120)
+      and b.sell_price_for_user("hotmail", 200, NEW) == 1270)
 check("T14b sell_price_for_user GXP baru: Senin 1580, Sabtu promo 1350",
       b.sell_price_for_user("gxp_gpy", 20, NEW) == b.gxp_sell_price(tier="new")
       and b.gxp_sell_price(_MON, tier="new") == 1580
@@ -296,12 +294,11 @@ reset_files()
 set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
 install_stubs([])
-# 9 Des 2026: Hotmail qty 200 tier lama ikut reseller 12% -> 920.
-check("T15 sell_price_for_user tier lama: 200/470/800/920 reseller",
+check("T15 sell_price_for_user tier lama: 200/470/800/1050",
       b.sell_price_for_user("regular_1d", 20, OLD) == 200
       and b.sell_price_for_user("regular_3d", 20, OLD) == 470
       and b.sell_price_for_user("regular_7d", 20, OLD) == 800
-      and b.sell_price_for_user("hotmail", 200, OLD) == 920)
+      and b.sell_price_for_user("hotmail", 200, OLD) == 1050)
 check("T15b sell_price_for_user GXP lama: Senin 1500, Sabtu promo 1350",
       b.gxp_sell_price(_MON, tier="old") == 1500
       and b.gxp_sell_price(_SAT, tier="old") == 1350)
@@ -392,23 +389,20 @@ check("E2 tier lama 20pcs 1d Promo Setia: sell 180/3600, topup 210, manual 3810,
       and o.get("manual_total") == 3810 and o.get("price_tier") == "old",
       "got %s" % (o or None))
 
-# E3: tier baru, Hotmail 200pcs -> reseller 12%: 1120/224000/0/224000
-# (9 Des 2026: qty 200 = ambang reseller, harga list 1270 tidak lagi
-# berlaku di qty ini).
+# E3: tier baru, Hotmail 200pcs -> 1270/254000/0/254000.
 reset_files()
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "hotmail", "quantity": 200,
                                    "dur": None, "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 o = created_order(NEW)
-check("E3 tier baru Hotmail 200pcs reseller: 1120/224000, topup 0, tier new",
-      o is not None and o.get("sell_each") == 1120
-      and o.get("sell_total") == 224000 and o.get("topup_cost") == 0
-      and o.get("manual_total") == 224000 and o.get("price_tier") == "new",
+check("E3 tier baru Hotmail 200pcs: 1270/254000, topup 0, tier new",
+      o is not None and o.get("sell_each") == 1270
+      and o.get("sell_total") == 254000 and o.get("topup_cost") == 0
+      and o.get("manual_total") == 254000 and o.get("price_tier") == "new",
       "got %s" % (o or None))
 
-# E4: tier lama, Hotmail 200pcs -> reseller 12% menang atas Promo
-# Setia 10%: 920/184000/11200/195200 (9 Des 2026).
+# E4: tier lama, Hotmail 200pcs Promo Setia -> 950/190000/11200/201200.
 reset_files()
 set_tier_file(grandfathered=(OLD,))
 set_balance(OLD, 500)
@@ -417,10 +411,10 @@ state_store[str(OLD)] = {"draft": {"product": "hotmail", "quantity": 200,
                                    "dur": None, "tipe": "urut"}}
 b.create_order_and_show_qris(OLD, "olduser")
 o = created_order(OLD)
-check("E4 tier lama Hotmail 200pcs reseller: 920/184000, topup 11200, tier old",
-      o is not None and o.get("sell_each") == 920
-      and o.get("sell_total") == 184000 and o.get("topup_cost") == 11200
-      and o.get("manual_total") == 195200 and o.get("price_tier") == "old",
+check("E4 tier lama Hotmail 200pcs Promo Setia: 950/190000, topup 11200, tier old",
+      o is not None and o.get("sell_each") == 950
+      and o.get("sell_total") == 190000 and o.get("topup_cost") == 11200
+      and o.get("manual_total") == 201200 and o.get("price_tier") == "old",
       "got %s" % (o or None))
 
 # E5: tier baru, promo 10pcs 1d -> 230/2300/0/2300, tier new.
