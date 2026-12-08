@@ -36,7 +36,6 @@ TMP = "/tmp/test_a2"
 for _d in ("tier", "bal", "sub", "ceil",
            "daily", "orders", "states", "topups"):
     pass
-TMP_TIER = TMP + "_tier.json"
 TMP_BAL = TMP + "_balances.json"
 TMP_SUB = TMP + "_subscriptions.json"
 TMP_CEIL = TMP + "_ceil.json"
@@ -44,7 +43,6 @@ TMP_DAILY = TMP + "_daily.json"
 TMP_ORDERS = TMP + "_orders.json"
 TMP_STATES = TMP + "_states.json"
 TMP_TOPUPS = TMP + "_topups.json"
-b.PRICE_TIER_FILE = TMP_TIER
 b.USER_BALANCES_FILE = TMP_BAL
 b.SUBSCRIPTIONS_FILE = TMP_SUB
 b.STOCK_CEILING_FILE = TMP_CEIL
@@ -54,7 +52,7 @@ b.DAILY_CREATE_COUNT_FILE = TMP_CREATE
 b.ORDERS_FILE = TMP_ORDERS
 b.STATES_FILE = TMP_STATES
 b.TOPUPS_FILE = TMP_TOPUPS
-for _f in (TMP_TIER, TMP_BAL, TMP_SUB,
+for _f in (TMP_BAL, TMP_SUB,
            TMP_CEIL, TMP_DAILY, TMP_ORDERS, TMP_STATES, TMP_TOPUPS):
     try:
         os.remove(_f)
@@ -394,30 +392,28 @@ def t_rlog():
 
 # ================= GXP tengah malam WIB =================
 def t_gxp_midnight():
-    # Kamis 23:59 WIB -> harga list; Jumat 00:00 WIB -> promo.
-    # Cari Kamis 2026-12-03 (diketahui Kamis) 23:59 WIB dan Jumat 00:00.
+    # Harga GXP FLAT Rp1.590 setiap hari sejak 9 Des 2026 (promo
+    # Rp1.350 Jumat-Minggu dihapus): Kamis 23:59 dan Jumat 00:00
+    # WIB harganya sama.
     import datetime as _dt
     _wib = _dt.timezone(_dt.timedelta(hours=7))
     thu = _dt.datetime(2026, 12, 3, 23, 59, tzinfo=_wib)
     fri = _dt.datetime(2026, 12, 4, 0, 0, tzinfo=_wib)
-    check("GXP tengah malam: Kamis 23:59 WIB bukan hari promo",
-          b.gxp_promo_day(int(thu.timestamp())) is False)
-    check("GXP tengah malam: Jumat 00:00 WIB hari promo",
-          b.gxp_promo_day(int(fri.timestamp())) is True)
-    check("GXP tengah malam: Kamis 23:59 harga list 1580",
-          b.gxp_sell_price(int(thu.timestamp()), tier="new") == 1580)
-    check("GXP tengah malam: Jumat 00:00 harga promo 1350",
-          b.gxp_sell_price(int(fri.timestamp()), tier="new") == 1350)
+    check("GXP tengah malam: tidak ada lagi gxp_promo_day",
+          not hasattr(b, "gxp_promo_day"))
+    check("GXP tengah malam: Kamis 23:59 harga flat 1590",
+          b.gxp_sell_price(int(thu.timestamp())) == 1590)
+    check("GXP tengah malam: Jumat 00:00 harga flat 1590",
+          b.gxp_sell_price(int(fri.timestamp())) == 1590)
 
 
 # ================= S-B1/S2: tagihan langganan = harga list =================
 # Dulu: draf lama bawa voucher HEMAT10 (35100) vs Promo Setia (39000);
-# keduanya dihapus 9 Des 2026, langganan kini tagih harga list 43500
-# (50 x Rp870). Saldo 40000 < 43500 -> _fire lewati; saldo 44000
-# cukup -> order dibuat Rp43.500.
+# keduanya dihapus 9 Des 2026, langganan kini tagih harga list 44000
+# (50 x Rp880). Saldo 40000 < 44000 -> _fire lewati; saldo 44000
+# cukup -> order dibuat Rp44.000.
 def t_sb1():
     install_stubs([])
-    write_json(TMP_TIER, {"grandfathered": {}, "flipped": {}})
     # OLD = pengguna lama (punya order done) -> langganan tetap jalan.
     _done = fresh_order(status="done", buyer_chat_id=OLD, chat_id=OLD,
                         product="regular_7d", quantity=50)
@@ -430,7 +426,7 @@ def t_sb1():
     state_store[str(OLD)] = {"draft": {"product": "regular_7d",
                                        "quantity": 50, "dur": "7",
                                        "tipe": "otomatis"}}
-    # Saldo 40000: tidak cukup untuk harga list (43500).
+    # Saldo 40000: tidak cukup untuk harga list (44000).
     bals = {"users": {str(OLD): {"balance": 40000}}}
     write_json(TMP_BAL, bals)
     _created = []
@@ -453,11 +449,11 @@ def t_sb1():
     b.create_order_and_show_qris = _fake_create
     b.pay_with_balance = lambda cid, oid: True
     n = b.subscription_sweep_once()
-    check("S-B1 saldo 40000: _fire lewati (harga list 43500)",
+    check("S-B1 saldo 40000: _fire lewati (harga list 44000)",
           n == 0 and _created == []
           and any("saldo kamu kurang" in t for _, t in sent),
           repr((n, _created, sent)))
-    # Saldo cukup -> jalan dengan harga list 43500.
+    # Saldo cukup -> jalan dengan harga list 44000.
     bals = {"users": {str(OLD): {"balance": 44000}}}
     write_json(TMP_BAL, bals)
     state_store[str(OLD)] = {"draft": {"product": "regular_7d",
@@ -468,10 +464,10 @@ def t_sb1():
     b._save_subscriptions(_data)
     n2 = b.subscription_sweep_once()
     _o2 = [x for x in orders_now if x["order_id"] in _created]
-    check("S-B1 saldo cukup: order dibuat Rp43.500 (harga list)",
-          n2 == 1 and _o2 and _o2[-1].get("manual_total") == 43500,
+    check("S-B1 saldo cukup: order dibuat Rp44.000 (harga list)",
+          n2 == 1 and _o2 and _o2[-1].get("manual_total") == 44000,
           repr((n2, _o2)))
-    for _f in (TMP_TIER, TMP_BAL, TMP_SUB):
+    for _f in (TMP_BAL, TMP_SUB):
         try:
             os.remove(_f)
         except Exception:
