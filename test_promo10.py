@@ -1,30 +1,23 @@
-"""Tests for the 10 pcs PROMO for new users only (Sendy, 2 Des 2026;
-narrowed to 1 Hari only 4 Des 2026; display reworked 4 Des 2026 08:18).
+"""Tests for qty 10 at NORMAL list price for ALL users (promo 10 pcs
+REMOVED 9 Des 2026, Sendy: "Ya, hapus semua jalur di bawah 50 ribu juga").
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_promo10.py
 
-Spec:
-- 10 pcs is a PROMO for NEW users only, buyable once, and ONLY for
-  Regular 1 Hari (Sendy 4 Des 2026 01:53-01:55 WIB: "fitur beli 10
-  khusus pengguna baru hanya untuk beli 10 pcs 1 hari. 3 dan 7 hari
-  tidak bisa" / "Tidak ada 10pcs untuk 3 dan 7 hari"). The PRICE rule
-  never changed: 10 pcs cannot be BOUGHT on 3/7 Hari.
-- DISPLAY (Sendy 4 Des 2026 08:18 WIB): the 10 pcs button stays
-  VISIBLE on 3/7 Hari for new users, labelled "🔥 10 PROMO" — tapping
-  it moves the duration to 1 Hari (the promo) instead of rejecting.
-  Returning users never see the 10 button on any Regular duration.
-  When qty 10 is selected, the duration row shows ONLY 1 Hari; at
-  qty 20+ all three duration buttons come back.
-- The promo LINE is shown only when the promo really applies — the
-  same gate as the promo price (Regular 1 Hari + qty 10 + new user).
-  A new user on 1 Hari x 20 does NOT see the promo line.
-- Only status "done" counts as "has bought". Failed/cancelled/expired
-  orders do NOT count.
-- Hotmail is NOT affected (min 200, separate flow). YouTube B (dur 35)
-  is NOT affected by the promo rules either.
+Spec (sejak 9 Des 2026):
+- 10 pcs BUKAN promo lagi: harga list normal Rp240/akun (1 Hari),
+  untuk pengguna baru maupun lama, termasuk Pre-Order dan langganan.
+  Tidak ada lagi label "🔥 10 PROMO", baris promo, gerbang pengguna-baru,
+  atau pengecualian @modularbase tanpa batas.
+- 10 pcs tetap HANYA untuk Regular 1 Hari (Sendy 4 Des 2026, BUKAN
+  promo — aturan ini tetap jalan): tombol 10 di durasi 3/7 memindahkan
+  durasi ke 1 Hari; ketik manual "10" di 3/7 ditolak
+  QTY10_ONLY_1D_MSG; create 10 di 3/7 ditolak.
+- DISPLAY: tombol 10 label jumlah biasa ("10pcs" / "✓ 10pcs") di semua
+  durasi untuk semua pengguna. Saat qty 10 dipilih, baris durasi hanya
+  tampil 1 Hari; di qty 20+ ketiga tombol durasi kembali.
+- Hotmail TIDAK terpengaruh (min 200, alur terpisah). YouTube B (dur 35)
+  juga tidak terpengaruh.
 - Exact user-facing strings:
-  - button: "🔥 10 PROMO" (new user, all Regular durations)
-  - promo line: "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!"
-  - rejection (returning user, any duration): "Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. Silakan pilih 20 ke atas."
+  - button: "10pcs" (unselected) / "✓ 10pcs" (selected)
   - rejection (typed "10" on 3/7 Hari, or create gate): "10 pcs hanya tersedia untuk 1 Hari. Silakan pilih 20 ke atas."
 """
 import os
@@ -34,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 # Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
 # tes tidak pernah menyentuh file data asli di folder repo.
-b.PRICE_TIER_FILE = "/tmp/test_promo10_tier.json"
+# (PRICE_TIER_FILE dihapus 9 Des 2026 bersama mesin tier.)
 b.USER_BALANCES_FILE = "/tmp/test_promo10_balances.json"
 b.REFERRALS_FILE = "/tmp/test_promo10_referrals.json"
 
@@ -165,130 +158,127 @@ def buttons_of_last_edit():
     return out
 
 
-# ---------- exact strings ----------
-check("P0 label exact", b.PROMO10_LABEL == "🔥 10 PROMO")
-check("P0 line exact",
-      b.PROMO10_LINE == "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!")
-check("P0 reject exact",
-      b.PROMO10_REJECT_MSG == "Promo 10 pcs khusus pengguna baru, hanya bisa dibeli 1 kali. "
-                              "Silakan pilih 20 ke atas.")
-check("P0 MIN_GSUITE_QTY stays 10", b.MIN_GSUITE_QTY == 10)
-check("P0 DEFAULT_GSUITE_QTY is 50 (not 10)", b.DEFAULT_GSUITE_QTY == 50)
+# ---------- promo 10 pcs GONE (9 Des 2026) ----------
+check("P0 tidak ada lagi konstanta/fungsi promo 10 pcs",
+      not hasattr(b, "PROMO10_LABEL")
+      and not hasattr(b, "PROMO10_LINE")
+      and not hasattr(b, "PROMO10_PRICE")
+      and not hasattr(b, "PROMO10_PRICE_OLD")
+      and not hasattr(b, "PROMO10_REJECT_MSG")
+      and not hasattr(b, "PROMO10_PRODUCTS")
+      and not hasattr(b, "PROMO10_UNLIMITED_USERS")
+      and not hasattr(b, "has_completed_order")
+      and not hasattr(b, "promo10_unlimited")
+      and not hasattr(b, "promo10_is_new"))
+check("P0b QTY10 == 10, MIN_GSUITE_QTY stays 10, DEFAULT 50",
+      b.QTY10 == 10 and b.MIN_GSUITE_QTY == 10 and b.DEFAULT_GSUITE_QTY == 50)
+check("P0c aturan 10-hanya-1-Hari tetap ada (bukan promo)",
+      b.QTY10_FORBIDDEN_DURS == ("3", "7")
+      and b.QTY10_FORBIDDEN_PRODUCTS == ("regular_3d", "regular_7d"))
 
-# ---------- has_completed_order ----------
+# ---------- gsuite_quantities_for_user: full list for everyone ----------
 install_stubs([])
-check("P1 no orders -> new user", not b.has_completed_order(NEW))
-install_stubs(orders_with("failed_api", "cancelled", "expired_karuhun",
-                          "awaiting_proof", "awaiting_karuhun", "placing_order",
-                          "failed_stock", "failed_balance"))
-check("P2 failed/cancelled/expired/pending do NOT count",
-      not b.has_completed_order(OLD))
-install_stubs(orders_with("done"))
-check("P3 one done order -> returning user", b.has_completed_order(OLD))
-install_stubs(orders_with("done", who=OTHER))
-check("P4 other user's done order does not count", not b.has_completed_order(OLD))
-install_stubs(orders_with("cancelled", "done"))
-check("P5 done among others counts", b.has_completed_order(OLD))
-
-# ---------- gsuite_quantities_for_user ----------
-install_stubs([])
-check("P6 new user dur 1 sees 10 (promo)",
-      b.gsuite_quantities_for_user(NEW, "1") == [10, 20, 50, 100, 200, 300, 500])
-for dur in ("3", "7"):
-    check("P6b new user dur %s: 10 shown (tapping it moves to 1 Hari)" % dur,
+for dur in ("1", "3", "7"):
+    check("P6 new user dur %s sees full list incl 10" % dur,
           b.gsuite_quantities_for_user(NEW, dur) == [10, 20, 50, 100, 200, 300, 500],
           "got %s" % b.gsuite_quantities_for_user(NEW, dur))
 install_stubs(orders_with("done"))
 for dur in ("1", "3", "7"):
-    check("P7 returning user dur %s hides 10" % dur,
-          b.gsuite_quantities_for_user(OLD, dur) == [20, 50, 100, 200, 300, 500],
+    check("P7 returning user dur %s sees full list incl 10" % dur,
+          b.gsuite_quantities_for_user(OLD, dur) == [10, 20, 50, 100, 200, 300, 500],
           "got %s" % b.gsuite_quantities_for_user(OLD, dur))
 check("P8 returning user dur 35 (YouTube) keeps 10",
       b.gsuite_quantities_for_user(OLD, "35") == [10, 20, 50, 100, 200, 300, 500])
 
-# ---------- show_gsuite_order: button + promo line ----------
+# ---------- show_gsuite_order: plain 10 button, no promo line ----------
 install_stubs([])
 b.show_gsuite_order(NEW, qty=20, dur="1")
 btns = buttons_of_last_edit()
-check("P9 new user sees '🔥 10 PROMO' button",
-      ("🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
-check("P9b promo line NOT shown for qty 20 (promo needs qty 10)",
-      b.PROMO10_LINE not in edits[-1][1])
+check("P9 new user sees plain '10pcs' button (no 🔥)",
+      ("10pcs", "oq:10") in btns
+      and not any("🔥" in t for t, _ in btns), "got %s" % btns)
+check("P9b no promo line for qty 20",
+      "🔥" not in edits[-1][1])
 
 install_stubs([])
 b.show_gsuite_order(NEW, qty=10, dur="1")
-check("P9c promo line shown for qty 10 (new text)",
-      b.PROMO10_LINE in edits[-1][1]
-      and b.PROMO10_LINE == "🔥 10 pcs/1 hari PROMO khusus pengguna baru, hanya bisa dibeli 1 kali!")
+check("P9c qty 10: no promo line, harga list Rp240 / Rp2.400",
+      "🔥" not in edits[-1][1]
+      and "Harga Satuan: Rp240" in edits[-1][1]
+      and "Total Produk: Rp2.400" in edits[-1][1],
+      repr(edits[-1][1]))
 
 install_stubs(orders_with("done"))
 for dur in ("1", "3", "7"):
     edits.clear()
     b.show_gsuite_order(OLD, qty=20, dur=dur)
     btns = buttons_of_last_edit()
-    check("P10 returning user dur %s: no oq:10 button" % dur,
-          not any(cb == "oq:10" for _, cb in btns), "got %s" % btns)
+    check("P10 returning user dur %s: oq:10 button shown" % dur,
+          any(cb == "oq:10" for _, cb in btns), "got %s" % btns)
     check("P10b returning user dur %s: no promo line" % dur,
-          b.PROMO10_LINE not in edits[-1][1])
+          "🔥" not in edits[-1][1])
 
-# stale draft qty 10 for a returning user -> normalized to 20
+# stale draft qty 10 for a returning user -> STAYS 10 (no normalization)
 install_stubs(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "urut"}}
 b.show_gsuite_order(OLD)
 btns = buttons_of_last_edit()
-check("P11 stale draft 10 normalized: 20 selected, no oq:10",
-      ("✓ 20pcs", "oq:20") in btns and not any(cb == "oq:10" for _, cb in btns),
-      "got %s" % btns)
-check("P11b stale draft 10 normalized: summary shows 20 pcs",
-      "Jumlah: 20 pcs" in edits[-1][1])
+check("P11 stale draft 10 stays: 10 selected, oq:10 present",
+      ("✓ 10pcs", "oq:10") in btns, "got %s" % btns)
+check("P11b stale draft 10 stays: summary shows 10 pcs",
+      "Jumlah: 10 pcs" in edits[-1][1])
 
-# new user selecting 10 -> selected label keeps the PROMO mark
+# new user selecting 10 -> selected label is the plain qty label
 install_stubs([])
 b.show_gsuite_order(NEW, qty=10, dur="1")
 btns = buttons_of_last_edit()
-check("P12 new user qty 10 selected label '✓ 🔥 10 PROMO'",
-      ("✓ 🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
+check("P12 new user qty 10 selected label '✓ 10pcs'",
+      ("✓ 10pcs", "oq:10") in btns, "got %s" % btns)
 
-# new user on dur 3/7: the oq:10 button IS shown (labelled PROMO),
+# new user on dur 3/7: the oq:10 button IS shown (plain label),
 # tapping it moves the duration to 1 Hari; no promo line on 3/7.
 install_stubs([])
 for dur in ("3", "7"):
     edits.clear()
     b.show_gsuite_order(NEW, qty=20, dur=dur)
     btns = buttons_of_last_edit()
-    check("P12b new user dur %s: oq:10 button shown (PROMO label)" % dur,
-          ("🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
+    check("P12b new user dur %s: oq:10 button shown (plain label)" % dur,
+          ("10pcs", "oq:10") in btns, "got %s" % btns)
     check("P12c new user dur %s: no promo line" % dur,
-          b.PROMO10_LINE not in edits[-1][1])
+          "🔥" not in edits[-1][1])
 
-# ---------- gsuite_summary_text promo line ----------
+# ---------- gsuite_summary_text: no promo line ----------
 install_stubs([])
 text, _pid = b.gsuite_summary_text(NEW, 10, "1", "urut")
-check("P13 summary promo line for new user qty 10", b.PROMO10_LINE in text)
+check("P13 summary new user qty 10: no promo line, Rp240 / Rp2.400",
+      "🔥" not in text
+      and "Harga Satuan: Rp240" in text and "Total Produk: Rp2.400" in text,
+      "got %r" % text)
 install_stubs([])
 text, _pid = b.gsuite_summary_text(NEW, 20, "1", "urut")
-check("P13b summary promo line absent for new user qty 20",
-      b.PROMO10_LINE not in text)
+check("P13b summary new user qty 20: no promo line",
+      "🔥" not in text)
 install_stubs(orders_with("done"))
 text, _pid = b.gsuite_summary_text(OLD, 20, "1", "urut")
-check("P14 summary promo line absent for returning user", b.PROMO10_LINE not in text)
+check("P14 summary returning user: no promo line", "🔥" not in text)
 
-# ---------- oq: callback: returning user taps stale 10 ----------
+# ---------- oq: callback: returning user taps 10 -> ALLOWED ----------
 install_stubs(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
 b.handle_callback({"id": "q1", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": OLD}},
                    "from": {"username": "olduser"}})
-check("P15 stale oq:10 rejected with exact message",
-      any(t == b.PROMO10_REJECT_MSG for _, t in sent), "sent=%s" % [t for _, t in sent])
+check("P15 returning user oq:10 allowed (no rejection)",
+      not any("hanya bisa dibeli 1 kali" in t for _, t in sent),
+      "sent=%s" % [t for _, t in sent])
 btns = buttons_of_last_edit()
-check("P15b stale oq:10 re-renders without 10",
-      not any(cb == "oq:10" for _, cb in btns), "got %s" % btns)
-check("P15c stale oq:10 creates no order", len(orders_now) == 1)
+check("P15b returning user oq:10 shows 10 selected",
+      ("✓ 10pcs", "oq:10") in btns, "got %s" % btns)
+check("P15c returning user oq:10 creates no order", len(orders_now) == 1)
 
-# oq: callback: new user taps 10 -> allowed, no rejection
+# oq: callback: new user taps 10 -> allowed
 install_stubs([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
@@ -296,29 +286,28 @@ b.handle_callback({"id": "q2", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": NEW}},
                    "from": {"username": "newuser"}})
 check("P16 new user oq:10 allowed (no rejection)",
-      not any(t == b.PROMO10_REJECT_MSG for _, t in sent))
+      not any("hanya bisa dibeli 1 kali" in t for _, t in sent))
 btns = buttons_of_last_edit()
 check("P16b new user oq:10 shows 10 selected",
-      ("✓ 🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
+      ("✓ 10pcs", "oq:10") in btns, "got %s" % btns)
 
-# oq: callback: returning user taps stale 10 on dur 3 -> rejected
-# with the PROMO message (the guard runs first, any duration),
-# screen re-renders with 20.
+# oq: callback: returning user taps 10 on dur 3 -> moves to 1 Hari qty 10
 install_stubs(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_3d", "quantity": 20,
                                    "dur": "3", "tipe": "urut"}}
 b.handle_callback({"id": "q3", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": OLD}},
                    "from": {"username": "olduser"}})
-check("P16c returning user oq:10 dur 3 rejected (promo message)",
-      any(t == b.PROMO10_REJECT_MSG for _, t in sent),
-      "sent=%s" % [t for _, t in sent])
+check("P16c returning user oq:10 dur 3 moves to 1 Hari qty 10 (no rejection)",
+      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent)
+      and "Durasi: 1 hari" in edits[-1][1]
+      and "Jumlah: 10 pcs" in edits[-1][1],
+      "sent=%s edits=%s" % ([t for _, t in sent], edits[-1][1] if edits else ""))
 btns = buttons_of_last_edit()
-check("P16d returning user oq:10 dur 3 re-renders without 10",
-      not any(cb == "oq:10" for _, cb in btns), "got %s" % btns)
+check("P16d returning user oq:10 dur 3 shows 10 selected",
+      ("✓ 10pcs", "oq:10") in btns, "got %s" % btns)
 
-# oq: callback: NEW user taps 10 on dur 3 -> NOT rejected: the
-# duration moves to 1 Hari with qty 10 (promo), no rejection message.
+# oq: callback: NEW user taps 10 on dur 3 -> moves to 1 Hari qty 10.
 install_stubs([])
 state_store[str(NEW)] = {"draft": {"product": "regular_3d", "quantity": 20,
                                    "dur": "3", "tipe": "urut"}}
@@ -326,11 +315,10 @@ b.handle_callback({"id": "q4", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": NEW}},
                    "from": {"username": "newuser"}})
 check("P16e new user oq:10 dur 3 moves to 1 Hari qty 10 (no rejection)",
-      not any(t in (b.QTY10_ONLY_1D_MSG, b.PROMO10_REJECT_MSG)
-              for _, t in sent)
+      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent)
       and "Durasi: 1 hari" in edits[-1][1]
       and "Jumlah: 10 pcs" in edits[-1][1]
-      and b.PROMO10_LINE in edits[-1][1],
+      and "🔥" not in edits[-1][1],
       "sent=%s edits=%s" % ([t for _, t in sent], edits[-1][1] if edits else ""))
 
 # ---------- handle_input_state: manual "10" ----------
@@ -338,15 +326,14 @@ install_stubs(orders_with("done"))
 state_store[str(OLD)] = {"input": "qty_gsuite",
                          "draft": {"product": "regular_1d", "dur": "1", "tipe": "urut"}}
 b.handle_input_state(OLD, "olduser", "10")
-check("P17 manual '10' by returning user rejected",
-      any(t == b.PROMO10_REJECT_MSG for _, t in sent))
-check("P17b manual '10' creates no order", len(orders_now) == 1)
+check("P17 manual '10' by returning user allowed (no rejection)",
+      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent))
 install_stubs([])
 state_store[str(NEW)] = {"input": "qty_gsuite",
                          "draft": {"product": "regular_1d", "dur": "1", "tipe": "urut"}}
 b.handle_input_state(NEW, "newuser", "10")
 check("P18 manual '10' by new user allowed (no rejection)",
-      not any(t == b.PROMO10_REJECT_MSG for _, t in sent))
+      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent))
 
 # manual "10" typed on dur 3 -> rejected for ANY user (no 10 on 3/7).
 install_stubs([])
@@ -357,34 +344,35 @@ check("P18b manual '10' dur 3 by new user rejected (10 hanya 1 Hari)",
       any(t == b.QTY10_ONLY_1D_MSG for _, t in sent),
       "sent=%s" % [t for _, t in sent])
 
-# ---------- create_order_and_show_qris: final gate ----------
+# ---------- create_order_and_show_qris: no promo gate ----------
 install_stubs(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(OLD, "olduser")
-check("P19 create gate rejects 10 for returning user",
-      any(t == b.PROMO10_REJECT_MSG for _, t in sent))
-check("P19b create gate creates no order", len(orders_now) == 1)
-btns = buttons_of_last_edit()
-check("P19c create gate re-shows screen without 10",
-      not any(cb == "oq:10" for _, cb in btns), "got %s" % btns)
+check("P19 create gate lets returning user pass 10 (no promo rejection)",
+      not any("hanya bisa dibeli 1 kali" in t for _, t in sent))
+check("P19b returning user 10 still creates no order here (balance check blocks)",
+      len(orders_now) == 1)
+check("P19c create gate reaches supplier balance check (no promo block)",
+      any("Saldo supplier sedang tidak bisa dicek" in t for _, t in sent),
+      repr([t[:80] for _, t in sent]))
 
 install_stubs([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 check("P20 create gate lets new user pass 10 (no promo rejection)",
-      not any(t == b.PROMO10_REJECT_MSG for _, t in sent))
+      not any("hanya bisa dibeli 1 kali" in t for _, t in sent))
 check("P20b new user 10 still creates no order here (balance check blocks)",
       len(orders_now) == 0)
 
-# returning user CAN still order 20 (gate only blocks 10)
+# returning user CAN still order 20 (unchanged)
 install_stubs(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(OLD, "olduser")
 check("P21 returning user ordering 20 is NOT promo-rejected",
-      not any(t == b.PROMO10_REJECT_MSG for _, t in sent))
+      not any("hanya bisa dibeli 1 kali" in t for _, t in sent))
 
 # ---------- create gate per tipe (review 4 Des 2026) ----------
 # Stok tampilan adalah max lintas tipe, jadi gerbang lebar di
@@ -411,13 +399,15 @@ check("P23 create gate kedua tipe habis: tanpa order baru, layar PO tampil",
       and any(cb == "po_bayar" for _, cb in buttons_of_last_edit())
       and not any("sedang HABIS" in t for _, t in sent),
       repr((len(orders_now), sent, buttons_of_last_edit())))
-# P24: new user, 10 acak — batas acak 15 >= 10, lolos, order dibuat.
+# P24: new user, 10 acak — batas acak 15 >= 10, lolos, order dibuat
+# dengan harga list Rp240 (bukan promo).
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "acak"}}
 b.create_order_and_show_qris(NEW, "newuser")
-check("P24 create gate per tipe meloloskan 10 acak saat batas acak 15",
+check("P24 create gate per tipe meloloskan 10 acak saat batas acak 15 (harga list 240)",
       created_order(NEW) is not None
+      and created_order(NEW).get("sell_each") == 240
       and not any("sedang HABIS" in t for _, t in sent),
       repr((orders_now, sent)))
 # P25: new user, 20 acak — kedua tipe habis (acak 15 < 20, urut 6 < 20):
@@ -444,56 +434,50 @@ btns = buttons_of_last_edit()
 check("P22 Hotmail buttons unchanged for returning user",
       ("✓ 200pcs", "ohq:200") in btns and ("500pcs", "ohq:500") in btns,
       "got %s" % btns)
-check("P22b Hotmail not in promo products", "hotmail" not in b.PROMO10_PRODUCTS)
-check("P22c promo line never in Hotmail summary",
-      b.PROMO10_LINE not in edits[-1][1])
+check("P22b Hotmail not in QTY10_FORBIDDEN_PRODUCTS",
+      "hotmail" not in b.QTY10_FORBIDDEN_PRODUCTS)
+check("P22c no promo line in Hotmail summary",
+      "🔥" not in edits[-1][1])
 
-# ---------- promo PRICE (Sendy 4 Des 2026: promo HANYA 1 Hari; NAIK 7 Des 2026: Rp230 tier baru / Rp190 tier lama) ----------
-check("Q0 PROMO10_PRICE exact",
-      b.PROMO10_PRICE == {"regular_1d": 230}
-      and b.PROMO10_PRICE_OLD == {"regular_1d": 190},
-      "got %s / %s" % (b.PROMO10_PRICE, b.PROMO10_PRICE_OLD))
-
-# ---------- sell_price_for_user helper ----------
+# ---------- sell_price_for_user: FLAT list price ----------
 install_stubs([])
-check("Q1 helper new user 10pcs 1d -> promo 230; 3d/7d -> NORMAL",
-      b.sell_price_for_user("regular_1d", 10, NEW) == 230
+check("Q1 helper new user 10pcs: list 240/560/880 (no promo)",
+      b.sell_price_for_user("regular_1d", 10, NEW) == 240
       and b.sell_price_for_user("regular_3d", 10, NEW) == 560
-      and b.sell_price_for_user("regular_7d", 10, NEW) == 870)
+      and b.sell_price_for_user("regular_7d", 10, NEW) == 880)
 install_stubs(orders_with("done"))
-check("Q2 helper returning user 10pcs -> NORMAL price",
+check("Q2 helper returning user 10pcs: list 240/560/880 (same as new)",
       b.sell_price_for_user("regular_1d", 10, OLD) == 240
       and b.sell_price_for_user("regular_3d", 10, OLD) == 560
-      and b.sell_price_for_user("regular_7d", 10, OLD) == 870)
+      and b.sell_price_for_user("regular_7d", 10, OLD) == 880)
 install_stubs([])
-check("Q3 helper new user 20pcs -> NORMAL price (promo only qty 10)",
+check("Q3 helper new user 20pcs -> list price",
       b.sell_price_for_user("regular_1d", 20, NEW) == 240
       and b.sell_price_for_user("regular_3d", 20, NEW) == 560
-      and b.sell_price_for_user("regular_7d", 20, NEW) == 870)
+      and b.sell_price_for_user("regular_7d", 20, NEW) == 880)
 install_stubs([])
 check("Q4 helper Hotmail never promo",
       b.sell_price_for_user("hotmail", 200, NEW) == 1270
       and b.sell_price_for_user("hotmail", 10, NEW) == 1270)
 install_stubs(orders_with("done"))
-check("Q4b helper Hotmail returning user: harga list 1270 (bukan promo 10 pcs)",
+check("Q4b helper Hotmail returning user: harga list 1270",
       b.sell_price_for_user("hotmail", 200, OLD) == 1270)
 
-# ---------- full create: new user 10 pcs ----------
-# 1 Hari: promo (230/2300/0/2300, tier baru tanpa 7%). 3/7 Hari:
-# TIDAK ADA 10 pcs — create ditolak, tidak ada order, pesan
-# "10 pcs hanya 1 Hari".
+# ---------- full create: new user 10 pcs, harga list ----------
+# 1 Hari: list (240/2400/0/2400). 3/7 Hari: TIDAK ADA 10 pcs —
+# create ditolak, tidak ada order, pesan "10 pcs hanya 1 Hari".
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 o = created_order(NEW)
-exp_pay, _fee = expected_pay(2300)
-check("Q5 new user 10pcs 1d: sell_each 230",
-      o is not None and o.get("sell_each") == 230,
+exp_pay, _fee = expected_pay(2400)
+check("Q5 new user 10pcs 1d: sell_each 240 (list, bukan promo)",
+      o is not None and o.get("sell_each") == 240,
       "got %s" % (o or None))
-check("Q5b new user 10pcs 1d: sell_total 2300, topup 0, manual_total 2300",
-      o is not None and o.get("sell_total") == 2300
-      and o.get("topup_cost") == 0 and o.get("manual_total") == 2300,
+check("Q5b new user 10pcs 1d: sell_total 2400, topup 0, manual_total 2400",
+      o is not None and o.get("sell_total") == 2400
+      and o.get("topup_cost") == 0 and o.get("manual_total") == 2400,
       "got %s" % (o or None))
 check("Q5c new user 10pcs 1d: pay_total %d" % exp_pay,
       o is not None and o.get("pay_total") == exp_pay,
@@ -502,8 +486,8 @@ check("Q5d new user 10pcs 1d: modal UNCHANGED (modal_total 1500)",
       o is not None and o.get("modal_each") == 150
       and o.get("modal_total") == 1500,
       "got %s" % (o or None))
-check("Q5e new user 10pcs 1d: payment screen shows promo amount",
-      any(b.rp(2300) in t or b.rp(exp_pay) in t for _, t in sent),
+check("Q5e new user 10pcs 1d: payment screen shows list amount",
+      any(b.rp(2400) in t or b.rp(exp_pay) in t for _, t in sent),
       "sent=%s" % [t for _, t in sent])
 for pid, dur in (("regular_3d", "3"), ("regular_7d", "7")):
     setup_create([])
@@ -515,34 +499,34 @@ for pid, dur in (("regular_3d", "3"), ("regular_7d", "7")):
           and any(t == b.QTY10_ONLY_1D_MSG for _, t in sent),
           "got %r" % ((orders_now, sent),))
 
-# ---------- summary shows promo total ----------
+# ---------- summary shows list totals ----------
 install_stubs([])
 text, _pid = b.gsuite_summary_text(NEW, 10, "1", "urut")
-check("Q6 summary new user 10pcs 1d shows promo Rp230 / Rp2.300",
-      "Harga Satuan: Rp230" in text and "Total Produk: Rp2.300" in text,
+check("Q6 summary new user 10pcs 1d shows list Rp240 / Rp2.400",
+      "Harga Satuan: Rp240" in text and "Total Produk: Rp2.400" in text,
       "got %r" % text)
 text, _pid = b.gsuite_summary_text(NEW, 10, "3", "urut")
-check("Q6b summary new user 10pcs 3d shows NORMAL Rp560 / Rp5.600",
+check("Q6b summary new user 10pcs 3d shows list Rp560 / Rp5.600",
       "Harga Satuan: Rp560" in text and "Total Produk: Rp5.600" in text,
       "got %r" % text)
 text, _pid = b.gsuite_summary_text(NEW, 10, "7", "urut")
-check("Q6c summary new user 10pcs 7d shows NORMAL Rp870 / Rp8.700",
-      "Harga Satuan: Rp870" in text and "Total Produk: Rp8.700" in text,
+check("Q6c summary new user 10pcs 7d shows list Rp880 / Rp8.800",
+      "Harga Satuan: Rp880" in text and "Total Produk: Rp8.800" in text,
       "got %r" % text)
 install_stubs([])
 text, _pid = b.gsuite_summary_text(NEW, 20, "1", "urut")
-check("Q6d summary new user 20pcs shows NORMAL Rp240 / Rp4.800",
+check("Q6d summary new user 20pcs shows list Rp240 / Rp4.800",
       "Harga Satuan: Rp240" in text and "Total Produk: Rp4.800" in text)
 install_stubs(orders_with("done"))
 text, _pid = b.gsuite_summary_text(OLD, 20, "1", "urut")
 check("Q7 summary returning user 20pcs shows harga list Rp240 / Rp4.800",
       "Harga Satuan: Rp240" in text and "Total Produk: Rp4.800" in text)
 text, _pid = b.gsuite_summary_text(OLD, 10, "1", "urut")
-check("Q7b summary returning user qty 10 (direct) shows NORMAL Rp240 / Rp2.400",
+check("Q7b summary returning user qty 10 shows list Rp240 / Rp2.400",
       "Harga Satuan: Rp240" in text and "Total Produk: Rp2.400" in text)
 
 # ---------- full create: normal totals (no promo) ----------
-# returning user 20 pcs 1d -> harga list: 240/4800/0/4800 (tier baru tanpa 7%)
+# returning user 20 pcs 1d -> harga list: 240/4800/0/4800
 setup_create(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
@@ -554,14 +538,14 @@ check("Q8 returning user 20pcs 1d: harga list totals 240/4800/0/4800",
       and o.get("topup_cost") == 0 and o.get("manual_total") == 4800
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
-# new user 20 pcs 1d -> normal too (promo is only qty 10)
+# new user 20 pcs 1d -> list too
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 o = created_order(NEW)
 exp_pay, _fee = expected_pay(4800)
-check("Q9 new user 20pcs 1d: normal totals (promo only qty 10)",
+check("Q9 new user 20pcs 1d: list totals (no promo)",
       o is not None and o.get("sell_each") == 240 and o.get("sell_total") == 4800
       and o.get("topup_cost") == 0 and o.get("manual_total") == 4800
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
@@ -583,34 +567,28 @@ check("Q10 Hotmail 200pcs new user: normal totals, never promo",
       and o.get("topup_cost") == 0 and o.get("manual_total") == 254000
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
-# ---------- promo 10 pcs TANPA BATAS untuk @modularbase ----------
-# (Sendy, 6 Des 2026 01:24 WIB): akun keduanya boleh beli 10 pcs
-# 1 Hari harga promo BERULANG KALI. Akun lain tetap 1 kali.
+# ---------- @modularbase: TANPA pengecualian (dihapus 9 Des 2026) ----------
+# Dulu akun 5310306538 boleh beli 10 pcs 1 Hari harga promo berulang
+# kali; sekarang diperlakukan persis seperti pengguna biasa: harga list.
 UNLIMITED = 5310306538  # @modularbase
 
+check("U1 tidak ada lagi daftar pengecualian promo 10 pcs",
+      not hasattr(b, "PROMO10_UNLIMITED_USERS")
+      and not hasattr(b, "promo10_unlimited")
+      and not hasattr(b, "promo10_is_new"))
 install_stubs(orders_with("done", who=UNLIMITED))
-check("U1 modularbase ada di daftar pengecualian",
-      b.promo10_unlimited(UNLIMITED) and 5310306538 in b.PROMO10_UNLIMITED_USERS)
-check("U2 akun biasa tidak masuk pengecualian",
-      not b.promo10_unlimited(OLD) and not b.promo10_unlimited(NEW))
-check("U3 modularbase tetap 'baru' untuk promo walau sudah order selesai",
-      b.promo10_is_new(UNLIMITED))
-install_stubs(orders_with("done", who=OLD))
-check("U4 akun biasa dengan order selesai tetap 'lama' untuk promo",
-      not b.promo10_is_new(OLD))
-install_stubs(orders_with("done", who=UNLIMITED))
-check("U5 modularbase dengan order selesai tetap lihat jumlah 10",
+check("U5 modularbase dengan order selesai lihat jumlah 10 (seperti semua orang)",
       b.gsuite_quantities_for_user(UNLIMITED, "1") == [10, 20, 50, 100, 200, 300, 500])
-check("U6 modularbase dengan order selesai tetap harga promo Rp230",
-      b.sell_price_for_user("regular_1d", 10, UNLIMITED) == 230)
-check("U7 modularbase qty 20 harga list 240 (promo 10 pcs hanya qty 10)",
+check("U6 modularbase dengan order selesai harga list Rp240 (bukan promo)",
+      b.sell_price_for_user("regular_1d", 10, UNLIMITED) == 240)
+check("U7 modularbase qty 20 harga list 240",
       b.sell_price_for_user("regular_1d", 20, UNLIMITED) == 240)
 
 install_stubs(orders_with("done", who=UNLIMITED))
 b.show_gsuite_order(UNLIMITED, qty=20, dur="1")
 btns = buttons_of_last_edit()
-check("U8 modularbase dengan order selesai tetap lihat tombol 🔥 10 PROMO",
-      ("🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
+check("U8 modularbase dengan order selesai lihat tombol 10pcs biasa",
+      ("10pcs", "oq:10") in btns, "got %s" % btns)
 
 install_stubs(orders_with("done", who=UNLIMITED))
 state_store[str(UNLIMITED)] = {"draft": {"product": "regular_1d", "quantity": 20,
@@ -619,22 +597,22 @@ b.handle_callback({"id": "qU", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": UNLIMITED}},
                    "from": {"username": "Modularbase"}})
 check("U9 modularbase ketuk 10 tidak ditolak",
-      not any(t == b.PROMO10_REJECT_MSG for _, t in sent))
+      not any("hanya bisa dibeli 1 kali" in t for _, t in sent))
 btns = buttons_of_last_edit()
 check("U9b modularbase ketuk 10 tampil 10 terpilih",
-      ("✓ 🔥 10 PROMO", "oq:10") in btns, "got %s" % btns)
+      ("✓ 10pcs", "oq:10") in btns, "got %s" % btns)
 
-# full create: modularbase dengan order selesai, 10 pcs 1d -> promo
-# totals 190/1900/0/1900 (sama seperti pengguna baru, tanpa 7%).
+# full create: modularbase dengan order selesai, 10 pcs 1d -> list
+# totals 240/2400/0/2400 (sama seperti pengguna lain).
 setup_create(orders_with("done", who=UNLIMITED))
 state_store[str(UNLIMITED)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                          "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(UNLIMITED, "Modularbase")
 o = created_order(UNLIMITED)
-exp_pay, _fee = expected_pay(2300)
-check("U10 modularbase order 10pcs 1d kedua dst: promo totals 230/2300/0/2300",
-      o is not None and o.get("sell_each") == 230 and o.get("sell_total") == 2300
-      and o.get("topup_cost") == 0 and o.get("manual_total") == 2300
+exp_pay, _fee = expected_pay(2400)
+check("U10 modularbase order 10pcs 1d: list totals 240/2400/0/2400",
+      o is not None and o.get("sell_each") == 240 and o.get("sell_total") == 2400
+      and o.get("topup_cost") == 0 and o.get("manual_total") == 2400
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
