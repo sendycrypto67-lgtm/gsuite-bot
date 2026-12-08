@@ -52,16 +52,17 @@ def kb_rows(kb):
 
 # ---------- menu utama: dirapikan (Sendy 7 Des 2026 22:00 WIB) ----------
 # Tombol GXP DIHAPUS dari beranda (GXP tetap ada di layar Order);
-# beranda tinggal 6 tombol: Order, Saldo Saya, Ajak Teman, Testimoni,
-# Info, Akun Saya. Tanpa katalog yang dipasok, Pre-Order tidak tampil.
+# beranda tinggal 6 tombol: Order, Saldo Saya, Ajak Teman, Langganan,
+# Info, Akun Saya (tukar Testimoni/Langganan, Sendy 8 Des 2026).
+# Tanpa katalog yang dipasok, Pre-Order tidak tampil.
 _kb = b.main_menu_keyboard(CHAT)
 _rows = kb_rows(_kb)
 _flat = [btn for row in _rows for btn in row]
 check("menu: TIDAK ada lagi tombol GXP di beranda (pindah ke layar Order)",
       not any(cb == "order_gxp" for _, cb, _ in _flat), repr(_rows))
-check("menu: beranda 6 tombol (Order, Saldo, Ajak Teman, Testimoni, Info, Akun Saya)",
+check("menu: beranda 6 tombol (Order, Saldo, Ajak Teman, Langganan, Info, Akun Saya)",
       [cb for _, cb, _ in _flat] == ["order", "saldo", "referral",
-                                     "testimoni", "info", "account"],
+                                     "sub:list", "info", "account"],
       repr(_rows))
 check("menu: baris pertama Order hijau",
       _rows[0] == [("◈ Order", "order", "success")], repr(_rows[0]))
