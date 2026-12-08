@@ -6545,10 +6545,10 @@ def broadcast_message(text, reply_markup=None):
 
 def broadcast_stock_ready(products, ready_names=None):
     """Broadcast stok ready ke semua pengguna (dipanggil saat restock).
-    Teks yang sama juga dikirim sekali ke channel toko (saluran
-    tambahan, teks tidak diubah)."""
+
+    Channel TIDAK ikut dipost lagi (Sendy 8 Des 2026 19:12 WIB:
+    channel hanya untuk pengumuman pemenang giveaway)."""
     text = format_stock_ready_broadcast(products, ready_names)
-    post_to_channel(text)
     return broadcast_message(text)
 
 
@@ -11004,9 +11004,11 @@ def testi_submit(chat_id, username, text):
 
 
 def testi_approve(chat_id, testi_id, message=None):
-    """Admin terbitkan testimoni pending: status published + post ke
-    channel kalau helper-nya tersedia (belum ada -> lewati diam-diam).
-    Balik item, atau None kalau tidak ditemukan / sudah diproses."""
+    """Admin terbitkan testimoni pending: status published, tampil di
+    layar ⭐ Testimoni saja. Channel TIDAK ikut dipost lagi (Sendy
+    8 Des 2026 19:12 WIB: channel hanya untuk pengumuman pemenang
+    giveaway). Balik item, atau None kalau tidak ditemukan / sudah
+    diproses."""
     with DATA_LOCK:
         data = _load_testimonials()
         item = _testi_find(testi_id, data)
@@ -11019,10 +11021,6 @@ def testi_approve(chat_id, testi_id, message=None):
         item["status"] = "published"
         item["published_at"] = int(time.time())
         _save_testimonials(data)
-    try:
-        post_to_channel("⭐ Testimoni Pembeli\n\n\"%s\"" % (item.get("text") or ""))
-    except NameError:
-        pass
     send_message(chat_id,
                  "✅ Testimoni diterbitkan dan tampil di layar ⭐ Testimoni.")
     log("testimoni %s diterbitkan admin" % testi_id)
