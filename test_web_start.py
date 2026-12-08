@@ -157,8 +157,10 @@ install_stubs()
 b.handle_message(start_msg("/start web_hotmail"))
 check("W11 web_hotmail masuk layar Hotmail",
       last_edit_text().startswith("◈ HOTMAIL/OUTLOOK"), last_edit_text()[:200])
-check("W12 web_hotmail harga Rp1.270 dan minimal 200",
-      "Rp1.270" in last_edit_text()
+# 9 Des 2026: Hotmail min 200 ikut reseller 12% -> layar web tampil
+# harga efektif Rp1.120/akun (bukan list Rp1.270).
+check("W12 web_hotmail harga Rp1.120 (reseller) dan minimal 200",
+      "Rp1.120" in last_edit_text()
       and "Minimal order: 200 akun" in last_edit_text(), last_edit_text()[:300])
 
 # ---------- web_gxp (Sendy 5 Des 2026, push GXP) ----------
