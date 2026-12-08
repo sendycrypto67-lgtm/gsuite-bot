@@ -17,7 +17,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 TMP = "/tmp/test_info_channel"
-_PIN_TIER = TMP + "_tier.json"
 _PIN_PREFS = TMP + "_prefs.json"
 _PIN_USERS = TMP + "_users.json"
 _PIN_ORDERS = TMP + "_orders.json"
@@ -34,7 +33,6 @@ _PIN_PAUSED = TMP + "_paused.json"
 _PIN_KARUHUN = TMP + "_karuhun.json"
 
 _ORIG = {
-    "PRICE_TIER_FILE": b.PRICE_TIER_FILE,
     "PREFS_FILE": b.PREFS_FILE,
     "USERS_FILE": b.USERS_FILE,
     "ORDERS_FILE": b.ORDERS_FILE,
@@ -50,7 +48,7 @@ _ORIG = {
     "PAUSED_FILE": b.PAUSED_FILE,
     "KARUHUN_PROVIDER_FILE": b.KARUHUN_PROVIDER_FILE,
 }
-for _pf in (_PIN_TIER, _PIN_PREFS, _PIN_USERS, _PIN_ORDERS,
+for _pf in (_PIN_PREFS, _PIN_USERS, _PIN_ORDERS,
             _PIN_BALANCES, _PIN_SUBS,
             _PIN_CEILING, _PIN_DOMAIN_CAP, _PIN_WATCHLIST, _PIN_LOG,
             _PIN_STATES, _PIN_STOCK, _PIN_VOTES, _PIN_PAUSED, _PIN_KARUHUN):
@@ -58,7 +56,6 @@ for _pf in (_PIN_TIER, _PIN_PREFS, _PIN_USERS, _PIN_ORDERS,
         os.remove(_pf)
     except Exception:
         pass
-b.PRICE_TIER_FILE = _PIN_TIER
 b.PREFS_FILE = _PIN_PREFS
 b.USERS_FILE = _PIN_USERS
 b.ORDERS_FILE = _PIN_ORDERS
