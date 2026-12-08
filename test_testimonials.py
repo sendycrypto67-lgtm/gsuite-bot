@@ -44,7 +44,6 @@ TMP_ORDERS = TMP + "_orders.json"
 TMP_PAUSED = TMP + "_paused.json"
 TMP_KARUHUN = TMP + "_karuhun.json"
 TMP_VOTES = TMP + "_votes.json"
-TMP_PRICE_TIER = TMP + "_price_tier.json"
 TMP_BALANCES = TMP + "_balances.json"
 TMP_SUBS = TMP + "_subscriptions.json"
 TMP_CEILING = TMP + "_stock_ceiling.json"
@@ -62,7 +61,6 @@ _ORIG = {
     "PAUSED_FILE": b.PAUSED_FILE,
     "KARUHUN_PROVIDER_FILE": b.KARUHUN_PROVIDER_FILE,
     "VOTES_FILE": b.VOTES_FILE,
-    "PRICE_TIER_FILE": b.PRICE_TIER_FILE,
     "USER_BALANCES_FILE": b.USER_BALANCES_FILE,
     "SUBSCRIPTIONS_FILE": b.SUBSCRIPTIONS_FILE,
     "STOCK_CEILING_FILE": b.STOCK_CEILING_FILE,
@@ -80,7 +78,6 @@ b.ORDERS_FILE = TMP_ORDERS
 b.PAUSED_FILE = TMP_PAUSED
 b.KARUHUN_PROVIDER_FILE = TMP_KARUHUN
 b.VOTES_FILE = TMP_VOTES
-b.PRICE_TIER_FILE = TMP_PRICE_TIER
 b.USER_BALANCES_FILE = TMP_BALANCES
 b.SUBSCRIPTIONS_FILE = TMP_SUBS
 b.STOCK_CEILING_FILE = TMP_CEILING
@@ -113,7 +110,7 @@ USERS_FIXTURE = {
 }
 
 ALL_TMP = (TMP_TESTI, TMP_STATES, TMP_USERS, TMP_ORDERS, TMP_PAUSED,
-           TMP_KARUHUN, TMP_VOTES, TMP_PRICE_TIER, TMP_BALANCES,
+           TMP_KARUHUN, TMP_VOTES, TMP_BALANCES,
            TMP_SUBS, TMP_CEILING, TMP_DOMAIN_CAP,
            TMP_WATCHLIST, TMP_LOG, TMP_PREFS, TMP_STOCK)
 
@@ -143,8 +140,6 @@ def reset_files():
     with open(TMP_WATCHLIST, "w", encoding="utf-8") as f:
         json.dump({}, f)
     with open(TMP_PREFS, "w", encoding="utf-8") as f:
-        json.dump({}, f)
-    with open(TMP_PRICE_TIER, "w", encoding="utf-8") as f:
         json.dump({}, f)
     with open(TMP_STOCK, "w", encoding="utf-8") as f:
         json.dump({"products": []}, f)
