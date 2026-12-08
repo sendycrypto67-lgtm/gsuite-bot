@@ -1,8 +1,8 @@
-"""Tests for the 4 new features (Sendy 7 Des 2026 06:41 WIB):
-1. pengingat kadaluarsa, 2. langganan otomatis, 3. voucher umum,
-4. poin loyalitas. Profit per akun harus tetap benar di tiap jalur
-diskon (voucher 10% = angka yang sama dengan Promo Setia; poin
-menukar pay_total, modal tidak berubah; langganan = harga Promo Setia).
+"""Tests for pengingat kadaluarsa + langganan otomatis
+(Sendy 7 Des 2026 06:41 WIB). Voucher umum + poin loyalitas
+DIHAPUS 9 Des 2026 (perintah Sendy: untung bersih minimal
+Rp50.000 per Rp100.000 modal) — bagiannya dihapus dari file ini.
+Harga langganan = harga list; profit dihitung dari harga list.
 
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_four_features.py
 """
@@ -34,20 +34,13 @@ ADMIN = 581445854
 
 TMP_TIER = "/tmp/test_4f_tier.json"
 TMP_BAL = "/tmp/test_4f_balances.json"
-TMP_REF = "/tmp/test_4f_referrals.json"
 TMP_SUB = "/tmp/test_4f_subscriptions.json"
-TMP_VOU = "/tmp/test_4f_vouchers.json"
-TMP_PTS = "/tmp/test_4f_points.json"
 for _f, _orig in ((TMP_TIER, b.PRICE_TIER_FILE), (TMP_BAL, b.USER_BALANCES_FILE),
-                  (TMP_REF, b.REFERRALS_FILE), (TMP_SUB, b.SUBSCRIPTIONS_FILE),
-                  (TMP_VOU, b.VOUCHERS_FILE), (TMP_PTS, b.POINTS_FILE)):
+                  (TMP_SUB, b.SUBSCRIPTIONS_FILE)):
     pass
 b.PRICE_TIER_FILE = TMP_TIER
 b.USER_BALANCES_FILE = TMP_BAL
-b.REFERRALS_FILE = TMP_REF
 b.SUBSCRIPTIONS_FILE = TMP_SUB
-b.VOUCHERS_FILE = TMP_VOU
-b.POINTS_FILE = TMP_PTS
 # Audit mendalam kedua 7 Des 2026: pin juga file yang dibaca fungsi
 # ASLI (bukan fake) saat tes ditulis ulang — ceiling (dipakai
 # _resolve_tipe), daily count (next_daily_order_no), states
@@ -185,7 +178,7 @@ def fake_pay_with_balance(chat_id, order_id):
 
 
 def reset_files():
-    for p in (TMP_TIER, TMP_BAL, TMP_REF, TMP_SUB, TMP_VOU, TMP_PTS,
+    for p in (TMP_TIER, TMP_BAL, TMP_SUB,
               TMP_CEIL, TMP_DAILY, TMP_STATES, TMP_CREATE):
         if os.path.exists(p):
             os.remove(p)
@@ -214,339 +207,6 @@ def done_order(cid, pid="regular_7d", qty=50, pay=39000, modal=27500,
         o["expires_at"] = expires
     return o
 
-
-# ---------- 0. harga diskon generik ----------
-reset_files()
-install_stubs([])
-set_tier_file()
-check("D1 diskon 10% 1d baru = 220 (== Promo Setia)",
-      b.discounted_price("regular_1d", "new", 10) == 220)
-check("D2 diskon 10% 3d/7d/Hotmail baru = 500/780/1140",
-      (b.discounted_price("regular_3d", "new", 10),
-       b.discounted_price("regular_7d", "new", 10),
-       b.discounted_price("hotmail", "new", 10)) == (500, 780, 1140))
-check("D3 diskon 10% tier lama = 180/420/720/950",
-      (b.discounted_price("regular_1d", "old", 10),
-       b.discounted_price("regular_3d", "old", 10),
-       b.discounted_price("regular_7d", "old", 10),
-       b.discounted_price("hotmail", "old", 10)) == (180, 420, 720, 950))
-check("D4 diskon 15% 1d baru 200 / lama 170",
-      (b.discounted_price("regular_1d", "new", 15),
-       b.discounted_price("regular_1d", "old", 15)) == (200, 170))
-check("D5 repeat_buyer_price + referral_coupon_price tetap sama",
-      b.repeat_buyer_price("regular_1d", "new") == 220
-      and b.referral_coupon_price("regular_1d", "new") == 200)
-
-# ---------- 1. voucher: buat + validasi admin ----------
-reset_files()
-install_stubs([])
-v, note = b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 100)
-check("V1 voucher dibuat default (10%%, min 20, 30 hari, maks 100)",
-      v is not None and v["pct"] == 10 and v["min_qty"] == 20
-      and v["max_uses"] == 100 and v["status"] == "aktif"
-      and 29 * 86400 < v["expires_at"] - v["dibuat"] <= 30 * 86400,
-      repr(v))
-v2, note2 = b.voucher_create(ADMIN, "GEDE50", 50, 20, 30, 0)
-check("V2 persen 50%% dijepit ke batas aman 15%%",
-      v2 is not None and v2["pct"] == 15 and "15%" in note2, note2)
-v3, note3 = b.voucher_create(ADMIN, "AB", 10, 20, 30, 0)
-check("V3 kode terlalu pendek ditolak", v3 is None, note3)
-v4, note4 = b.voucher_create(ADMIN, "HEMAT-10", 10, 20, 30, 0)
-check("V4 kode karakter aneh ditolak", v4 is None, note4)
-v5, note5 = b.voucher_create(ADMIN, "hemat10", 10, 20, 30, 0)
-check("V5 kode duplikat (case-insensitive) ditolak", v5 is None, note5)
-v6, note6 = b.voucher_create(ADMIN, "MIN5", 10, 5, 30, 0)
-check("V6 min qty < 10 dijepit ke 10",
-      v6 is not None and v6["min_qty"] == 10, repr(v6))
-
-# ---------- 2. voucher: aturan berlaku ----------
-reset_files()
-install_stubs([])
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 2)
-check("V7 pengguna baru + qty 20 + Regular = berlaku",
-      b.voucher_applies("HEMAT10", "regular_1d", 20, NEW))
-check("V8 qty di bawah min tidak berlaku",
-      not b.voucher_applies("HEMAT10", "regular_1d", 10, NEW))
-check("V9 GXP tidak ikut voucher",
-      not b.voucher_applies("HEMAT10", "gxp_gpy", 20, NEW))
-check("V10 kode tidak ada tidak berlaku",
-      not b.voucher_applies("TIDAKADA", "regular_1d", 20, NEW))
-install_stubs([done_order(OLD)])
-check("V11 pengguna lama (sudah done) tidak berlaku",
-      not b.voucher_applies("HEMAT10", "regular_1d", 20, OLD))
-install_stubs([])
-# kedaluwarsa: buat voucher lalu mundurkan expires_at
-data = b._load_vouchers()
-data["vouchers"][0]["expires_at"] = int(time.time()) - 10
-b._save_vouchers(data)
-check("V12 voucher kedaluwarsa tidak berlaku",
-      not b.voucher_applies("HEMAT10", "regular_1d", 20, NEW))
-data = b._load_vouchers()
-data["vouchers"][0]["expires_at"] = int(time.time()) + 86400
-data["vouchers"][0]["uses"] = 2
-b._save_vouchers(data)
-check("V13 kuota maks tercapai tidak berlaku",
-      not b.voucher_applies("HEMAT10", "regular_1d", 20, NEW))
-data = b._load_vouchers()
-data["vouchers"][0]["uses"] = 0
-data["vouchers"][0]["used_by"] = [NEW]
-b._save_vouchers(data)
-check("V14 sudah pernah pakai tidak berlaku lagi",
-      not b.voucher_applies("HEMAT10", "regular_1d", 20, NEW))
-
-# ---------- 3. voucher: urutan harga ----------
-reset_files()
-install_stubs([])
-set_tier_file()
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
-                                   "voucher_code": "HEMAT10"}}
-check("V15 voucher 10%% 1d baru = 220 (== Promo Setia)",
-      b.sell_price_for_user("regular_1d", 20, NEW) == 220)
-check("V16 voucher 10%% 7d baru = 780, Hotmail = 1140",
-      b.sell_price_for_user("regular_7d", 20, NEW) == 780
-      and b.sell_price_for_user("hotmail", 200, NEW) == 1140)
-state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
-                                   "voucher_code": "HEMAT10"}}
-check("V17 qty 10 tetap promo 10pcs (Rp230), bukan voucher",
-      b.sell_price_for_user("regular_1d", 10, NEW) == 230)
-state_store[str(NEW)] = {"draft": {"product": "gxp_gpy", "quantity": 20,
-                                   "voucher_code": "HEMAT10"}}
-check("V18 GXP tidak kena voucher",
-      b.sell_price_for_user("gxp_gpy", 20, NEW) == b.gxp_sell_price(tier="new"))
-# voucher mengalahkan Promo Setia, tapi kupon referral mengalahkan voucher
-install_stubs([done_order(OLD)])
-state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
-                                   "voucher_code": "HEMAT10"}}
-check("V19 pengguna lama: voucher tidak berlaku, jatuh ke Promo Setia 220",
-      b.sell_price_for_user("regular_1d", 20, OLD) == 220)
-# kupon aktif mengalahkan voucher
-reset_files()
-install_stubs([])
-set_tier_file()
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-_ref = b._load_referrals()
-_ref["coupons"] = [{"id": "CPN-ABCDEF", "pemilik": NEW, "status": "aktif",
-                    "diterbitkan": int(time.time()),
-                    "kedaluwarsa": int(time.time()) + 86400,
-                    "order_id": None, "used_order_id": None, "failed_uses": 0,
-                    "referral_pengguna_baru": None}]
-b._save_referrals(_ref)
-state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
-                                   "voucher_code": "HEMAT10"}}
-check("V20 kupon 15%% (200) mengalahkan voucher 10%% (220)",
-      b.sell_price_for_user("regular_1d", 20, NEW) == 200)
-check("V21 voucher_price_kind None kalau kupon aktif",
-      b.voucher_price_kind("regular_1d", 20, NEW) is None)
-
-# ---------- 4. voucher: hitung pakai saat done + kembalikan saat refund ----------
-reset_files()
-install_stubs([])
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-o = done_order(NEW, "regular_1d", 20, pay=4400, modal=3000)
-o["voucher_code"] = "HEMAT10"
-o["voucher_discount"] = True
-b._voucher_on_order_delivered(o)
-_v = b._voucher_by_code("HEMAT10")
-check("V22 done -> uses 1 + used_by berisi pembeli",
-      _v["uses"] == 1 and NEW in _v["used_by"] and o.get("voucher_counted"),
-      repr(_v))
-b._voucher_on_order_delivered(o)
-_v = b._voucher_by_code("HEMAT10")
-check("V23 hook done idempotent (uses tetap 1)",
-      _v["uses"] == 1)
-b._voucher_on_order_refunded(o)
-_v = b._voucher_by_code("HEMAT10")
-check("V24 refund done -> uses kembali 0 + used_by kosong",
-      _v["uses"] == 0 and NEW not in _v["used_by"]
-      and not o.get("voucher_counted"), repr(_v))
-
-# ---------- 5. voucher: baris ringkasan ----------
-reset_files()
-install_stubs([])
-set_tier_file()
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
-                                   "voucher_code": "HEMAT10"}}
-_txt, _pid = b.gsuite_summary_text(NEW, 20, "1", "urut")
-check("V25 ringkasan Regular tampil baris voucher 10%%",
-      "🎟️ Voucher: hemat 10% untuk order ini!" in _txt, _txt[:400])
-# tanpa kode di draf: baris voucher tidak tampil
-state_store[str(NEW)] = {"draft": {"product": "hotmail", "quantity": 200}}
-_txt2 = b.hotmail_summary_text(NEW, 200)
-check("V26 ringkasan Hotmail tanpa kode tidak tampil baris voucher",
-      "Voucher" not in _txt2)
-state_store[str(NEW)] = {"draft": {"product": "hotmail", "quantity": 200,
-                                   "voucher_code": "HEMAT10"}}
-_txt3 = b.hotmail_summary_text(NEW, 200)
-check("V27 ringkasan Hotmail tampil baris voucher 10%%",
-      "🎟️ Voucher: hemat 10% untuk order ini!" in _txt3, _txt3[:400])
-
-# ---------- 6. poin: dapat + tukar ----------
-reset_files()
-install_stubs([])
-check("P1 dapat poin = pay_total // 100 (24000 -> 240)",
-      (lambda _o: (b._points_on_order_done(_o), b.get_user_points(NEW))[1])(
-          done_order(NEW, "regular_1d", 20, pay=24000, modal=3000)) == 240)
-check("P2 dapat poin dibulatkan ke bawah (2399 -> 23)",
-      (lambda _o: (b._points_on_order_done(_o), b.get_user_points(NEW))[1])(
-          done_order(NEW, "regular_1d", 20, pay=2399, modal=3000)) == 240 + 23)
-check("P3 tukar: 250 poin + total 5000 -> diskon 2000, butuh 200 poin",
-      b._points_redeemable(250, 5000) == (2000, 200))
-check("P4 tukar: 90 poin -> tidak bisa (0, 0)",
-      b._points_redeemable(90, 5000) == (0, 0))
-check("P5 tukar: total < 1000 -> tidak bisa",
-      b._points_redeemable(500, 500) == (0, 0))
-check("P6 tukar: dibatasi total order (1000 poin, total 2500 -> 2000)",
-      b._points_redeemable(1000, 2500) == (2000, 200))
-check("P7 tukar: 100 poin pas = Rp1.000",
-      b._points_redeemable(100, 10000) == (1000, 100))
-
-# ---------- 7. poin: potong saat done + kembalikan saat refund ----------
-reset_files()
-install_stubs([])
-b._add_points(NEW, 500)
-o = done_order(NEW, "regular_7d", 50, pay=39000, modal=27500)
-o["points_used"] = 200
-o["points_discount"] = 2000
-b._points_on_order_done(o)
-check("P8 done: pakai 200 + dapat 390 -> saldo 500-200+390 = 690",
-      b.get_user_points(NEW) == 690 and o.get("points_deducted")
-      and o.get("points_awarded"), b.get_user_points(NEW))
-b._points_on_order_done(o)
-check("P9 hook done idempotent (saldo tetap 690)",
-      b.get_user_points(NEW) == 690)
-b._points_on_order_refunded(o)
-check("P10 refund done: kembali 200 dipakai + tarik 390 dapat -> saldo 500",
-      b.get_user_points(NEW) == 500, b.get_user_points(NEW))
-
-# ---------- 7b. voucher + poin: end-to-end lewat fulfill asli ----------
-# Audit mendalam kedua 7 Des 2026: V22-V24/P8-P10 di atas hanya
-# memanggil hook langsung. Sekarang jalur penuh: order berbayar ->
-# _fulfill_paid_order_inner asli (mm_create_order + mm_get_account
-# di-stub ok) -> deliver_accounts asli -> hook voucher/poin.
-def _mm_ok(product, quantity, idem, **kw):
-    _accts = ["user%03d@x.com:pass%03d" % (i, i) for i in range(quantity)]
-    return {"ok": True, "json": {"data": {
-        "status": "success", "trx_id": "TRX-E2E-1",
-        "accounts": _accts, "accounts_created": quantity,
-        "bonus_accounts": 0, "password": "pw123",
-        "domain": "x.com", "expires_at": None,
-        "charged": 3000 if quantity == 20 else 27500,
-        "refunded": 0}}}
-
-
-reset_files()
-install_stubs([])
-set_tier_file()
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-o = done_order(NEW, "regular_1d", 20, pay=4400, modal=3000)
-o["status"] = "awaiting_admin"
-o["auto_paid"] = True
-o["paid_source"] = "karuhun"
-o["voucher_code"] = "HEMAT10"
-o["voucher_discount"] = True
-o["sell_each"] = 220
-o["topup_each"] = 0
-install_stubs([o])
-# install_stubs MENIMPA mm_get_account (401) — override SETELAHnya.
-b.mm_get_account = lambda: {"ok": True,
-                            "json": {"data": {"balance": 1000000}}}
-b.mm_create_order = _mm_ok
-ok = b._fulfill_paid_order_inner(o["order_id"], "karuhun")
-_v = b._voucher_by_code("HEMAT10")
-_o = [x for x in orders_now if x["order_id"] == o["order_id"]][0]
-check("V22e fulfill asli: order done + voucher uses 1 + used_by berisi pembeli",
-      ok is True and _o.get("status") == "done" and _v["uses"] == 1
-      and NEW in _v["used_by"], repr((_o.get("status"), _v)))
-b.mm_create_order = _REAL_MM_CREATE
-# poin end-to-end: pakai 200 + dapat 390 -> 690, lewat fulfill asli
-reset_files()
-install_stubs([])
-set_tier_file()
-b._add_points(NEW, 500)
-o = done_order(NEW, "regular_7d", 50, pay=39000, modal=27500)
-o["status"] = "awaiting_admin"
-o["auto_paid"] = True
-o["paid_source"] = "karuhun"
-o["points_used"] = 200
-o["points_discount"] = 2000
-o["sell_each"] = 780
-o["topup_each"] = 0
-install_stubs([o])
-# install_stubs MENIMPA mm_get_account (401) — override SETELAHnya.
-b.mm_get_account = lambda: {"ok": True,
-                            "json": {"data": {"balance": 1000000}}}
-b.mm_create_order = _mm_ok
-ok = b._fulfill_paid_order_inner(o["order_id"], "karuhun")
-_o = [x for x in orders_now if x["order_id"] == o["order_id"]][0]
-check("P8e fulfill asli: order done + poin 500-200+390 = 690",
-      ok is True and _o.get("status") == "done"
-      and b.get_user_points(NEW) == 690, repr((_o.get("status"),
-                                                b.get_user_points(NEW))))
-b.mm_create_order = _REAL_MM_CREATE
-
-# ---------- 8. poin: layar bayar + tombol pakai/batal ----------
-reset_files()
-install_stubs([])
-set_tier_file()
-b._add_points(NEW, 250)
-o = {"order_id": "GSB-PAY-1", "buyer_chat_id": NEW, "product": "regular_1d",
-     "product_name": "Regular 1 Hari", "quantity": 20,
-     "pay_total": 4400, "manual_total": 4400,
-     "status": "awaiting_payment_choice", "created_at": int(time.time())}
-install_stubs([o])
-b.show_payment_choice(NEW, o, orders_now)
-_last = sent[-1]
-check("P11 layar bayar tampil tombol Pakai Poin (hemat Rp2.000)",
-      any("Pakai Poin" in (btn.get("text") or "")
-          for row in (_last[2] or {}).get("inline_keyboard", [])
-          for btn in row) and "⭐ Poin kamu: 250 poin" in _last[1],
-      _last[1][:300])
-# ketuk pakai poin lewat callback
-b.handle_callback({"id": "q1", "data": "pay:points:GSB-PAY-1",
-                   "message": {"message_id": 5, "chat": {"id": NEW}},
-                   "from": {"username": "newuser"}})
-_o = b.find_order(orders_now, "GSB-PAY-1")
-check("P12 pakai poin: total 4400 -> 2400, points_used 200",
-      _o["manual_total"] == 2400 and _o["pay_total"] == 2400
-      and _o["points_used"] == 200 and _o["points_discount"] == 2000,
-      repr(_o))
-b.handle_callback({"id": "q2", "data": "pay:points:off:GSB-PAY-1",
-                   "message": {"message_id": 5, "chat": {"id": NEW}},
-                   "from": {"username": "newuser"}})
-_o = b.find_order(orders_now, "GSB-PAY-1")
-check("P13 batal pakai poin: total kembali 4400, points_used 0",
-      _o["manual_total"] == 4400 and _o["pay_total"] == 4400
-      and _o["points_used"] == 0, repr(_o))
-# poin < 100: tombol tidak tampil
-reset_files()
-install_stubs([o])
-b._add_points(NEW, 50)
-b.show_payment_choice(NEW, o, orders_now)
-_last = sent[-1]
-check("P14 poin 50: tombol Pakai Poin tidak tampil",
-      not any("Pakai Poin" in (btn.get("text") or "")
-              for row in (_last[2] or {}).get("inline_keyboard", []) for btn in row))
-
-# ---------- 9. poin: reprice kupon gagal tetap menjaga diskon poin ----------
-reset_files()
-install_stubs([done_order(OLD)])
-set_tier_file()
-o = {"order_id": "GSB-REP-1", "buyer_chat_id": OLD, "product": "regular_7d",
-     "quantity": 50, "modal_total": 27500, "coupon_id": "CPN-TIDAKADA",
-     "points_used": 100, "points_discount": 1000, "price_tier": "new"}
-b._reprice_order_without_coupon(o)
-# gross-up iPaymu di env tes (Karuhun mati): pay = gross_up(39000 - 1000).
-# Audit mendalam kedua 7 Des 2026, R5: diskon poin dikurangi dari NET
-# dulu lalu gross-up ulang — dulu pay = gross_up(39000) - 1000, merchant
-# rugi fee atas Rp1.000 yang tidak pernah diterima.
-_exp_pay, _exp_fee = (b.ipaymu_gross_up(38000)
-                      if not (b.KARUHUN_ENABLED and not b.IPAYMU_ENABLED)
-                      else (38000, 0))
-check("P15 reprice tanpa kupon: harga Promo Setia 780x50=39000 lalu -1000 poin",
-      o["sell_each"] == 780 and o["manual_total"] == 38000
-      and o["pay_total"] == _exp_pay, repr(o))
 
 # ---------- 10. langganan: buat + validasi ----------
 reset_files()
@@ -667,14 +327,14 @@ check("S12 bayar gagal: order baru dibatalkan, next_due tetap maju, saldo utuh",
       and b._load_subscriptions()["subscriptions"][0]["next_due"] > int(time.time())
       and b.get_user_balance(NEW) == 100000,
       repr(_made))
-# harga langganan = harga Promo Setia (profit per akun benar)
+# harga langganan = harga list (diskon lama dihapus 9 Des 2026)
 reset_files()
 install_stubs([done_order(OLD)])
 set_tier_file()
-check("S13 harga langganan 7d = Promo Setia 780 (untung 184,90/akun)",
-      b.sell_price_for_user("regular_7d", 50, OLD) == 780)
-check("S14 expected charge 7d x50 = 39000 (tanpa topup tier baru)",
-      b._subscription_expected_charge(OLD, "regular_7d", 50, CATALOG[2]) == 39000)
+check("S13 harga langganan 7d = harga list 870 (diskon lama dihapus 9 Des 2026)",
+      b.sell_price_for_user("regular_7d", 50, OLD) == 870)
+check("S14 expected charge 7d x50 = 43500 (tanpa topup tier baru)",
+      b._subscription_expected_charge(OLD, "regular_7d", 50, CATALOG[2]) == 43500)
 # batal via callback
 reset_files()
 install_stubs([])
@@ -746,36 +406,31 @@ check("R8 pengingat bawa tombol Order Lagi (reorder:<id>)",
       repr(_last[2]))
 
 # ---------- 13. profit per akun tetap benar ----------
-# Audit mendalam kedua 7 Des 2026: F1/F2/F3 lama palsu — F3 hanya
-# dict literal + aritmetika (tidak memanggil fungsi bot sama sekali),
-# F1/F2 menghitung untung dari angka literal. Sekarang harga jual
-# dari fungsi bot asli + modal dari katalog asli + biaya all-in dari
-# rumus yang dipakai kode (modal x 1,082, dipakai _points_redeemable).
+# Diskon lama dihapus 9 Des 2026: harga jual = harga list, untung
+# dihitung dari fungsi bot asli + modal katalog asli + biaya all-in
+# (modal x 1,082).
 reset_files()
 install_stubs([])
 set_tier_file()
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
-                                   "voucher_code": "HEMAT10"}}
 _sell = b.sell_price_for_user("regular_1d", 20, NEW)
 _modal_each = next(p["price_per_account"] for p in CATALOG
                    if p["id"] == "regular_1d")
 _all_in_20 = _modal_each * 20 * 1082 // 1000
-check("F1 voucher 10%% 1d baru: jual 220/akun, untung 57,70/akun (== Promo Setia)",
-      _sell == 220 and round(_sell - _all_in_20 / 20, 2) == 57.70,
+check("F1 harga list 1d baru: jual 240/akun, untung 77,70/akun",
+      _sell == 240 and round(_sell - _all_in_20 / 20, 2) == 77.70,
       "sell=%s all_in_20=%s" % (_sell, _all_in_20))
-_kupon = b.discounted_price("regular_1d", "old", 15)
-check("F2 kupon 15%% 1d tier lama 170 masih untung (biaya all-in 162,30/akun)",
-      _kupon == 170 and _kupon - 150 * 1082 // 1000 > 0,
-      str(_kupon))
-# F3 (ditulis ulang): jalur ASLI — buat order 7d x50 lewat
-# create_order_and_show_qris asli, pakai poin lewat callback
-# pay:points: asli, lalu cek manual_total/pay_total turun dan
-# modal_total tetap.
+_sell7 = b.sell_price_for_user("regular_7d", 50, NEW)
+_modal7 = next(p["price_per_account"] for p in CATALOG
+               if p["id"] == "regular_7d")
+_all_in_7 = _modal7 * 20 * 1082 // 1000
+check("F2 harga list 7d baru: jual 870/akun, untung 274,90/akun",
+      _sell7 == 870 and round(_sell7 - _all_in_7 / 20, 2) == 274.90,
+      "sell=%s all_in=%s" % (_sell7, _all_in_7))
+# F3: jalur ASLI — buat order 7d x50 lewat create_order_and_show_qris
+# asli, cek manual_total/pay_total list dan modal_total tetap.
 reset_files()
 install_stubs([])
 set_tier_file()
-b._add_points(NEW, 500)
 b.mm_get_account = lambda: {"ok": True,
                             "json": {"data": {"balance": 1000000}}}
 b.create_order_and_show_qris = _REAL_CREATE
@@ -783,21 +438,9 @@ b.pay_with_balance = _REAL_PAY
 state_store[str(NEW)] = {"draft": {"product": "regular_7d", "quantity": 50,
                                    "dur": "7", "tipe": "otomatis"}}
 _o3 = b.create_order_and_show_qris(NEW, "newuser")
-check("F3a order asli 7d x50 dibuat (manual 43500 list, modal 27500)",
+check("F3 order asli 7d x50 dibuat (manual 43500 list, modal 27500)",
       _o3 is not None and _o3.get("manual_total") == 43500
       and _o3.get("modal_total") == 27500, repr(_o3))
-if _o3:
-    b.handle_callback({"id": "q1", "data": "pay:points:%s" % _o3["order_id"],
-                       "message": {"message_id": 5, "chat": {"id": NEW}},
-                       "from": {"id": NEW, "username": "newuser"}})
-    _o3b = [o for o in orders_now
-            if o["order_id"] == _o3["order_id"]][0]
-    check("F3 poin: pay_total berkurang 5000, modal_total tidak berubah",
-          _o3b.get("points_used") == 500
-          and _o3b.get("points_discount") == 5000
-          and _o3b.get("manual_total") == 38500
-          and _o3b.get("pay_total") == 39525
-          and _o3b.get("modal_total") == 27500, repr(_o3b))
 
 # ---------- 14. alur callback + input ----------
 def cb(data, cid, username="newuser"):
@@ -828,51 +471,9 @@ check("C4 sub:confirm buat langganan aktif + kabari",
       len(_subs) == 1 and _subs[0]["product"] == "regular_7d"
       and _subs[0]["quantity"] == 50
       and any("Langganan aktif" in t for _, t, _ in sent))
-# pembeli lama: konfirmasi tampilkan harga Promo Setia Rp39.000
-install_stubs([done_order(OLD)])
-cb("sub:qty:regular_7d:50", OLD)
-check("C4b pembeli lama: konfirmasi tampilkan harga Promo Setia Rp39.000",
-      "Rp39.000" in edits[-1][1], edits[-1][1][:400])
 cb("sub:list", NEW)
 check("C5 sub:list tampilkan langganan aktif",
       "Regular 7 Hari" in edits[-1][1] and "50 akun" in edits[-1][1])
-# voucher:enter -> ketik kode -> draf tersimpan + ringkasan tampil voucher
-reset_files()
-install_stubs([])
-set_tier_file()
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
-                                   "dur": "1", "tipe": "otomatis"}}
-cb("voucher:enter", NEW)
-check("C6 voucher:enter minta ketik kode",
-      any("Ketik kode voucher" in t for _, t, _ in sent)
-      and state_store[str(NEW)].get("input") == "voucher")
-b.handle_input_state(NEW, "newuser", "hemat10")
-check("C7 ketik kode (huruf kecil) diterima + ringkasan tampil voucher",
-      state_store[str(NEW)].get("draft", {}).get("voucher_code") == "HEMAT10"
-      and "🎟️ Voucher: hemat 10% untuk order ini!" in edits[-1][1],
-      edits[-1][1][:300])
-# kode salah -> pesan gagal, input tetap menunggu
-state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 20,
-                                   "dur": "1", "tipe": "otomatis"},
-                         "input": "voucher"}
-b.handle_input_state(NEW, "newuser", "SALAH99")
-check("C8 kode salah: pesan gagal + input tetap menunggu ketik lagi",
-      any("tidak ditemukan" in t for _, t, _ in sent)
-      and state_store[str(NEW)].get("input") == "voucher")
-# admin buat voucher lewat input
-reset_files()
-install_stubs([])
-state_store[str(ADMIN)] = {"input": "voucher_create"}
-b.handle_input_state(ADMIN, "admin", "HEMAT10 10 20 30 100")
-_v = b._voucher_by_code("HEMAT10")
-check("C9 admin ketik HEMAT10 10 20 30 100 -> voucher dibuat",
-      _v is not None and _v["pct"] == 10 and _v["max_uses"] == 100
-      and state_store.get(str(ADMIN), {}).get("input") is None, repr(_v))
-# layar admin voucher
-cb("voucher:admin", ADMIN, username="admin")
-check("C10 layar admin voucher tampilkan HEMAT10",
-      "HEMAT10" in edits[-1][1] and "hemat 10%" in edits[-1][1])
 # menu utama ada tombol Akun Saya; Langganan keluar ke beranda, Testimoni
 # masuk ke Akun Saya (tukar posisi, Sendy 8 Des 2026 11:53 WIB)
 reset_files()
@@ -897,16 +498,6 @@ cb("sub:cancel_yes:%s" % _sub["id"], NEW)
 check("C12 batal langganan: daftar refresh (tidak ada langganan aktif)",
       "Belum ada langganan aktif" in edits[-1][1]
       and any("Langganan dibatalkan" in t for _, t, _ in sent),
-      edits[-1][1][:300])
-# hapus voucher: pesan konfirmasi diedit jadi daftar (tidak dihapus)
-reset_files()
-install_stubs([])
-b.voucher_create(ADMIN, "HEMAT10", 10, 20, 30, 0)
-cb("voucher:del:HEMAT10", ADMIN, username="admin")
-cb("voucher:del_yes:HEMAT10", ADMIN, username="admin")
-check("C13 hapus voucher: daftar refresh (HEMAT10 hilang)",
-      "HEMAT10" not in edits[-1][1]
-      and any("dihapus" in t for _, t, _ in sent),
       edits[-1][1][:300])
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
