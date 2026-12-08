@@ -61,9 +61,15 @@ _rows = kb_rows(_kb)
 _flat = [btn for row in _rows for btn in row]
 check("menu: TIDAK ada lagi tombol GXP di beranda (pindah ke layar Order)",
       not any(cb == "order_gxp" for _, cb, _ in _flat), repr(_rows))
-check("menu: beranda 5 tombol (Order, Saldo, Langganan, Info, Akun Saya)",
-      [cb for _, cb, _ in _flat] == ["order", "saldo",
+check("menu: beranda 5 tombol callback (Order, Saldo, Langganan, Info, Akun Saya)",
+      [cb for _, cb, _ in _flat if cb] == ["order", "saldo",
                                      "sub:list", "info", "account"],
+      repr(_rows))
+check("menu: tombol TopNod paling bawah, merah, URL bot baru",
+      _rows[-1] == [("🎡 TopNod", None, "danger")]
+      and _kb["inline_keyboard"][-1] == [
+          {"text": "🎡 TopNod",
+           "url": "https://t.me/topnodreff_bot", "style": "danger"}],
       repr(_rows))
 check("menu: baris pertama Order hijau",
       _rows[0] == [("◈ Order", "order", "success")], repr(_rows[0]))
