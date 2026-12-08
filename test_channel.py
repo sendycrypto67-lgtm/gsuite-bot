@@ -66,7 +66,6 @@ TMP_ORDERS = TMP + "_orders.json"
 TMP_PAUSED = TMP + "_paused.json"
 TMP_KARUHUN = TMP + "_karuhun.json"
 TMP_VOTES = TMP + "_votes.json"
-TMP_PRICE_TIER = TMP + "_price_tier.json"
 TMP_BALANCES = TMP + "_balances.json"
 TMP_SUBS = TMP + "_subscriptions.json"
 TMP_CEILING = TMP + "_stock_ceiling.json"
@@ -76,7 +75,6 @@ TMP_LOG = TMP + "_bot.log"
 TMP_STOCK = TMP + "_stock_snapshot.json"
 
 _ORIG = {
-    "PRICE_TIER_FILE": b.PRICE_TIER_FILE,
     "USER_BALANCES_FILE": b.USER_BALANCES_FILE,
     "ORDERS_FILE": b.ORDERS_FILE,
     "SUBSCRIPTIONS_FILE": b.SUBSCRIPTIONS_FILE,
@@ -94,7 +92,6 @@ _ORIG = {
     "CHANNEL_AVATAR_FILE": b.CHANNEL_AVATAR_FILE,
     "ADMIN_CHAT_ID": b.ADMIN_CHAT_ID,
 }
-b.PRICE_TIER_FILE = TMP_PRICE_TIER
 b.USER_BALANCES_FILE = TMP_BALANCES
 b.ORDERS_FILE = TMP_ORDERS
 b.SUBSCRIPTIONS_FILE = TMP_SUBS
@@ -144,7 +141,7 @@ FLAGS = {"photo": False, "desc": False, "title": False}
 
 def reset_files():
     for p in (TMP_PREFS, TMP_STATES, TMP_USERS, TMP_ORDERS, TMP_PAUSED,
-              TMP_KARUHUN, TMP_VOTES, TMP_PRICE_TIER,
+              TMP_KARUHUN, TMP_VOTES,
               TMP_BALANCES, TMP_SUBS,
               TMP_CEILING, TMP_DOMAIN_CAP, TMP_WATCHLIST, TMP_LOG,
               TMP_STOCK, TMP_AVATAR,
@@ -159,7 +156,6 @@ def reset_files():
     _w(TMP_PAUSED, {})
     _w(TMP_KARUHUN, {})
     _w(TMP_VOTES, {"polls": []})
-    _w(TMP_PRICE_TIER, {})
     _w(TMP_BALANCES, {})
     _w(TMP_SUBS, {})
     _w(TMP_CEILING, {})
