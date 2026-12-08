@@ -1248,6 +1248,10 @@ def inline_keyboard(rows):
     # rows: list of list of (text, callback_data) atau (text, url, "url").
     # Elemen ke-3 opsional: "primary" (biru), "success" (hijau),
     # "danger" (merah) — warna tombol Bot API 9.4+, ala supplier MM.
+    # Bentuk 4 elemen (text, url, "url", style) memberi warna pada
+    # tombol URL juga: "style" adalah field independen di Bot API
+    # (boleh dipakai bersama "url"), dipakai tombol 🎡 TopNod merah
+    # di beranda (Sendy 9 Des 2026 06:10 WIB).
     # "copy" — tombol salin (Bot API 7.0+): ketuk tombol langsung
     # menyalin teks ke papan klip, tanpa callback ke bot. Satu-satunya
     # cara salin satu ketuk di HP Android, karena blok kode <pre> di
@@ -1259,7 +1263,10 @@ def inline_keyboard(rows):
     for row in rows:
         line = []
         for item in row:
-            if len(item) == 3 and item[2] == "url":
+            if len(item) == 4 and item[2] == "url" and item[3] in ("primary", "success", "danger"):
+                line.append({"text": item[0], "url": item[1],
+                             "style": item[3]})
+            elif len(item) == 3 and item[2] == "url":
                 line.append({"text": item[0], "url": item[1]})
             elif len(item) == 3 and item[2] == "copy":
                 line.append({"text": item[0],
@@ -1316,6 +1323,11 @@ def main_menu_keyboard(chat_id=None, products=None):
          ("◈ Info", "info", "primary")],
         [("👤 Akun Saya", "account", "primary")],
     ]
+    # Tombol TopNod (Sendy 9 Des 2026 06:10 WIB, disetujui): paling
+    # bawah, warna merah (danger) seperti tombol TopNod kemarin,
+    # tombol URL langsung buka bot baru @topnodreff_bot.
+    rows.append([("🎡 TopNod", "https://t.me/topnodreff_bot",
+                  "url", "danger")])
     return inline_keyboard(rows)
 
 
