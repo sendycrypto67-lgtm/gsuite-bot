@@ -463,24 +463,6 @@ PROMO10_PRICE = {
 PROMO10_PRICE_OLD = {
     "regular_1d": 190,
 }
-# PROMO SETIA / REPEAT BUYER (Sendy, 7 Des 2026 05:24 WIB, desain
-# promo_repeat_buyer_design.md): pembeli yang sudah pernah ada order
-# "done" dapat hemat 10% tiap pembelian ulang, min qty 20 akun,
-# Regular 1/3/7 Hari + Hotmail (GXP tidak ikut, sudah punya promo
-# sendiri Jumat-Minggu). Diskon 10% dari harga jual tier
-# masing-masing, dibulatkan ke kelipatan Rp10 (setengah ke atas:
-# 945 -> 950). Harga hasil: baru 220/500/780/1140,
-# lama 180/420/720/950. Qty 10 TIDAK dapat promo ini (jatah promo
-# pengguna baru); pembeli lama yang order qty 10 bayar normal.
-# Berlaku untuk SEMUA pengguna dengan aturan tier yang sama seperti
-# harga lain (Sendy, 7 Des 2026 05:25 WIB): tier lama (saldo dompet
-# >= Rp200) pakai harga promo lama, begitu saldo < Rp200 pindah ke
-# harga promo baru dan tidak balik lagi. Tidak ada gerbang penolakan:
-# yang tidak memenuhi syarat cukup bayar harga normal.
-REPEAT_DISCOUNT_PCT = 10
-REPEAT_MIN_QTY = 20
-REPEAT_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
-REPEAT_LINE = "🎉 Promo Setia: hemat 10% untuk pembelian ulang ini!"
 # Pengecualian promo 10 pcs TANPA BATAS (Sendy, 6 Des 2026 01:24 WIB):
 # @modularbase (5310306538, akun kedua Sendy) boleh beli 10 pcs 1 Hari
 # harga promo Rp230/akun tier baru (Rp190 tier lama) BERULANG KALI, tanpa batas 1 kali. Akun lain
@@ -488,49 +470,17 @@ REPEAT_LINE = "🎉 Promo Setia: hemat 10% untuk pembelian ulang ini!"
 # aturan lain tetap jalan: hanya 1 Hari, hanya qty 10, harga promo sama.
 PROMO10_UNLIMITED_USERS = {5310306538}
 
-# ---------- PROGRAM REFERRAL MODEL C (Sendy, 7 Des 2026, pilih Model C) ----------
-# Rancangan: drafts/referral_program_design.md. Teman baru yang /start
-# pakai kode referral hemat 10% di order pertama (min qty 20, Regular
-# 1/3/7 Hari + Hotmail, GXP tidak ikut); pemberi dapat 1 kupon hemat
-# 15% untuk 1 order berikutnya (min qty 20, berlaku 30 hari) setelah
-# order pertama teman berstatus done (akun terkirim). Kupon berupa
-# diskon persen, BUKAN kredit dompet. Tanpa batas keras jumlah kupon
-# aktif per pengguna (hanya kedaluwarsa 30 hari + pantauan admin
-# >10 referral dalam 7 hari, di layar admin saja).
-# Diskon 10% teman baru memakai harga yang sama dengan Promo Setia
-# (repeat_buyer_price). Diskon 15% kupon: baru 200/480/740/1080,
-# lama 170/400/680/890 (pembulatan ke kelipatan Rp10 seperti Promo
-# Setia). Harga diskon paling rendah (1 Hari tier lama kupon 15%
-# Rp170) masih di atas biaya all-in Rp162,30 — order referral tidak
-# pernah rugi. Aturan tier SAMA seperti harga lain: tier lama (saldo
-# dompet >= Rp200) pakai harga promo lama, begitu saldo < Rp200
-# pindah ke harga promo baru dan tidak balik lagi.
-REFERRALS_FILE = os.path.join(BASE_DIR, "referrals.json")
-REFERRAL_FRIEND_DISCOUNT_PCT = 10
-REFERRAL_COUPON_DISCOUNT_PCT = 15
-REFERRAL_MIN_QTY = 20
-REFERRAL_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
-REFERRAL_FRIEND_WINDOW = 30 * 86400  # diskon teman baru berlaku 30 hari sejak daftar
-REFERRAL_COUPON_TTL = 30 * 86400  # kupon berlaku 30 hari sejak terbit
-# Kode 6 karakter acak, tanpa yang membingungkan (tanpa 0/O/1/I).
-REFERRAL_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-REFERRAL_FRIEND_LINE = "🎁 Diskon referral: hemat 10% untuk order pertamamu!"
-REFERRAL_COUPON_LINE = "🎁 Kupon referral: hemat 15% untuk order ini!"
 
-# ---------- 4 FITUR BARU (Sendy, 7 Des 2026 06:41 WIB: pasang semuanya) ----------
+# ---------- 2 FITUR (Sendy, 7 Des 2026 06:41 WIB) ----------
 # 1. Pengingat kadaluarsa: satu pengingat per order done, 24 jam
 #    sebelum akun habis, tombol order ulang satu ketuk.
 # 2. Langganan otomatis: order rutin dari saldo dompet tiap interval
-#    durasi (1/3/7 hari), harga order ulang (Promo Setia).
-# 3. Voucher umum: kode diskon admin, HANYA pengguna baru, tidak
-#    ditumpuk dengan diskon lain.
-# 4. Poin loyalitas: order done dapat 1% dari pay_total; 100 poin =
-#    diskon Rp1.000 di layar bayar.
-# File data baru: subscriptions.json, vouchers.json, points.json
-# (pola yang sama seperti referrals.json: load toleran + .bak).
+#    durasi (1/3/7 hari), harga order ulang = harga list.
+#    (Voucher umum + poin loyalitas dari batch yang sama DIHAPUS
+#    9 Des 2026 atas kata Sendy — target untung bersih minimal
+#    Rp50.000 per Rp100.000 modal.)
+# File data baru: subscriptions.json (load toleran + .bak).
 SUBSCRIPTIONS_FILE = os.path.join(BASE_DIR, "subscriptions.json")
-VOUCHERS_FILE = os.path.join(BASE_DIR, "vouchers.json")
-POINTS_FILE = os.path.join(BASE_DIR, "points.json")
 # ---------- VOTING (Sendy, 7 Des 2026: broadcast vote A/B/C) ----------
 # votes.json: {"polls": [{poll_id, question, options, votes,
 # status, created_at, closed_at, sent_ok, sent_fail}]}
@@ -567,38 +517,6 @@ EXPIRY_REMINDER_BEFORE = 86400  # 24 jam sebelum habis
 SUBSCRIPTION_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d")
 SUBSCRIPTION_DUR_DAYS = {"regular_1d": 1, "regular_3d": 3, "regular_7d": 7}
 SUBSCRIPTION_SWEEP_INTERVAL = 600  # sapuan tiap 10 menit
-# Voucher umum: default diskon 10%, min 20 akun, berlaku 30 hari.
-# Batas aman persen (jaga profit): 15% adalah diskon terbesar yang
-# masih untung di semua produk+jurusan (sama seperti kupon referral
-# 15%: 1 Hari tier lama Rp170 masih di atas biaya all-in Rp162,30).
-# Admin yang mengetik lebih dari itu dijepit ke 15%.
-VOUCHER_DEFAULT_PCT = 10
-VOUCHER_MAX_PCT = 15
-VOUCHER_DEFAULT_MIN_QTY = 20
-VOUCHER_DEFAULT_DAYS = 30
-VOUCHER_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "hotmail")
-VOUCHER_LINE = "🎟️ Voucher: hemat %d%% untuk order ini!"
-# Poin loyalitas: 1% dari pay_total order done; 100 poin = Rp1.000.
-POINTS_EARN_DIVISOR = 100  # poin = pay_total // 100
-POINTS_PER_DISCOUNT = 100  # 100 poin -> diskon
-POINTS_DISCOUNT_RP = 1000  # Rp1.000 per 100 poin
-REFERRAL_COUPON_ISSUED_TEXT = (
-    "🎉 Temanmu selesai order pertama! Kamu dapat kupon hemat 15% buat "
-    "order berikutnya (min. 20 akun, berlaku 30 hari). Kupon otomatis "
-    "dipakai saat kamu order.")
-REFERRAL_DELIVERY_LINE = "Bagikan kodemu ke teman, kamu dapat kupon hemat 15%."
-# Status order yang menutup pemakaian kupon (kupon dilepas supaya bisa
-# dipakai lagi, satu kali percobaan ulang — lihat kupon_aktif).
-# Audit mendalam 7 Des 2026, F4: "expired_karuhun" dan "expired_2328"
-# WAJIB ada di sini — sebelumnya kupon order QRIS yang kedaluwarsa
-# dianggap "masih dipakai" selamanya (sampai kupon kedaluwarsa 30
-# hari), padahal pembeli sudah boleh buat order baru.
-_REFERRAL_COUPON_TERMINAL = ("refunded", "cancelled", "failed_stock",
-                             "failed_api", "failed_balance", "rejected",
-                             "expired", "expired_ipaymu", "expired_karuhun",
-                             "expired_2328")
-
-
 
 
 def fmt_n(n):
@@ -1438,8 +1356,6 @@ def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode
     return res
 
 
-
-
 def send_document(chat_id, path, caption=None):
     # (audit 2 Des 2026, S21): sama seperti send_photo — file hilang
     # balik {"ok": False}, bukan exception.
@@ -1520,7 +1436,7 @@ def _regular_out_of_stock(products):
 
 def main_menu_keyboard(chat_id=None, products=None):
     # Beranda dirapikan (Sendy 7 Des 2026 22:00 WIB): dari 10+ tombol
-    # jadi 6 — Order, Saldo Saya, Ajak Teman, Langganan, Info,
+    # jadi 5 — Order, Saldo Saya, Langganan, Info,
     # Akun Saya. Tombol GSuite X Payment DIHAPUS dari beranda (GXP
     # sudah ada di dalam layar Order). History, Testimoni, Settings,
     # dan Refresh Stok pindah ke menu "Akun Saya" (tukar posisi
@@ -1536,8 +1452,7 @@ def main_menu_keyboard(chat_id=None, products=None):
     if _regular_out_of_stock(products):
         rows.append([("⏳ Pre-Order", "preorder_list", "success")])
     rows += [
-        [("💰 Saldo Saya", "saldo", "primary"),
-         ("🎁 Ajak Teman", "referral", "primary")],
+        [("💰 Saldo Saya", "saldo", "primary")],
         [("🔁 Langganan", "sub:list", "primary"),
          ("◈ Info", "info", "primary")],
         [("👤 Akun Saya", "account", "primary")],
@@ -4748,14 +4663,6 @@ def _refund_balance_order_terminal(order, reason):
                          order.get("order_id"), _via, rp(amount), _label))
     # Anomali ke admin (Sendy 5 Des 2026): pembeli yang sama gagal 2x.
     _maybe_alert_repeat_failure(order)
-    # Referral Model C (Sendy, 7 Des 2026): order yang sudah done lalu
-    # di-refund penuh -> referral batal + kupon yang belum dipakai
-    # dicabut (kalau kupon sudah dipakai, hanya dicatat untuk ditinjau).
-    _referral_on_order_refunded(fresh or order)
-    # Voucher umum + poin loyalitas (Sendy, 7 Des 2026): order done
-    # yang di-refund -> kembalikan pemakaian voucher + poin.
-    _voucher_on_order_refunded(fresh or order)
-    _points_on_order_refunded(fresh or order)
     return True
 
 
@@ -4843,8 +4750,7 @@ def _balance_partial_refund(order, mm_data):
         return 0
     # Cerminkan flag refund ke dict order yang dipegang pemanggil
     # (disk sudah ditandai _refund_balance_order; dict ini dipakai
-    # _points_on_order_done sesudahnya untuk menghitung poin dari
-    # nilai bersih, jadi harus ikut tahu).
+    # pemanggil sesudahnya, jadi harus ikut tahu).
     order["balance_refunded"] = amount
     order["wallet_credited"] = amount
     order["balance_refund_reason"] = "%s akun gagal dibuat" % failed
@@ -6847,16 +6753,80 @@ def morning_template_for_index(idx):
     return MORNING_TEMPLATES[int(idx) % len(MORNING_TEMPLATES)]
 
 
+# Gate stok broadcast pagi (Sendy 9 Des 2026): broadcast ucapan pagi
+# hanya terkirim kalau minimal satu Regular (1/3/7 Hari) stok
+# EFEKTIF-nya >= 20. Stok di bawah 20 = zonk ("gak bisa order,
+# kecuali pengguna baru saja" — pengguna baru bisa order 10 pcs) —
+# jadi broadcast ke semua pembeli dilewati hari itu: rotasi template
+# tidak maju dan last_sent_date tidak ditandai, besok dicek lagi.
+# Stok yang dipakai = stok efektif dari get_products() (sama dengan
+# yang tampil di menu): sudah dibatasi saldo reseller (dikurangi
+# cadangan PO) dan batas belajar (stock_ceiling), jadi tipe yang kena
+# ceiling / saldo habis / dijeda / maintenance dihitung tidak ada stok.
+# Kunci campuran per-tipe (strict, gerbang bayar) TIDAK dipakai di sini
+# — gate ini mengikuti definisi ready broadcast sync_stock; order
+# per-tipe tetap dijaga gerbang bayarnya sendiri.
+MORNING_MIN_STOCK = 20
+_MORNING_STOCK_STALE_SECS = 600  # cache katalog lebih tua dari ini = basi
+
+
+def _morning_stock_ready():
+    """Cek gate stok broadcast pagi. Kembalikan (ready, alasan).
+    Pakai get_products(force=True) — jalur katalog yang sama dengan
+    layar menu dan sync stok, bukan jalur API baru. Katalog yang tidak
+    bisa dibaca (None) atau cache-nya basi (fetch gagal, timestamp
+    cache tidak berubah dan umurnya > 10 menit) = cek gagal -> False
+    (lebih aman diam daripada kirim saat stok tidak jelas)."""
+    try:
+        with DATA_LOCK:
+            _at_before = _products_cache["at"]
+        products = get_products(force=True)
+        with DATA_LOCK:
+            _at_after = _products_cache["at"]
+    except Exception as e:
+        log("broadcast pagi dilewati: cek stok gagal (%s)" % e)
+        return False, "cek stok gagal: %s" % e
+    if not products:
+        log("broadcast pagi dilewati: cek stok gagal (katalog tidak bisa dibaca)")
+        return False, "katalog tidak bisa dibaca"
+    # Fetch gagal + cache basi: get_products mengembalikan cache lama
+    # tanpa menandai; timestamp cache tidak berubah -> data basi.
+    if (_at_before and _at_after == _at_before
+            and time.time() - _at_before > _MORNING_STOCK_STALE_SECS):
+        log("broadcast pagi dilewati: cek stok gagal (katalog basi %ss)"
+            % int(time.time() - _at_before))
+        return False, "katalog basi"
+    stocks = {}
+    for pid in _BROADCAST_READY_PRODUCTS:
+        p = find_product(products, pid)
+        if not p or not p.get("available") or is_paused(pid):
+            stocks[pid] = 0
+            continue
+        stocks[pid] = _safe_int(p.get("stock"), 0)
+    if max(stocks.values()) >= MORNING_MIN_STOCK:
+        return True, ""
+    log("broadcast pagi dilewati: stok Regular habis (%s)"
+        % ", ".join("%s=%s" % kv for kv in sorted(stocks.items())))
+    return False, "stok Regular di bawah %s: %s" % (MORNING_MIN_STOCK, stocks)
+
+
 def send_morning_broadcast(now=None):
     """Kirim ucapan pagi hari ini (07.00 WIB) ke semua pembeli.
     Pilih template dari nomor urutan tersimpan, lalu majukan nomor
     (bungkus 30 -> 1). Pengaman tanggal: kalau hari ini sudah
     terkirim, jangan kirim lagi (mis. bot restart sekitar jam 07.00).
-    Kembalikan (ok, gagal) atau None kalau hari ini sudah terkirim."""
+    Gate stok (Sendy 9 Des 2026): kalau tidak ada Regular yang stok
+    efektifnya >= 20, hari ini dilewati — rotasi tidak maju dan
+    last_sent_date tidak ditandai.
+    Kembalikan (ok, gagal) atau None kalau hari ini sudah terkirim
+    atau dilewati gate stok."""
     now = int(time.time()) if now is None else int(now)
     today = time.strftime("%Y-%m-%d", time.gmtime(now + WIB_OFFSET))
     state = _load_morning_state()
     if state.get("last_sent_date") == today:
+        return None
+    ready, _reason = _morning_stock_ready()
+    if not ready:
         return None
     try:
         idx = int(state.get("next_index") or 0)
@@ -7306,7 +7276,6 @@ def credit_failed_order(order_id, restock=False):
     if not order or order.get("status") != "failed_api":
         return False
     return _resolve_failed_paid_order(order)
-
 
 
 def credit_failed_orders_on_restock(restocked_pids):
@@ -8502,374 +8471,17 @@ def promo10_is_new(chat_id):
     return not has_completed_order(chat_id) or promo10_unlimited(chat_id)
 
 
-def discounted_price(product_id, tier, pct):
-    """Harga jual per akun dengan diskon pct% dari harga tier,
-    dibulatkan ke kelipatan Rp10 (setengah ke atas: 945 -> 950).
-    Dipakai Promo Setia (10%), kupon referral (15%), dan voucher
-    umum (pct dari admin). None kalau produk tidak punya harga jual."""
-    base = tier_sell_price(product_id, tier)
-    if base is None:
-        return None
-    discounted = base * (100 - pct) // 100
-    return ((discounted + 5) // 10) * 10
-
-
-def repeat_buyer_price(product_id, tier):
-    """Harga jual per akun dengan diskon Promo Setia (10%), dibulatkan
-    ke kelipatan Rp10 (setengah ke atas: 945 -> 950). None kalau produk
-    tidak punya harga jual."""
-    return discounted_price(product_id, tier, REPEAT_DISCOUNT_PCT)
-
-
-def repeat_buyer_applies(product_id, quantity, chat_id):
-    """True kalau order ini dapat harga Promo Setia: produk ikut promo,
-    qty >= min, dan pembeli sudah pernah ada order done."""
-    return (product_id in REPEAT_PRODUCTS
-            and quantity >= REPEAT_MIN_QTY
-            and has_completed_order(chat_id))
-
-
-# ---------- PROGRAM REFERRAL MODEL C (Sendy, 7 Des 2026) ----------
-# File referrals.json:
-#   {"codes": {KODE: chat_id pemberi, ...},
-#    "user_codes": {str(chat_id): KODE, ...},
-#    "referrals": [{"pengguna_baru": chat_id, "kode": ..., "pemberi": ...,
-#                   "status": "pending"/"done"/"batal",
-#                   "dibuat": epoch, "selesai": epoch|None,
-#                   "order_id": order pertama teman yang done|None}, ...],
-#    "coupons": [{"id": "CPN-XXXXXX", "pemilik": chat_id,
-#                 "status": "aktif"/"dipakai"/"kedaluwarsa"/"dicabut",
-#                 "diterbitkan": epoch, "kedaluwarsa": epoch,
-#                 "order_id": order yang sedang memakai kupon|None,
-#                 "used_order_id": order yang memakai kupon sampai done|None,
-#                 "failed_uses": 0,
-#                 "referral_pengguna_baru": chat_id teman|None}, ...]}
-def _load_referrals():
-    """Load referrals.json; tolerates a missing/empty/corrupt file.
-    Audit mendalam 7 Des 2026, K2: file rusak dipulihkan dulu dari
-    .bak (jangan langsung dianggap kosong)."""
-    d = _load_json_with_backup(REFERRALS_FILE, {})
-    if not isinstance(d, dict):
-        return {"codes": {}, "user_codes": {}, "referrals": [], "coupons": []}
-    for k in ("codes", "user_codes"):
-        if not isinstance(d.get(k), dict):
-            d[k] = {}
-    for k in ("referrals", "coupons"):
-        if not isinstance(d.get(k), list):
-            d[k] = []
-    return d
-
-
-def _save_referrals(data):
-    # Audit mendalam 7 Des 2026, K2: putar cadangan dulu (hanya kalau
-    # file saat ini valid) supaya kode/kupon referral bisa pulih.
-    # Audit mendalam kedua 7 Des 2026, K-B: guard dulu
-    # _load_json(REFERRALS_FILE, None) — rotasi TIDAK PERNAH jalan.
-    # Sekarang {} + seluruh simpan dibungkus DATA_LOCK.
-    with DATA_LOCK:
-        try:
-            if isinstance(_load_json(REFERRALS_FILE, {}), dict):
-                _rotate_backup(REFERRALS_FILE)
-        except Exception:
-            pass
-        _save_json(REFERRALS_FILE, data)
-
-
-def buat_kode_referral(chat_id):
-    """Kode referral pengguna (dibuat sekali saat pertama kali buka
-    layar Ajak Teman, tidak berubah-ubah). Audit mendalam kedua
-    7 Des 2026, S-H: load-cek-save harus atomik — dua pengguna yang
-    buka layar bersamaan bisa dapat kode yang sama / saling menimpa."""
-    with DATA_LOCK:
-        data = _load_referrals()
-        key = str(chat_id)
-        code = (data.get("user_codes") or {}).get(key)
-        if code:
-            return code
-        codes = data.setdefault("codes", {})
-        for _ in range(20):
-            code = "".join(secrets.choice(REFERRAL_CODE_ALPHABET)
-                           for _ in range(6))
-            if code not in codes:
-                break
-        else:
-            code = "R" + secrets.token_hex(3).upper()
-        codes[code] = chat_id
-        data.setdefault("user_codes", {})[key] = code
-        _save_referrals(data)
-        return code
-
-
-def catat_referral(chat_id, code):
-    """Catat pengguna baru yang /start pakai kode referral. Diam-diam
-    abaikan (balik False) kalau: kode tidak ada, kode milik sendiri,
-    pengguna sudah pernah ada order done, atau pengguna sudah pernah
-    pakai kode lain (kode pertama yang menang). Balik True kalau
-    dicatat."""
-    # Audit mendalam kedua 7 Des 2026, S-H: load-cek-save atomik
-    # (dua /start referral bersamaan tidak boleh mencatat ganda).
-    try:
-        with DATA_LOCK:
-            data = _load_referrals()
-            owner = (data.get("codes") or {}).get(code)
-            if owner is None:
-                return False
-            try:
-                owner = int(owner)
-            except Exception:
-                return False
-            if owner == chat_id:
-                return False
-            if has_completed_order(chat_id):
-                return False
-            for r in data.get("referrals") or []:
-                if r.get("pengguna_baru") == chat_id:
-                    return False
-            data.setdefault("referrals", []).append({
-                "pengguna_baru": chat_id, "kode": code, "pemberi": owner,
-                "status": "pending", "dibuat": int(time.time()),
-                "selesai": None, "order_id": None})
-            _save_referrals(data)
-            return True
-    except Exception:
-        return False
-
-
-def _referral_record_for_new_user(chat_id):
-    """Catatan referral pengguna baru ini (kalau pernah /start pakai
-    kode), atau None."""
-    try:
-        data = _load_referrals()
-        for r in data.get("referrals") or []:
-            if r.get("pengguna_baru") == chat_id:
-                return r
-    except Exception:
-        pass
-    return None
-
-
-def referral_friend_applies(product_id, quantity, chat_id):
-    """True kalau order ini dapat diskon referral teman baru (10%):
-    produk ikut referral, qty >= min, pengguna pernah daftar pakai
-    kode referral dalam 30 hari terakhir, dan belum pernah ada order
-    done yang memakai diskon referral ini. Order pertama qty 10
-    (promo 10 pcs) TIDAK menghabiskan diskon ini — diskon tetap bisa
-    dipakai di order berikutnya yang qty >= 20 dalam 30 hari itu."""
-    if product_id not in REFERRAL_PRODUCTS or quantity < REFERRAL_MIN_QTY:
-        return False
-    rec = _referral_record_for_new_user(chat_id)
-    if not rec:
-        return False
-    if int(time.time()) - int(rec.get("dibuat") or 0) > REFERRAL_FRIEND_WINDOW:
-        return False
-    for o in load_orders():
-        if (o.get("buyer_chat_id") == chat_id and o.get("status") == "done"
-                and o.get("referral_friend_discount")):
-            return False
-    return True
-
-
-def referral_coupon_price(product_id, tier):
-    """Harga jual per akun dengan kupon referral (15%), dibulatkan ke
-    kelipatan Rp10 (setengah ke atas). None kalau produk tidak punya
-    harga jual."""
-    return discounted_price(product_id, tier, REFERRAL_COUPON_DISCOUNT_PCT)
-
-
-def kupon_aktif(chat_id):
-    """Kupon referral aktif tertua milik pengguna ini (belum dipakai,
-    belum kedaluwarsa, tidak sedang dipakai order lain yang belum
-    selesai), atau None. Efek samping: kupon yang kedaluwarsa ditandai,
-    kupon yang order pemakainya berakhir gagal/batal dilepas di sini
-    (lazy) supaya bisa dipakai lagi satu kali percobaan ulang; kalau
-    pemakai kedua juga gagal, kupon kedaluwarsa."""
-    # Audit mendalam kedua 7 Des 2026, S-H: load-ubah-save atomik —
-    # kupon_aktif MENULIS referrals.json (menandai kedaluwarsa /
-    # melepas kupon), jadi dua pemanggil bersamaan bisa saling menimpa.
-    try:
-        with DATA_LOCK:
-            data = _load_referrals()
-            return _kupon_aktif_locked(data, chat_id)
-    except Exception:
-        return None
-
-
-def _kupon_aktif_locked(data, chat_id):
-    """Isi kupon_aktif (sudah di bawah DATA_LOCK)."""
-    now = int(time.time())
-    changed = False
-    active = None
-    orders = None
-    for c in data.get("coupons") or []:
-        if c.get("pemilik") != chat_id or c.get("status") != "aktif":
-            continue
-        if now > int(c.get("kedaluwarsa") or 0):
-            c["status"] = "kedaluwarsa"
-            changed = True
-            continue
-        oid = c.get("order_id")
-        if oid:
-            if orders is None:
-                orders = load_orders()
-            o = find_order(orders, oid)
-            if o is None:
-                c["order_id"] = None
-                changed = True
-            elif o.get("status") == "done":
-                c["status"] = "dipakai"
-                c["used_order_id"] = oid
-                c["order_id"] = None
-                changed = True
-                continue
-            elif o.get("status") in _REFERRAL_COUPON_TERMINAL:
-                c["order_id"] = None
-                c["failed_uses"] = int(c.get("failed_uses") or 0) + 1
-                if c["failed_uses"] >= 2:
-                    c["status"] = "kedaluwarsa"
-                changed = True
-                if c.get("status") != "aktif":
-                    # Kupon kedaluwarsa (pemakai kedua juga gagal):
-                    # jangan kembalikan sebagai kupon aktif.
-                    continue
-            else:
-                # Order pemakai masih jalan: kupon sedang dipakai.
-                continue
-        if active is None:
-            active = c
-    if changed:
-        try:
-            _save_referrals(data)
-        except Exception:
-            pass
-    return active
-
-
-def referral_coupon_applies(product_id, quantity, chat_id):
-    """True kalau order ini dapat harga kupon referral (15%): produk
-    ikut referral, qty >= min, dan pengguna punya kupon aktif."""
-    if product_id not in REFERRAL_PRODUCTS or quantity < REFERRAL_MIN_QTY:
-        return False
-    return kupon_aktif(chat_id) is not None
-
-
-def referral_price_kind(product_id, quantity, chat_id):
-    """Cabang harga referral mana yang dipakai order ini: "coupon"
-    (kupon 15% pemberi) atau "friend" (diskon 10% teman baru), atau
-    None. Kupon menang atas diskon teman (15% > 10%); keduanya
-    setelah promo 10 pcs (qty 10 tidak pernah sampai sini karena
-    min qty referral 20). Dipakai sell_price_for_user, ringkasan
-    order, dan create_order supaya ketiganya sepakat."""
-    if product_id not in REFERRAL_PRODUCTS or quantity < REFERRAL_MIN_QTY:
-        return None
-    # Audit mendalam kedua 7 Des 2026, S-B2/R4: langganan otomatis
-    # TIDAK memakai kupon referral — kupon 15% itu hadiah sekali
-    # pakai untuk pemberi, jangan habis diam-diam di perpanjangan
-    # otomatis. Draf langganan menandai skip_coupon; harga jatuh ke
-    # Promo Setia / harga list.
-    try:
-        if (get_state(chat_id).get("draft") or {}).get("skip_coupon"):
-            return None
-    except Exception:
-        pass
-    if kupon_aktif(chat_id) is not None:
-        return "coupon"
-    if referral_friend_applies(product_id, quantity, chat_id):
-        return "friend"
-    return None
-
-
-def _referral_reserve_coupon(coupon_id, order_id):
-    """Tandai kupon sedang dipakai order ini (reservasi saat order
-    dibuat). Balik False kalau kupon sudah tidak aktif / sudah
-    dipakai order lain."""
-    try:
-        # S-H: load-cek-save atomik (dua order bersamaan tidak boleh
-        # sama-sama reservasi kupon yang sama).
-        with DATA_LOCK:
-            data = _load_referrals()
-            for c in data.get("coupons") or []:
-                if (c.get("id") == coupon_id and c.get("status") == "aktif"
-                        # Audit mendalam kedua 7 Des 2026, K1: reservasi
-                        # ulang untuk order yang SAMA harus idempotent,
-                        # bukan gagal. Dulu syaratnya `not order_id`,
-                        # padahal kupon sudah ter-reservasi ke order ini
-                        # sejak dibuat — jadi tiap regen QRIS selalu gagal
-                        # reserve, harga dihitung ulang tanpa diskon 15%,
-                        # dan kupon tetap terkunci ke order ini sampai
-                        # akhirnya ditandai dipakai tanpa pernah memberi
-                        # diskon. Sekarang order yang sama boleh reserve
-                        # ulang; order lain tetap ditolak.
-                        and c.get("order_id") in (None, order_id)):
-                    c["order_id"] = order_id
-                    _save_referrals(data)
-                    return True
-    except Exception:
-        pass
-    return False
-
-
 def _reprice_order_without_coupon(order):
-    """Hitung ulang harga order yang kehilangan kupon referralnya
-    (reservasi gagal / kupon sudah dipakai order lain). Audit mendalam
-    7 Des 2026, F3/F4: order TIDAK BOLEH tetap memakai harga kupon
-    15% tanpa kupon yang terpakai. Harga dihitung ulang ke cabang
-    berikutnya (kupon lain yang masih aktif -> teman 10% -> Promo
-    Setia -> list), memakai tier BEKU order (bukan user_price_tier
-    yang bisa flip di tengah jalan). Mengubah dict order di tempat;
-    pemanggil yang menyimpan. Balik cabang harga yang dipakai."""
+    """Hitung ulang harga order ke harga list (tier beku order).
+    Dulu: hitung ulang ke cabang diskon berikutnya (kupon referral /
+    voucher / Promo Setia). Diskon lama dihapus 9 Des 2026 (Sendy:
+    untung bersih minimal Rp50.000 per Rp100.000 modal), jadi hanya
+    harga list yang tersisa. Mengubah dict order di tempat; pemanggil
+    yang menyimpan. Balik None (tidak ada lagi cabang diskon)."""
     _pid = order.get("product")
     _qty = int(order.get("quantity") or 0)
-    _cid = order.get("buyer_chat_id")
     _tier = order.get("price_tier") or "new"
-    _kind = None
-    _sell = None
-    # Coba kupon lain yang masih aktif (maks 2 percobaan reservasi).
-    for _ in range(2):
-        _kind = referral_price_kind(_pid, _qty, _cid)
-        if _kind != "coupon":
-            break
-        _c = kupon_aktif(_cid)
-        if _c is not None and _referral_reserve_coupon(_c.get("id"), order.get("order_id")):
-            order["coupon_id"] = _c.get("id")
-            order["referral_friend_discount"] = False
-            _sell = referral_coupon_price(_pid, _tier)
-            break
-        # Kupon ini juga gagal direservasi: hitung ulang cabang.
-        order["coupon_id"] = None
-        _kind = None
-    if _sell is None:
-        order["coupon_id"] = None
-        # Voucher umum (Sendy, 7 Des 2026): kupon hilang -> voucher
-        # yang dimasukkan pembeli (kalau masih berlaku) jadi cabang
-        # berikutnya, sebelum teman referral / Promo Setia.
-        # Bersihkan dulu field voucher — kalau cabang voucher tidak
-        # jadi dipakai, order tidak boleh tetap tercatat memakai
-        # voucher (dulu voucher_code basi tertinggal dan hook done
-        # menghitung pemakaian untuk diskon yang tidak diberikan).
-        order["voucher_code"] = None
-        order["voucher_discount"] = False
-        _vcode = voucher_price_kind(_pid, _qty, _cid)
-        if _vcode and _voucher_reserve(_vcode, order.get("order_id"), _cid):
-            _v = _voucher_by_code(_vcode) or {}
-            order["voucher_code"] = _vcode
-            order["voucher_discount"] = True
-            # Audit mendalam kedua 7 Des 2026, R5: bersihkan flag
-            # teman — kalau tidak, order yang akhirnya dibayar dengan
-            # harga voucher tetap tercatat memakai diskon teman, dan
-            # diskon teman pembeli hangus tanpa pernah dipakai.
-            order["referral_friend_discount"] = False
-            _sell = voucher_price(_pid, _tier,
-                                  int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
-            _kind = "voucher"
-        elif _kind == "friend":
-            order["referral_friend_discount"] = True
-            _sell = repeat_buyer_price(_pid, _tier)
-        elif repeat_buyer_applies(_pid, _qty, _cid):
-            order["referral_friend_discount"] = False
-            _sell = repeat_buyer_price(_pid, _tier)
-        else:
-            order["referral_friend_discount"] = False
-            _sell = tier_sell_price(_pid, _tier)
+    _sell = tier_sell_price(_pid, _tier)
     _sell_total = int(_sell or 0) * _qty
     _modal_total = int(order.get("modal_total") or 0)
     _topup = _modal_total * 7 // 100 if _tier == "old" else 0
@@ -8884,149 +8496,7 @@ def _reprice_order_without_coupon(order):
     order["manual_total"] = _net
     order["pay_total"] = _pay
     order["pay_fee"] = _fee
-    # Poin loyalitas (Sendy, 7 Des 2026): diskon poin yang sudah
-    # dipakai order ini tetap berlaku setelah harga dihitung ulang —
-    # jangan hapus diam-diam (poinnya tetap dipotong saat order done).
-    # Audit mendalam kedua 7 Des 2026, R5: kurangi NET dulu lalu
-    # gross-up ulang — pengurangan mentah dari pay_total (gross
-    # iPaymu) membuat merchant rugi fee atas selisihnya. Karuhun
-    # (fee 0) tidak berubah; iPaymu: selisih ±Rp23 per Rp1.000.
-    _pd = int(order.get("points_discount") or 0)
-    if _pd > 0:
-        _net_after_points = max(0, order["manual_total"] - _pd)
-        order["manual_total"] = _net_after_points
-        if KARUHUN_ENABLED and not IPAYMU_ENABLED:
-            order["pay_total"] = _net_after_points
-        else:
-            order["pay_total"], order["pay_fee"] = ipaymu_gross_up(
-                _net_after_points)
-    return _kind
-
-
-def _terbitkan_kupon(pemberi, referral_rec):
-    """Terbitkan 1 kupon hemat 15% (berlaku 30 hari) ke pemberi
-    referral + kirim pesan ke pemberi (teks persis rancangan)."""
-    if not pemberi:
-        return None
-    try:
-        # S-H: load-cek-save atomik; kirim pesan DI LUAR lock
-        # (jangan tahan lock saat I/O Telegram).
-        with DATA_LOCK:
-            data = _load_referrals()
-            codes = {c.get("id") for c in data.get("coupons") or []}
-            for _ in range(20):
-                cid = "CPN-" + "".join(secrets.choice(REFERRAL_CODE_ALPHABET)
-                                       for _ in range(6))
-                if cid not in codes:
-                    break
-            else:
-                cid = "CPN-" + secrets.token_hex(3).upper()
-            now = int(time.time())
-            coupon = {"id": cid, "pemilik": pemberi, "status": "aktif",
-                      "diterbitkan": now, "kedaluwarsa": now + REFERRAL_COUPON_TTL,
-                      "order_id": None, "used_order_id": None, "failed_uses": 0,
-                      "referral_pengguna_baru": (
-                          referral_rec.get("pengguna_baru") if referral_rec else None)}
-            data.setdefault("coupons", []).append(coupon)
-            _save_referrals(data)
-        send_message(pemberi, REFERRAL_COUPON_ISSUED_TEXT)
-        log("referral: kupon %s terbit untuk %s (teman %s)"
-            % (cid, pemberi,
-               referral_rec.get("pengguna_baru") if referral_rec else "-"))
-        return coupon
-    except Exception as e:
-        log("referral: terbitkan kupon gagal %s" % e)
-        return None
-
-
-def _referral_on_order_delivered(order):
-    """Order pertama teman referral selesai (akun terkirim): tandai
-    referral done + terbitkan kupon 15% ke pemberi. Idempotent:
-    hanya jalan sekali (status referral pending -> done). Dipanggil
-    dari deliver_accounts (semua jalur done lewat sana)."""
-    try:
-        buyer = order.get("buyer_chat_id")
-        if not buyer:
-            return
-        # S-H: load-ubah-save atomik (idempotency check + save).
-        with DATA_LOCK:
-            data = _load_referrals()
-            rec = None
-            for r in data.get("referrals") or []:
-                if r.get("pengguna_baru") == buyer and r.get("status") == "pending":
-                    rec = r
-                    break
-            if not rec:
-                return
-            rec["status"] = "done"
-            rec["selesai"] = int(time.time())
-            rec["order_id"] = order.get("order_id")
-            _save_referrals(data)
-        _terbitkan_kupon(rec.get("pemberi"), rec)
-    except Exception as e:
-        log("referral: hook done gagal %s" % e)
-
-
-def _referral_on_order_refunded(order):
-    """Order yang sudah done lalu di-refund penuh: batalkan referral
-    yang diselesaikan order itu + cabut kupon yang sudah terbit kalau
-    belum dipakai. Kalau kupon sudah dipakai, tidak ditarik paksa —
-    dicatat (log) untuk ditinjau admin."""
-    try:
-        buyer = order.get("buyer_chat_id")
-        if not buyer:
-            return
-        # S-H: load-ubah-save atomik.
-        with DATA_LOCK:
-            data = _load_referrals()
-            changed = False
-            for r in data.get("referrals") or []:
-                if (r.get("pengguna_baru") == buyer and r.get("status") == "done"
-                        and r.get("order_id") == order.get("order_id")):
-                    r["status"] = "batal"
-                    changed = True
-                    for c in data.get("coupons") or []:
-                        if c.get("referral_pengguna_baru") != buyer:
-                            continue
-                        if c.get("status") == "aktif":
-                            c["status"] = "dicabut"
-                            c["order_id"] = None
-                            changed = True
-                            log("referral: kupon %s dicabut (order %s di-refund)"
-                                % (c.get("id"), order.get("order_id")))
-                        elif c.get("status") == "dipakai":
-                            log("referral: order %s di-refund tapi kupon %s SUDAH "
-                                "dipakai — tinjau manual"
-                                % (order.get("order_id"), c.get("id")))
-            if changed:
-                _save_referrals(data)
-    except Exception as e:
-        log("referral: hook refund gagal %s" % e)
-
-
-def _referral_admin_line():
-    """Satu-dua baris statistik referral untuk panel admin (Sendy,
-    7 Des 2026): referral berhasil 7 hari terakhir + peringatan kalau
-    satu pemberi dapat >10 dalam 7 hari (ditinjau manual, bukan
-    diblokir otomatis)."""
-    try:
-        data = _load_referrals()
-        now = int(time.time())
-        week = [r for r in data.get("referrals") or []
-                if r.get("status") == "done"
-                and int(r.get("selesai") or 0) >= now - 7 * 86400]
-        counts = {}
-        for r in week:
-            counts[r.get("pemberi")] = counts.get(r.get("pemberi"), 0) + 1
-        line = "\nReferral 7 hari: %s berhasil" % len(week)
-        for pemberi, n in sorted(counts.items(), key=lambda kv: -kv[1]):
-            if n > 10:
-                line += ("\n⚠️ Referral: pemberi %s dapat %s referral "
-                         "berhasil 7 hari terakhir — tinjau manual"
-                         % (pemberi, n))
-        return line
-    except Exception:
-        return ""
+    return None
 
 
 def gsuite_quantities_for_user(chat_id, dur):
@@ -9041,619 +8511,6 @@ def gsuite_quantities_for_user(chat_id, dur):
     if dur != "35" and not promo10_is_new(chat_id):
         return [q for q in GSUITE_QUANTITIES if q != PROMO10_QTY]
     return list(GSUITE_QUANTITIES)
-
-
-# ---------- VOUCHER UMUM (Sendy, 7 Des 2026) ----------
-# File vouchers.json:
-#   {"vouchers": [{"code": "HEMAT10", "pct": 10, "min_qty": 20,
-#                  "expires_at": epoch, "max_uses": 0 (0 = tanpa batas),
-#                  "uses": 0, "used_by": [chat_id, ...],
-#                  "status": "aktif",
-#                  "dibuat": epoch, "dibuat_oleh": admin_id}, ...]}
-# Aturan: HANYA pengguna baru (belum ada order done), KECUALI voucher
-# scope "all" (Promo Kilat) yang boleh dipakai semua pengguna; satu
-# pemakaian per pengguna, tidak ditumpuk dengan diskon lain. Urutan harga:
-# promo10 -> kupon referral -> voucher -> teman referral -> Promo
-# Setia -> normal. Pemakaian dihitung saat order done (bukan saat
-# order dibuat — order gagal/batal tidak menghabiskan voucher).
-def _load_vouchers():
-    d = _load_json_with_backup(VOUCHERS_FILE, {})
-    if not isinstance(d, dict) or not isinstance(d.get("vouchers"), list):
-        return {"vouchers": []}
-    return d
-
-
-def _save_vouchers(data):
-    # Audit mendalam kedua 7 Des 2026, K-B: guard dulu
-    # _load_json(VOUCHERS_FILE, None) — rotasi TIDAK PERNAH jalan.
-    # Sekarang {} + seluruh simpan dibungkus DATA_LOCK.
-    with DATA_LOCK:
-        try:
-            if isinstance(_load_json(VOUCHERS_FILE, {}), dict):
-                _rotate_backup(VOUCHERS_FILE)
-        except Exception:
-            pass
-        _save_json(VOUCHERS_FILE, data)
-
-
-def _voucher_by_code(code):
-    """Voucher dengan kode itu (huruf besar, tanpa spasi), atau None."""
-    if not code:
-        return None
-    code = str(code).strip().upper()
-    try:
-        for v in _load_vouchers().get("vouchers") or []:
-            if str(v.get("code") or "").upper() == code:
-                return v
-    except Exception:
-        pass
-    return None
-
-
-def _voucher_prune_reserved(v, orders=None):
-    """Hapus reservasi voucher yang ordernya sudah terminal
-    (batal/refund/kedaluwarsa/gagal/done — done dilepas saat hook
-    done, ini jaring pengaman). Balik True kalau ada yang dihapus."""
-    reserved = v.get("reserved") or {}
-    if not isinstance(reserved, dict) or not reserved:
-        return False
-    if orders is None:
-        try:
-            orders = load_orders()
-        except Exception:
-            return False
-    _by_id = {o.get("order_id"): o for o in orders}
-    _terminal = ("cancelled", "refunded", "expired_karuhun",
-                 "expired_ipaymu", "expired_2328", "expired",
-                 "failed_api", "failed_stock", "failed_balance",
-                 "rejected", "done")
-    changed = False
-    for _oid in list(reserved):
-        _o = _by_id.get(_oid)
-        if _o is None or _o.get("status") in _terminal:
-            del reserved[_oid]
-            changed = True
-    return changed
-
-
-def _voucher_reserve(code, order_id, buyer):
-    """Reservasi 1 pemakaian voucher untuk order ini (saat order
-    dibuat). Idempotent untuk order yang sama. Balik False kalau
-    kuota habis / pembeli sudah memakai / sudah reservasi order
-    lain — pemanggil harus hitung ulang harga tanpa voucher."""
-    if not code or not order_id:
-        return False
-    with DATA_LOCK:
-        data = _load_vouchers()
-        for v in data.get("vouchers") or []:
-            if str(v.get("code") or "").upper() != str(code).upper():
-                continue
-            _changed = _voucher_prune_reserved(v)
-            reserved = v.setdefault("reserved", {})
-            if buyer in (v.get("used_by") or []):
-                return False
-            if order_id in reserved:
-                return True
-            if buyer in list(reserved.values()):
-                return False
-            _max = int(v.get("max_uses") or 0)
-            if _max > 0 and int(v.get("uses") or 0) + len(reserved) >= _max:
-                return False
-            reserved[order_id] = buyer
-            _save_vouchers(data)
-            return True
-    return False
-
-
-def _voucher_release(code, order_id):
-    """Lepas reservasi voucher order ini (batal/kedaluwarsa/done)."""
-    if not code or not order_id:
-        return
-    with DATA_LOCK:
-        data = _load_vouchers()
-        for v in data.get("vouchers") or []:
-            if str(v.get("code") or "").upper() != str(code).upper():
-                continue
-            reserved = v.get("reserved") or {}
-            if order_id in reserved:
-                del reserved[order_id]
-                _save_vouchers(data)
-            return
-
-
-def _voucher_reserved_live(code):
-    """Reservasi voucher yang masih hidup (ordernya belum terminal).
-    Membersihkan reservasi terminal + menyimpan. Balik dict
-    {order_id: buyer} (kosong kalau tidak ada)."""
-    with DATA_LOCK:
-        data = _load_vouchers()
-        for v in data.get("vouchers") or []:
-            if str(v.get("code") or "").upper() != str(code).upper():
-                continue
-            if _voucher_prune_reserved(v):
-                _save_vouchers(data)
-            return dict(v.get("reserved") or {})
-    return {}
-
-
-def voucher_create(admin_id, code, pct, min_qty, days, max_uses,
-                   scope="new"):
-    """Buat voucher baru (admin). Balik (voucher, catatan) kalau
-    berhasil, (None, pesan_gagal) kalau tidak. Persen dijepit ke
-    batas aman 15% (jaga profit, lihat VOUCHER_MAX_PCT). scope:
-    "new" (default, hanya pengguna baru — perilaku lama) atau "all"
-    (semua pengguna, dipakai Promo Kilat KILAT15)."""
-    code = str(code or "").strip().upper()
-    if len(code) < 3 or len(code) > 20 or any(
-            c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" for c in code):
-        return None, "Kode voucher harus 3-20 karakter huruf/angka saja."
-    scope = str(scope or "new").strip().lower()
-    if scope not in ("new", "all"):
-        scope = "new"
-    # Audit mendalam kedua 7 Des 2026, V-B6: cek duplikat + append
-    # harus atomik — dua admin yang membuat kode yang sama bersamaan
-    # bisa lolos cek yang sama-sama kosong.
-    with DATA_LOCK:
-        if _voucher_by_code(code) is not None:
-            return None, "Kode %s sudah ada." % code
-        voucher, note = _voucher_create_locked(
-            code, admin_id, pct, min_qty, days, max_uses, scope)
-    return voucher, note
-
-
-def _voucher_create_locked(code, admin_id, pct, min_qty, days, max_uses,
-                           scope="new"):
-    """Isi voucher_create — dipanggil dengan DATA_LOCK dipegang."""
-    try:
-        pct = int(pct)
-    except Exception:
-        pct = VOUCHER_DEFAULT_PCT
-    _clamped = False
-    if pct < 1:
-        pct = 1
-    if pct > VOUCHER_MAX_PCT:
-        pct = VOUCHER_MAX_PCT
-        _clamped = True
-    try:
-        min_qty = int(min_qty)
-    except Exception:
-        min_qty = VOUCHER_DEFAULT_MIN_QTY
-    if min_qty < MIN_GSUITE_QTY:
-        min_qty = MIN_GSUITE_QTY
-    try:
-        days = int(days)
-    except Exception:
-        days = VOUCHER_DEFAULT_DAYS
-    if days < 1:
-        days = 1
-    if days > 365:
-        days = 365
-    try:
-        max_uses = int(max_uses)
-    except Exception:
-        max_uses = 0
-    if max_uses < 0:
-        max_uses = 0
-    now = int(time.time())
-    scope = str(scope or "new").strip().lower()
-    if scope not in ("new", "all"):
-        scope = "new"
-    voucher = {"code": code, "pct": pct, "min_qty": min_qty,
-               "expires_at": now + days * 86400,
-               "max_uses": max_uses, "uses": 0, "used_by": [],
-               "status": "aktif", "dibuat": now, "dibuat_oleh": admin_id,
-               "scope": scope}
-    data = _load_vouchers()
-    data.setdefault("vouchers", []).append(voucher)
-    _save_vouchers(data)
-    note = ("Voucher %s dibuat: hemat %d%%, min %s akun, berlaku %s hari%s."
-            % (code, pct, fmt_n(min_qty), days,
-               " (persen dijepit ke batas aman 15%)" if _clamped else ""))
-    log("voucher %s dibuat admin %s: %d%% min %s %s hari maks %s"
-        % (code, admin_id, pct, min_qty, days, max_uses or "tanpa batas"))
-    return voucher, note
-
-
-def voucher_applies(code, product_id, quantity, chat_id):
-    """True kalau voucher ini boleh dipakai order ini: kode ada +
-    aktif + belum kedaluwarsa + kuota masih ada + belum pernah dipakai
-    pengguna ini + produk ikut + qty >= min voucher + pengguna baru
-    (belum ada order done), kecuali scope "all" yang lewati cek itu."""
-    if product_id not in VOUCHER_PRODUCTS:
-        return False
-    try:
-        if int(quantity or 0) <= 0:
-            return False
-    except Exception:
-        return False
-    v = _voucher_by_code(code)
-    if not v or v.get("status") != "aktif":
-        return False
-    if int(time.time()) >= int(v.get("expires_at") or 0):
-        return False
-    _max = int(v.get("max_uses") or 0)
-    if _max > 0 and int(v.get("uses") or 0) >= _max:
-        return False
-    if chat_id in (v.get("used_by") or []):
-        return False
-    # Audit mendalam kedua 7 Des 2026, #3/V-B1: kuota dihitung
-    # termasuk reservasi order yang masih jalan — kalau tidak, 5
-    # pembeli bisa buat order saat uses=0 dan semuanya done jadi
-    # uses=5. Reservasi terminal dibersihkan dulu (lazy) supaya
-    # voucher tidak terkunci selamanya oleh order batal.
-    _reserved = _voucher_reserved_live(code)
-    if chat_id in list(_reserved.values()):
-        return False
-    if _max > 0 and int(v.get("uses") or 0) + len(_reserved) >= _max:
-        return False
-    if int(quantity) < int(v.get("min_qty") or VOUCHER_DEFAULT_MIN_QTY):
-        return False
-    # Promo Kilat 7 Des 2026: scope "all" boleh dipakai semua pengguna
-    # (lama maupun baru); voucher lama tanpa field scope diperlakukan
-    # sebagai "new" (perilaku lama: hanya pengguna baru).
-    _scope = str(v.get("scope") or "new").strip().lower()
-    if _scope != "all" and has_completed_order(chat_id):
-        return False
-    return True
-
-
-def voucher_price(product_id, tier, pct):
-    """Harga jual per akun dengan voucher (pct%), pembulatan yang sama
-    seperti Promo Setia/kupon. None kalau produk tidak punya harga."""
-    return discounted_price(product_id, tier, pct)
-
-
-def voucher_price_kind(product_id, quantity, chat_id):
-    """Kode voucher yang dipakai order ini, atau None. Kode dibaca dari
-    draf order pembeli (dimasukkan di layar order). Kupon referral
-    menang atas voucher (urutan harga), jadi kalau kupon aktif,
-    voucher tidak berlaku untuk order ini."""
-    if product_id not in VOUCHER_PRODUCTS:
-        return None
-    try:
-        if kupon_aktif(chat_id) is not None:
-            return None
-    except Exception:
-        pass
-    try:
-        draft = get_state(chat_id).get("draft") or {}
-    except Exception:
-        return None
-    # Audit mendalam kedua 7 Des 2026, S-B2/R4: langganan otomatis
-    # TIDAK memakai voucher umum — sama seperti kupon, jangan habis
-    # diam-diam di perpanjangan otomatis.
-    if draft.get("skip_voucher"):
-        return None
-    code = (draft.get("voucher_code") or "").strip().upper()
-    if not code:
-        return None
-    if not voucher_applies(code, product_id, quantity, chat_id):
-        return None
-    return code
-
-
-def _voucher_on_order_delivered(order):
-    """Order done yang memakai voucher: hitung 1 pemakaian + catat
-    pengguna (satu pemakaian per pengguna). Idempotent (flag
-    voucher_counted). Dipanggil dari deliver_accounts. Reservasi
-    order ini dilepas dulu, lalu cek ulang kuota — kalau kuota sudah
-    habis / pembeli sudah tercatat (dua order lolos bersamaan),
-    pemakaian TIDAK dihitung lagi (diskonnya sudah terlanjur
-    diberikan, tidak bisa ditarik; admin dikabari)."""
-    try:
-        code = order.get("voucher_code")
-        if not code or order.get("voucher_counted"):
-            return
-        buyer = order.get("buyer_chat_id")
-        _voucher_release(code, order.get("order_id"))
-        _alert_quota = False
-        with DATA_LOCK:
-            data = _load_vouchers()
-            for v in data.get("vouchers") or []:
-                if str(v.get("code") or "").upper() != str(code).upper():
-                    continue
-                _max = int(v.get("max_uses") or 0)
-                if buyer in (v.get("used_by") or []):
-                    log("voucher %s: %s sudah tercatat, tidak dihitung lagi"
-                        % (code, buyer))
-                elif _max > 0 and int(v.get("uses") or 0) >= _max:
-                    log("voucher %s: kuota habis saat order %s done, tidak dihitung"
-                        % (code, order.get("order_id")))
-                    _alert_quota = True
-                else:
-                    v["uses"] = int(v.get("uses") or 0) + 1
-                    if buyer and buyer not in (v.get("used_by") or []):
-                        v.setdefault("used_by", []).append(buyer)
-                _save_vouchers(data)
-                break
-        # Pesan admin DI LUAR lock (jangan kirim sambil pegang DATA_LOCK).
-        if _alert_quota and ADMIN_CHAT_ID:
-            send_message(ADMIN_CHAT_ID,
-                         "⚠️ Voucher %s dipakai order %s tapi kuota sudah habis — diskon terlanjur diberikan, pemakaian tidak dihitung." % (code, order.get("order_id")))
-        order["voucher_counted"] = True
-        save_one_order(order)
-    except Exception as e:
-        log("voucher: hook done gagal %s" % e)
-
-
-def _voucher_on_order_refunded(order):
-    """Order done yang lalu di-refund penuh: kembalikan 1 pemakaian
-    voucher supaya pengguna bisa memakai lagi. Dipanggil dari
-    _refund_balance_order_terminal."""
-    try:
-        if not order.get("voucher_counted"):
-            return
-        code = order.get("voucher_code")
-        buyer = order.get("buyer_chat_id")
-        # S-H: load-ubah-save atomik.
-        if code:
-            with DATA_LOCK:
-                data = _load_vouchers()
-                for v in data.get("vouchers") or []:
-                    if str(v.get("code") or "").upper() == str(code).upper():
-                        v["uses"] = max(0, int(v.get("uses") or 0) - 1)
-                        if buyer in (v.get("used_by") or []):
-                            v["used_by"] = [u for u in v["used_by"] if u != buyer]
-                        _save_vouchers(data)
-                        break
-        order["voucher_counted"] = False
-        save_one_order(order)
-    except Exception as e:
-        log("voucher: hook refund gagal %s" % e)
-
-
-# ---------- POIN LOYALITAS (Sendy, 7 Des 2026) ----------
-# File points.json: {"points": {str(chat_id): int}}.
-# Dapat: order done -> 1% dari pay_total (pay_total // 100).
-# Pakai: di layar bayar, 100 poin = diskon Rp1.000, kelipatan 100,
-# maksimal sebesar total order. Poin dipotong saat order done
-# (bukan saat tombol ditekan — order batal/kedaluwarsa tidak
-# menghabiskan poin). Tanpa kedaluwarsa.
-def _load_points():
-    d = _load_json_with_backup(POINTS_FILE, {})
-    if not isinstance(d, dict) or not isinstance(d.get("points"), dict):
-        return {"points": {}}
-    return d
-
-
-def _save_points(data):
-    # Audit mendalam kedua 7 Des 2026, K-B: guard dulu
-    # _load_json(POINTS_FILE, None) — rotasi TIDAK PERNAH jalan.
-    # Sekarang {} + seluruh simpan dibungkus DATA_LOCK.
-    with DATA_LOCK:
-        try:
-            if isinstance(_load_json(POINTS_FILE, {}), dict):
-                _rotate_backup(POINTS_FILE)
-        except Exception:
-            pass
-        _save_json(POINTS_FILE, data)
-
-
-def get_user_points(chat_id):
-    """Poin pengguna ini (0 kalau belum pernah dapat). Hanya baca."""
-    try:
-        return int((_load_points().get("points") or {}).get(str(chat_id)) or 0)
-    except Exception:
-        return 0
-
-
-def _add_points(chat_id, amount):
-    """Tambah poin. Balik saldo poin baru. S-H: load-ubah-save atomik."""
-    amount = int(amount or 0)
-    if amount <= 0:
-        return get_user_points(chat_id)
-    with DATA_LOCK:
-        data = _load_points()
-        pts = data.setdefault("points", {})
-        pts[str(chat_id)] = int(pts.get(str(chat_id)) or 0) + amount
-        _save_points(data)
-        return pts[str(chat_id)]
-
-
-def _deduct_points(chat_id, amount):
-    """Potong poin (lantai 0). Balik saldo poin baru. S-H: atomik."""
-    amount = int(amount or 0)
-    if amount <= 0:
-        return get_user_points(chat_id)
-    with DATA_LOCK:
-        data = _load_points()
-        pts = data.setdefault("points", {})
-        pts[str(chat_id)] = max(0, int(pts.get(str(chat_id)) or 0) - amount)
-        _save_points(data)
-        return pts[str(chat_id)]
-
-
-def _points_prune_reserved(data, orders=None):
-    """Hapus reservasi poin yang ordernya sudah terminal (batal /
-    refund / kedaluwarsa / gagal / done — done dilepas saat hook
-    done, ini jaring pengaman). Balik True kalau ada yang dihapus."""
-    reserved = data.get("reserved") or {}
-    if not isinstance(reserved, dict) or not reserved:
-        return False
-    if orders is None:
-        try:
-            orders = load_orders()
-        except Exception:
-            return False
-    _by_id = {o.get("order_id"): o for o in orders}
-    _terminal = ("cancelled", "refunded", "expired_karuhun",
-                 "expired_ipaymu", "expired_2328", "expired",
-                 "failed_api", "failed_stock", "failed_balance",
-                 "rejected", "done")
-    changed = False
-    for _oid in list(reserved):
-        _o = _by_id.get(_oid)
-        if _o is None or _o.get("status") in _terminal:
-            del reserved[_oid]
-            changed = True
-    return changed
-
-
-def _points_available(chat_id):
-    """Poin yang bisa dipakai order baru: saldo dikurangi reservasi
-    order lain yang masih jalan. (Reservasi order ini sendiri tidak
-    dihitung di sini — pemanggil yang sudah memakai poin tidak
-    memanggil ini lagi.)"""
-    try:
-        data = _load_points()
-        _raw = int((data.get("points") or {}).get(str(chat_id)) or 0)
-        reserved = data.get("reserved") or {}
-        if not reserved:
-            return _raw
-        if _points_prune_reserved(data):
-            _save_points(data)
-            reserved = data.get("reserved") or {}
-        _held = sum(int((r or {}).get("points") or 0)
-                    for r in reserved.values()
-                    if int((r or {}).get("chat_id") or 0) == int(chat_id))
-        return max(0, _raw - _held)
-    except Exception:
-        return 0
-
-
-def _points_reserve(chat_id, order_id, points, discount):
-    """Reservasi poin untuk order ini (saat tombol Pakai Poin
-    ditekan). Idempotent untuk order yang sama. Balik False kalau
-    poin tersedia (setelah dikurangi reservasi lain) tidak cukup."""
-    if not order_id or int(points or 0) <= 0:
-        return False
-    with DATA_LOCK:
-        data = _load_points()
-        _points_prune_reserved(data)
-        reserved = data.setdefault("reserved", {})
-        if order_id in reserved:
-            return True
-        _avail = _points_available(chat_id)
-        if int(points) > _avail:
-            return False
-        reserved[order_id] = {"chat_id": int(chat_id),
-                              "points": int(points),
-                              "discount": int(discount or 0)}
-        _save_points(data)
-        return True
-
-
-def _points_release(order_id):
-    """Lepas reservasi poin order ini (batal pakai poin / batal
-    order / kedaluwarsa / done)."""
-    if not order_id:
-        return
-    with DATA_LOCK:
-        data = _load_points()
-        reserved = data.get("reserved") or {}
-        if order_id in reserved:
-            del reserved[order_id]
-            _save_points(data)
-
-
-def _points_redeemable(points, charge, modal_total=0):
-    """(diskon Rp, poin yang dibutuhkan) untuk total order ini:
-    kelipatan 100 poin = Rp1.000, maksimal sebesar total order
-    (dibulatkan ke bawah ke kelipatan Rp1.000).
-    Audit mendalam kedua 7 Des 2026, S1: diskon poin menumpuk di
-    atas diskon persen (kupon/voucher/Promo Setia) sampai di bawah
-    modal bahkan Rp0. Sekarang dibatasi dua lapis: (a) tagihan tidak
-    boleh turun di bawah modal all-in (modal x 1,082: biaya topup MM
-    6% + Rp1.000 + kode unik) — jual di bawah itu berarti rugi tiap
-    akun; (b) sisa tagihan min Rp1.000 supaya order tetap bisa
-    dibayar (Area 2 #10: total Rp0 ditolak semua jalur bayar)."""
-    try:
-        points = int(points or 0)
-        charge = int(charge or 0)
-        modal_total = int(modal_total or 0)
-    except Exception:
-        return 0, 0
-    if points < POINTS_PER_DISCOUNT or charge < POINTS_DISCOUNT_RP:
-        return 0, 0
-    discount = min(points // POINTS_PER_DISCOUNT * POINTS_DISCOUNT_RP,
-                   (charge // POINTS_DISCOUNT_RP) * POINTS_DISCOUNT_RP)
-    # Sisa tagihan min Rp1 (Area 2 #10): diskon yang menolkan total
-    # membuat order tidak bisa dibayar jalur mana pun (semua jalur
-    # menolak charge <= 0). Diskon kelipatan Rp1.000, jadi batasnya
-    # ((charge - 1) // 1000) * 1000 — total 2500 masih boleh hemat
-    # 2000 (sisa 500), total 210000 boleh hemat 209000 (sisa 1000).
-    _cap_payable = max(0, (charge - 1)
-                       // POINTS_DISCOUNT_RP * POINTS_DISCOUNT_RP)
-    discount = min(discount, _cap_payable)
-    if modal_total > 0:
-        _all_in = modal_total * 1082 // 1000
-        _cap_modal = max(0, (charge - _all_in)
-                         // POINTS_DISCOUNT_RP * POINTS_DISCOUNT_RP)
-        discount = min(discount, _cap_modal)
-    return discount, discount // POINTS_DISCOUNT_RP * POINTS_PER_DISCOUNT
-
-
-def _points_on_order_done(order):
-    """Order done: potong poin yang dipakai order ini (kalau ada) +
-    beri poin 1% dari pay_total. Idempotent (flag points_deducted /
-    points_awarded). Dipanggil dari deliver_accounts (semua jalur
-    done lewat sana). Reservasi poin order ini diubah jadi potongan
-    nyata — potong min(saldo, points_used): kalau saldo kurang dari
-    yang dipakai (poin sempat dipakai order lain sebelum reservasi
-    ada), jangan potong diam-diam sampai lantai 0, catat
-    points_actually_deducted + log ke admin."""
-    try:
-        buyer = order.get("buyer_chat_id")
-        if not buyer:
-            return
-        if order.get("points_used") and not order.get("points_deducted"):
-            _points_release(order.get("order_id"))
-            _bal = get_user_points(buyer)
-            _want = int(order.get("points_used") or 0)
-            _take = min(_bal, _want)
-            if _take > 0:
-                _deduct_points(buyer, _take)
-            if _take < _want:
-                log("poin: order %s pakai %s poin tapi saldo tinggal %s, dipotong %s"
-                    % (order.get("order_id"), _want, _bal, _take))
-                if ADMIN_CHAT_ID:
-                    send_message(ADMIN_CHAT_ID,
-                                 "⚠️ Order %s memakai %s poin tapi saldo poin pembeli tinggal %s — dipotong %s saja."
-                                 % (order.get("order_id"), _want, _bal, _take))
-            order["points_deducted"] = True
-            order["points_actually_deducted"] = _take
-        # Audit mendalam kedua 7 Des 2026, S3 + P-B4 + P-B6: poin
-        # dari nilai yang benar-benar dibayar — kurangi fee gateway
-        # (pay_fee, gross-up iPaymu) dan uang yang sudah kembali
-        # lewat refund parsial (balance_refunded). Dan jangan beri
-        # poin lagi kalau order ini pernah di-refund penuh
-        # (points_refunded): jalur deliver-ulang untuk order refund
-        # saat ini tertutup, tapi jangan biarkan flag itu memberi
-        # poin dua kali kalau jalurnya terbuka di masa depan.
-        if not order.get("points_awarded") and not order.get("points_refunded"):
-            earned = (int(order.get("pay_total")
-                          or order.get("manual_total") or 0)
-                      - int(order.get("pay_fee") or 0)
-                      - int(order.get("balance_refunded") or 0)) // POINTS_EARN_DIVISOR
-            earned = max(0, earned)
-            if earned > 0:
-                _add_points(buyer, earned)
-            order["points_awarded"] = True
-            order["points_earned"] = earned
-        save_one_order(order)
-    except Exception as e:
-        log("poin: hook done gagal %s" % e)
-
-
-def _points_on_order_refunded(order):
-    """Order done yang lalu di-refund penuh: kembalikan poin yang
-    dipakai + tarik poin yang didapat order itu. Dipanggil dari
-    _refund_balance_order_terminal."""
-    try:
-        if not order.get("points_deducted") and not order.get("points_awarded"):
-            return
-        buyer = order.get("buyer_chat_id")
-        if not buyer:
-            return
-        if order.get("points_deducted") and not order.get("points_refunded"):
-            _add_points(buyer, int(order.get("points_used") or 0))
-            order["points_refunded"] = True
-        if order.get("points_awarded"):
-            _deduct_points(buyer, int(order.get("points_earned") or 0))
-            order["points_awarded"] = False
-        save_one_order(order)
-    except Exception as e:
-        log("poin: hook refund gagal %s" % e)
 
 
 # ---------- LANGGANAN OTOMATIS (Sendy, 7 Des 2026) ----------
@@ -9817,10 +8674,9 @@ def _subscription_fire(sub, now):
                                 "dur": _dur_map.get(pid) or "7",
                                 "tipe": sub.get("tipe") or "otomatis"})
         # S2: tagihan dihitung SETELAH draf direset (dulu SEBELUM —
-        # voucher draf lama ikut terhitung, tampil Rp39.000 padahal
-        # tagihan sebenarnya Rp43.500). Draf langganan menandai
-        # skip kupon/voucher (S-B2), jadi harga di sini = Promo
-        # Setia / list + topup tier lama.
+        # draf lama ikut terhitung, tampil Rp39.000 padahal
+        # tagihan sebenarnya Rp43.500). Harga di sini = harga list
+        # + topup tier lama (diskon lama dihapus 9 Des 2026).
         expected = _subscription_expected_charge(buyer, pid, qty, product)
         if get_user_balance(buyer) < expected:
             return _skip("saldo kamu kurang (%s, butuh %s)."
@@ -9830,10 +8686,9 @@ def _subscription_fire(sub, now):
         # dompet (aliran PO yang sudah ada); kalau stok cukup, order biasa.
         # show_payment=False: layar pilih bayar tidak ditampilkan — order
         # langsung dibayar dari saldo di bawah.
-        # skip_coupon=True (S-B2/R4): langganan hanya Promo Setia/list —
-        # kupon referral + voucher TIDAK dipakai perpanjangan otomatis.
+        # Langganan: harga list (diskon lama dihapus 9 Des 2026).
         created = create_order_and_show_qris(
-            buyer, username, is_po=True, show_payment=False, skip_coupon=True)
+            buyer, username, is_po=True, show_payment=False)
         if not created or created.get("status") != "awaiting_payment_choice":
             # Gerbang di create_order gagal (pesan penjelas sudah dikirim
             # di sana, mis. produk dijeda / stok habis tanpa PO).
@@ -10130,29 +8985,10 @@ def sell_price_for_user(product_id, quantity, chat_id):
             and promo10_is_new(chat_id)):
         _promo = (PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD)
         return _promo.get(product_id, tier_sell_price(product_id, tier))
-    # Referral Model C (Sendy, 7 Des 2026): kupon 15% pemberi menang
-    # atas diskon 10% teman baru (15% > 10%); keduanya SETELAH promo
-    # 10 pcs dan SEBELUM Promo Setia (kupon tidak ditumpuk dengan
-    # Promo Setia — kupon yang dipakai, bukan 10% + 15%).
-    _ref_kind = referral_price_kind(product_id, quantity, chat_id)
-    if _ref_kind == "coupon":
-        return referral_coupon_price(product_id, tier)
-    # Voucher umum (Sendy, 7 Des 2026): SETELAH kupon referral
-    # (kupon menang) dan SEBELUM diskon teman referral / Promo Setia.
-    # Tidak ditumpuk dengan diskon lain.
-    _vcode = voucher_price_kind(product_id, quantity, chat_id)
-    if _vcode:
-        _v = _voucher_by_code(_vcode) or {}
-        return voucher_price(product_id, tier,
-                             int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
-    if _ref_kind == "friend":
-        return repeat_buyer_price(product_id, tier)
-    # Promo Setia (Sendy, 7 Des 2026): pembeli lama (pernah ada order
-    # done) dapat hemat 10% tiap pembelian ulang, min qty 20. Cabang
-    # ini SETELAH promo 10 pcs supaya @modularbase qty 10 tetap dapat
-    # harga promo 10 pcs, bukan harga repeat buyer.
-    if repeat_buyer_applies(product_id, quantity, chat_id):
-        return repeat_buyer_price(product_id, tier)
+    # Diskon lama (Promo Setia 10%, referral Model C, voucher umum)
+    # DIHAPUS 9 Des 2026 atas kata Sendy (target untung bersih
+    # minimal Rp50.000 per Rp100.000 modal): harga jual = harga tier.
+    # Promo 10 pcs di atas tetap jalan.
     return tier_sell_price(product_id, tier)
 
 
@@ -10338,22 +9174,16 @@ def show_saldo(chat_id, message=None):
     QRIS Otomatis Karuhun, saldo yang masuk = nominal yang dipilih
     (kode unik 1-99 rupiah masuk ShopeePay, bukan bagian saldo)."""
     bal = get_user_balance(chat_id)
-    pts = get_user_points(chat_id)
     text = ("💰 Saldo Saya\n"
             "\n"
             "Saldo kamu: %s\n"
-            "⭐ Poin kamu: %s poin (bisa ditukar %s)\n"
             "\n"
             "Saldo dipakai untuk bayar order (pilih \"Bayar pakai Saldo\"\n"
             "di layar pilih bayar) dan menerima refund otomatis kalau\n"
             "order yang dibayar pakai saldo gagal di supplier.\n"
-            "Poin didapat tiap order selesai (1%% dari total bayar) dan "
-            "bisa dipakai potong harga di layar bayar (100 poin = Rp1.000).\n"
             "\n"
             "Pilih nominal top up di bawah, scan QRIS-nya, saldo masuk\n"
-            "otomatis begitu bayar." % (
-                rp(bal), fmt_n(pts),
-                rp(pts // POINTS_PER_DISCOUNT * POINTS_DISCOUNT_RP)))
+                "otomatis begitu bayar." % rp(bal))
     rows = [[("➕ Top Up %s" % rp(a), "topup:%s" % a, "success")]
             for a in TOPUP_AMOUNTS]
     rows.append([("◈ Order", "order", "primary")])
@@ -10384,31 +9214,6 @@ def show_account(chat_id, message=None):
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
-# Layar 🎁 Ajak Teman (Program Referral Model C, Sendy 7 Des 2026):
-# kode + link referral pengguna + tombol salin (pola tombol salin sama
-# seperti "📋 Salin Nominal" di layar bayar — copy_text Bot API 7.0+,
-# satu-satunya cara salin satu ketuk di HP Android). Teks persis
-# rancangan (drafts/referral_program_design.md bagian 5).
-REFERRAL_SCREEN_TEXT = (
-    "🎁 Ajak Teman, Dapat Hadiah\n"
-    "\n"
-    "Bagikan kode referral kamu ke teman. Temanmu hemat 10%% di order "
-    "pertamanya (min. 20 akun), kamu dapat kupon hemat 15%% buat order "
-    "berikutnya begitu order pertama temanmu selesai.\n"
-    "\n"
-    "Kode kamu: %s\n"
-    "Link kamu: https://t.me/Bahangarapan_bot?start=ref_%s")
-
-
-def show_referral_screen(chat_id, message=None):
-    """Layar 🎁 Ajak Teman: kode + link referral + tombol salin."""
-    code = buat_kode_referral(chat_id)
-    text = REFERRAL_SCREEN_TEXT % (code, code)
-    rows = [[("📋 Salin Kode", code, "copy")],
-            [("« Kembali", "menu", "primary")]]
-    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
-
-
 # ---------------- Layar 🔁 Langganan (Sendy, 7 Des 2026) ----------------
 
 def show_subscriptions(chat_id, message=None):
@@ -10422,7 +9227,7 @@ def show_subscriptions(chat_id, message=None):
              "perlu order manual lagi.",
              "",
              "✅ Order ulang otomatis tiap 1/3/7 hari, email baru tiap siklus",
-             "💰 Bayar dari saldo, harga Promo Setia berlaku",
+             "💰 Bayar dari saldo, harga normal berlaku",
              "⏸ Saldo kurang, siklus dilewati dan dicoba lagi berikutnya",
              "❌ Bisa dibatalkan kapan saja",
              ""]
@@ -10501,8 +9306,6 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
-# ---------------- Layar 🎟️ Voucher admin (Sendy, 7 Des 2026) ----------------
-
 # ---------- VOTING (Sendy, 7 Des 2026) ----------
 # Alur admin: /vote atau /admin -> Buat Voting -> ketik pertanyaan ->
 # ketik pilihan satu-satu (min 2, maks 5) -> Selesai -> preview ->
@@ -10525,7 +9328,7 @@ def _load_votes():
 
 
 def _save_votes(data):
-    # Pola yang sama seperti _save_vouchers: guard + rotasi .bak
+    # Pola yang sama seperti penyimpanan data lain: guard + rotasi .bak
     # dibungkus DATA_LOCK, supaya dua tulisan bersamaan tidak saling
     # menimpa suara.
     with DATA_LOCK:
@@ -11069,32 +9872,6 @@ def testi_delete(chat_id, testi_id, message=None):
     return True
 
 
-def show_voucher_admin(chat_id, message=None):
-    """Layar admin: daftar voucher + buat/hapus."""
-    data = _load_vouchers()
-    lines = ["🎟️ Voucher Umum",
-             "",
-             "Kode diskon untuk pengguna baru (belum pernah order "
-             "selesai). Satu pemakaian per pengguna, tidak ditumpuk "
-             "dengan diskon lain.",
-             ""]
-    rows = []
-    if not data.get("vouchers"):
-        lines.append("Belum ada voucher.")
-    for v in data.get("vouchers") or []:
-        _max = v.get("max_uses") or 0
-        lines.append("• %s — hemat %s%%, min %s akun, sampai %s, dipakai %s/%s, %s" % (
-            v.get("code"), v.get("pct"), v.get("min_qty"),
-            wib_str("%d %b %Y", v.get("expires_at") or 0),
-            v.get("uses") or 0, "tanpa batas" if not _max else _max,
-            v.get("status")))
-        rows.append([("🗑 Hapus %s" % v.get("code"),
-                      "voucher:del:%s" % v.get("code"), "danger")])
-    rows.append([("➕ Buat Voucher", "voucher:new", "success")])
-    rows.append([("« Kembali ke Panel Admin", "admin_panel", "primary")])
-    edit_nav(chat_id, message, "\n".join(lines), reply_markup=inline_keyboard(rows))
-
-
 # S&K carousel 5 pages, in the supplier order, with the supplier texts.
 # No member ranking system: that is the supplier loyalty program, not used
 # in this store. No renewal mention anywhere (see header docstring).
@@ -11427,15 +10204,11 @@ def show_admin_panel(chat_id):
                 fmt_n((ytb or {}).get("stock") or 0),
                 fmt_n((hot or {}).get("stock") or 0),
                 len(pending), manual_status, _prov_name, n_users))
-    # Referral Model C (Sendy, 7 Des 2026): statistik + peringatan
-    # perujuk >10 referral/7 hari, di layar admin saja.
     _ch = get_channel_id()
     text += "\nChannel toko: %s" % _ch
-    text += _referral_admin_line()
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("💰 Cadangan Dompet", "admin_wallet"), ("📈 Keuntungan Bersih", "admin_profit")],
-        [("🎟️ Voucher", "voucher:admin", "primary")],
         [("🗳 Buat Voting", "vote:new", "primary"),
          ("📊 Hasil Voting", "vote:results", "primary")],
         [("📢 Set Channel", "channel:set", "primary")],
@@ -11594,14 +10367,11 @@ def admin_log(chat_id):
 # order with balance. Every Rp of wallet spent consumes reseller modal;
 # the required reserve = the sum of each user's worst-case modal
 # equivalent (per tier, Sendy 6 Dec 2026): the largest modal/paid ratio
-# is old-tier Hotmail kupon 15% 800/946 = 84.6%; new-tier 1 Hari kupon
-# 15% 150/200 = 75.0% (lihat _wallet_worst_modal_paid_pair). YouTube B
+# is old-tier Hotmail 800/1106 = 72.3%; new-tier GXP 1000/1350 = 74.1%
+# (lihat _wallet_worst_modal_paid_pair). YouTube B
 # is excluded (maintenance, not sold). The equivalent is computed per
 # user, rounded up, without floats. This screen only reads data — it
 # never touches the order/pay flow.
-# Audit mendalam kedua 7 Des 2026, S6: daya beli pengguna = saldo +
-# nilai tukar poinnya (100 poin = Rp1.000) — saldo + poin bisa
-# dibelanjakan bersama sampai tagihan mendekati Rp0.
 WALLET_RESERVE_WARN_COOLDOWN = 3600
 _LAST_WALLET_RESERVE_WARN_AT = [0]
 
@@ -11611,10 +10381,10 @@ def _paid_price_per_account(pid, tier):
     sell price + 7% topup fee on modal for the old tier; new tier has
     no fee. GXP uses the PROMO price (the wallet-reserve worst case).
     Audit mendalam 7 Des 2026, F1: pakai harga MINIMUM yang mungkin
-    dibayar (list, promo 10 pcs, Promo Setia 10%, kupon referral 15%)
-    — cadangan dompet harus menutup kasus terburuk, bukan harga list.
-    Sebelumnya kupon 15% Hotmail lama (dibayar 946) tidak terhitung
-    dan saldo wajib diremehkan sampai ~17%."""
+    dibayar (list, promo 10 pcs) — cadangan dompet harus menutup
+    kasus terburuk, bukan harga list. Diskon lama (Promo Setia 10%,
+    kupon referral 15%) dihapus 9 Des 2026, jadi tidak lagi jadi
+    kandidat minimum."""
     if pid == "gxp_gpy":
         base = GXP_PROMO_PRICE
     else:
@@ -11623,10 +10393,6 @@ def _paid_price_per_account(pid, tier):
             _promo = PROMO10_PRICE if tier == "new" else PROMO10_PRICE_OLD
             if pid in _promo:
                 _candidates.append(_promo[pid])
-        if pid in REPEAT_PRODUCTS:
-            _candidates.append(repeat_buyer_price(pid, tier))
-        if pid in REFERRAL_PRODUCTS:
-            _candidates.append(referral_coupon_price(pid, tier))
         _candidates = [c for c in _candidates if c]
         base = min(_candidates) if _candidates else 0
     if base is None or base <= 0:
@@ -11638,8 +10404,9 @@ def _paid_price_per_account(pid, tier):
 
 def _wallet_worst_modal_paid_pair(tier):
     """Worst (modal, paid) product pair for this tier's wallet reserve:
-    the largest modal/paid ratio. Old tier: Hotmail kupon 15% 800/946
-    = 84.6%. New tier: 1 Hari kupon 15% 150/200 = 75.0%."""
+    the largest modal/paid ratio. Old tier: Hotmail 800/1106 = 72.3%.
+    New tier: GXP 1000/1350 = 74.1% (diskon lama dihapus 9 Des 2026,
+    jadi kupon 15% tidak lagi jadi kasus terburuk)."""
     best_modal, best_paid = 0, 1
     for pid, modal in MODAL_PER_ACCOUNT.items():
         if pid == "youtube_b_35d":
@@ -11664,14 +10431,10 @@ def _wallet_modal_equivalent(balance, tier):
 
 
 def _wallet_spending_power(cid, bal):
-    """Daya beli efektif pengguna: saldo + nilai tukar poinnya.
-    Audit mendalam kedua 7 Des 2026, S6: cadangan dompet dulu hanya
-    menghitung saldo — padahal poin bisa dipakai bersama saldo sampai
-    tagihan mendekati Rp0, jadi cadangan bisa kurang puluhan ribu
-    per pengguna (saldo Rp1.000 + poin Rp119.000 bisa membeli modal
-    Rp75.000)."""
-    pts = get_user_points(cid)
-    return int(bal) + (int(pts) // POINTS_PER_DISCOUNT) * POINTS_DISCOUNT_RP
+    """Daya beli efektif pengguna = saldo dompetnya.
+    Poin loyalitas dihapus 9 Des 2026, jadi tidak ada lagi
+    nilai tukar poin di sini."""
+    return int(bal)
 
 
 def _wallet_reserve_required_entries(entries):
@@ -12797,24 +11560,6 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, is_new_user=None, po_mode=False
             and is_new_user):
         lines.append(PROMO10_LINE)
         _promo_shown = True
-    # Referral Model C (Sendy, 7 Des 2026): baris promo referral HANYA
-    # tampil kalau harga referral benar-benar berlaku untuk order ini —
-    # gerbang yang sama seperti sell_price_for_user (helper
-    # referral_price_kind, jangan hitung ulang). Kupon 15% menang atas
-    # Promo Setia, jadi barisnya saling lepas: kupon -> baris kupon,
-    # teman baru -> baris teman, kalau tidak ada keduanya -> baris
-    # Promo Setia.
-    _ref_kind = referral_price_kind(product_id, qty, chat_id)
-    _vcode = voucher_price_kind(product_id, qty, chat_id)
-    if _ref_kind == "coupon":
-        lines.append(REFERRAL_COUPON_LINE)
-    elif _vcode:
-        _v = _voucher_by_code(_vcode) or {}
-        lines.append(VOUCHER_LINE % int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
-    elif _ref_kind == "friend":
-        lines.append(REFERRAL_FRIEND_LINE)
-    elif repeat_buyer_applies(product_id, qty, chat_id):
-        lines.append(REPEAT_LINE)
     if is_paused(product_id):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if product_id == "youtube_b_35d" or not avail:
@@ -13293,14 +12038,6 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
                    else "🔔 Kabari saya kalau ready")
         rows.insert(len(rows) - 1,
                     [(_nlabel, "notify:%s" % _po_pid, "primary")])
-    # Voucher umum (Sendy, 7 Des 2026): tombol masukkan kode, hanya
-    # untuk pengguna baru (voucher memang hanya untuk mereka) dan
-    # produk yang ikut voucher. Kode yang sudah dimasukkan tetap
-    # tampil (tap untuk ganti).
-    if product_id in VOUCHER_PRODUCTS and not has_completed_order(chat_id):
-        _vc = draft.get("voucher_code")
-        _vlabel = ("🎟️ Voucher %s ✓" % _vc) if _vc else "🎟️ Pakai Voucher"
-        rows.insert(len(rows) - 2, [(_vlabel, "voucher:enter", "primary")])
     # Baris 35 Hari hanya untuk workspace YouTube B; supplier tidak
     # menampilkannya di ringkasan Regular. Disisipkan setelah baris
     # durasi, sebelum judul TIPE.
@@ -13312,15 +12049,8 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # jadi durasi default. Baris hemat 💡 di atas juga DIHAPUS 5 Des
     # 2026 atas kata Sendy; pesan tawaran setelah terkirim tetap ada.)
     kb = inline_keyboard(rows)
-    # Voucher umum (Sendy, 7 Des 2026): draf ditulis ulang di sini,
-    # jadi kode voucher yang sudah dimasukkan harus ikut dibawa
-    # (kalau masih berlaku untuk pilihan ini) — kalau tidak, harga
-    # voucher hilang begitu pembeli ganti jumlah/durasi/tipe.
     _draft = {"product": product_id, "quantity": qty,
               "tipe": tipe, "dur": dur}
-    _vc = draft.get("voucher_code")
-    if _vc and voucher_applies(_vc, product_id, qty, chat_id):
-        _draft["voucher_code"] = _vc
     set_state(chat_id, draft=_draft)
     edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
@@ -13347,22 +12077,6 @@ def hotmail_summary_text(chat_id, qty):
              "✦ Harga Satuan: %s" % rp(sell_each),
              "✦ Total Produk: %s" % rp(_total_bayar),
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
-    # Audit mendalam kedua 7 Des 2026, R3: baris diskon yang sama
-    # seperti ringkasan Regular (kupon -> voucher -> teman ->
-    # Promo Setia) — dulu hanya voucher yang tampil, padahal harga
-    # sudah didiskon kupon/teman/Setia, jadi pembeli tidak tahu
-    # diskonnya terpakai.
-    _ref_kind = referral_price_kind("hotmail", qty, chat_id)
-    _vcode = voucher_price_kind("hotmail", qty, chat_id)
-    if _ref_kind == "coupon":
-        lines.append(REFERRAL_COUPON_LINE)
-    elif _vcode:
-        _v = _voucher_by_code(_vcode) or {}
-        lines.append(VOUCHER_LINE % int(_v.get("pct") or VOUCHER_DEFAULT_PCT))
-    elif _ref_kind == "friend":
-        lines.append(REFERRAL_FRIEND_LINE)
-    elif repeat_buyer_applies("hotmail", qty, chat_id):
-        lines.append(REPEAT_LINE)
     if is_paused("hotmail"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if not avail or (stock or 0) < qty:
@@ -13420,21 +12134,8 @@ def show_hotmail_order(chat_id, qty=None, message=None):
     rows = [qrow,
             [("◈ Jumlah Lain (min 200)", "ohqty_custom", "primary")],
             [("✦ Bayar", "bayar", "success"), ("« Kembali", "order", "primary")]]
-    # Voucher umum (Sendy, 7 Des 2026): tombol masukkan kode, hanya
-    # untuk pengguna baru (voucher memang hanya untuk mereka).
-    if not has_completed_order(chat_id):
-        _vc = draft.get("voucher_code")
-        _vlabel = ("🎟️ Voucher %s ✓" % _vc) if _vc else "🎟️ Pakai Voucher"
-        rows.insert(len(rows) - 1, [(_vlabel, "voucher:enter", "primary")])
     kb = inline_keyboard(rows)
-    # Voucher umum (Sendy, 7 Des 2026): draf ditulis ulang di sini,
-    # jadi kode voucher yang sudah dimasukkan harus ikut dibawa
-    # (kalau masih berlaku) — kalau tidak, harga voucher hilang
-    # begitu pembeli ganti jumlah.
     _draft = {"product": "hotmail", "quantity": qty, "tipe": "urut"}
-    _vc = draft.get("voucher_code")
-    if _vc and voucher_applies(_vc, "hotmail", qty, chat_id):
-        _draft["voucher_code"] = _vc
     set_state(chat_id, draft=_draft)
     edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
@@ -13523,8 +12224,6 @@ def show_gxp_order(chat_id, qty=None, message=None):
     edit_nav(chat_id, message, text, kb, parse_mode="HTML")
 
 
-
-
 # Jeda QRIS Manual HARIAN (Sendy, 30 Nov 2026 08:03 WIB): QRIS Manual
 # dijeda SETIAP HARI jam 07:00-15:00 WIB, aktif 15:00-07:00 WIB.
 # (Sebelumnya jeda sekali 30 Nov 07:35-15:00 WIB; diubah jadi harian.)
@@ -13600,31 +12299,6 @@ def show_payment_choice(chat_id, order, orders):
                          "Saldo kurang %s untuk bayar pakai saldo. Top up dulu, atau bayar QRIS.\n\n" % (
                              rp(_bal), rp(max(0, _charge - _bal))))
         topup_row = [("💰 Top Up Saldo", "saldo", "primary")]
-    # Poin loyalitas (Sendy, 7 Des 2026): kalau poin >= 100, tampilkan
-    # tombol pakai poin (kelipatan 100, maksimal sebesar total order).
-    # Kalau poin sudah dipakai order ini, tampilkan yang dipakai +
-    # tombol batal pakai poin. Poin baru dipotong saat order done,
-    # bukan saat tombol ditekan (order batal/kedaluwarsa tidak
-    # menghabiskan poin). Tampilan saldo memakai poin TERSEDIA
-    # (dikurangi reservasi order lain) supaya tidak menjanjikan poin
-    # yang sudah dipesan order lain.
-    _pts = _points_available(chat_id)
-    _pts_used = int(order.get("points_used") or 0)
-    _pts_discount = int(order.get("points_discount") or 0)
-    points_block = ""
-    points_row = None
-    points_off_row = None
-    if _pts_used:
-        points_block = ("🎁 Poin dipakai: %s poin (hemat %s)\n\n" % (
-            fmt_n(_pts_used), rp(_pts_discount)))
-        points_off_row = [("❌ Batal Pakai Poin", "pay:points:off:%s" % order_id, "danger")]
-    elif _pts >= POINTS_PER_DISCOUNT:
-        _d, _need = _points_redeemable(
-            _pts, _charge, int(order.get("modal_total") or 0))
-        if _d > 0:
-            points_block = ("⭐ Poin kamu: %s poin (bisa hemat %s di order ini)\n\n" % (
-                fmt_n(_pts), rp(_d)))
-            points_row = [("🎁 Pakai Poin — hemat %s" % rp(_d), "pay:points:%s" % order_id, "primary")]
     # Pre-Order Regular (Sendy, 6 Des 2026): teks persis draf desain.
     _po_block = ""
     if order.get("is_po"):
@@ -13635,16 +12309,12 @@ def show_payment_choice(chat_id, order, orders):
             "Pesanan: %s\n"
             "Produk: %s - %s akun%s\n"
             "\n"
-            "%s%s%s%s%s" % (
+            "%s%s%s%s" % (
                 order_id, order.get("product_name"), order.get("quantity"), _po_block,
-                balance_block, points_block, auto_block, manual_block, crypto_line))
+                balance_block, auto_block, manual_block, crypto_line))
     rows = []
     if balance_row:
         rows.append(balance_row)
-    if points_off_row:
-        rows.append(points_off_row)
-    if points_row:
-        rows.append(points_row)
     rows.append(auto_row)
     if topup_row:
         rows.append(topup_row)
@@ -14638,19 +13308,11 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     (beli langsung kalau stok ada, PO kalau habis). show_payment=False
     (langganan otomatis, Sendy 7 Des 2026): order langsung dibayar
     dari saldo oleh pemanggil, layar pilih bayar tidak ditampilkan.
-    skip_coupon=True (langganan): kupon referral + voucher umum TIDAK
-    dipakai order ini (hanya Promo Setia / harga list) — kupon 15%
-    jangan habis diam-diam di perpanjangan otomatis. Balik dict order
-    yang dibuat, atau None kalau order tidak jadi dibuat."""
+    skip_coupon: DIABAIKAN (dulu langganan melewatkan kupon/voucher;
+    diskon lama dihapus 9 Des 2026, jadi tidak ada lagi yang
+    dilewatkan). Balik dict order yang dibuat, atau None kalau
+    order tidak jadi dibuat."""
     draft = get_state(chat_id).get("draft") or {}
-    if skip_coupon:
-        # Tandai di draf supaya referral_price_kind / voucher_price_kind
-        # (yang dibaca sell_price_for_user + _reprice) melewatkan
-        # kupon + voucher untuk order ini saja.
-        draft = dict(draft)
-        draft["skip_coupon"] = True
-        draft["skip_voucher"] = True
-        set_state(chat_id, draft=draft)
     product_id = draft.get("product")
     quantity = draft.get("quantity")
     if not product_id or not quantity:
@@ -14910,22 +13572,6 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         pay_total, pay_fee = net_target, 0
     else:
         pay_total, pay_fee = ipaymu_gross_up(net_target)
-    # Referral Model C (Sendy, 7 Des 2026): tandai cabang harga referral
-    # yang dipakai order ini (helper yang sama seperti
-    # sell_price_for_user, jangan hitung ulang). Kupon dicatat supaya
-    # bisa ditandai dipakai saat order done / dilepas saat order gagal;
-    # diskon teman baru dicatat supaya diskon itu tidak dipakai dua
-    # kali di order yang selesai.
-    _ref_kind = referral_price_kind(product_id, quantity, chat_id)
-    _coupon_id = None
-    if _ref_kind == "coupon":
-        _c = kupon_aktif(chat_id)
-        if _c is not None:
-            _coupon_id = _c.get("id")
-    # Voucher umum (Sendy, 7 Des 2026): bekukan kode yang dipakai
-    # order ini (harga sudah dihitung lewat sell_price_for_user di
-    # atas). Pemakaian dihitung saat order done, bukan sekarang.
-    _voucher_code = voucher_price_kind(product_id, quantity, chat_id)
     order_id = new_order_id()
     order = {
         "order_id": order_id, "buyer_chat_id": chat_id,
@@ -14937,10 +13583,6 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         "topup_cost": topup_cost, "manual_total": net_target,
         "pay_total": pay_total, "pay_fee": pay_fee,
         "price_tier": _tier,
-        "coupon_id": _coupon_id,
-        "referral_friend_discount": bool(_ref_kind == "friend"),
-        "voucher_code": _voucher_code,
-        "voucher_discount": bool(_voucher_code),
         "domain": prefs.get("domain") or "otomatis",
         "req_password": prefs.get("password") or "",
         "tipe": _order_tipe,
@@ -14953,32 +13595,6 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     }
     orders.append(order)
     save_orders(orders)
-    if _coupon_id:
-        # Reservasi kupon untuk order ini (satu kupon per order).
-        # Audit mendalam 7 Des 2026, F3: kalau reservasi gagal
-        # (kupon sudah dipakai order lain di antara hitung harga dan
-        # simpan), JANGAN biarkan order tetap memakai harga kupon
-        # tanpa kupon terpakai. Hitung ulang harga ke cabang
-        # berikutnya SEBELUM layar bayar tampil.
-        if not _referral_reserve_coupon(_coupon_id, order_id):
-            log("referral: kupon %s gagal direservasi untuk order %s, "
-                "harga dihitung ulang tanpa kupon" % (_coupon_id, order_id))
-            order["coupon_id"] = None
-            _reprice_order_without_coupon(order)
-            save_orders(orders)
-    if _voucher_code:
-        # Audit mendalam kedua 7 Des 2026, #3: reservasi voucher
-        # untuk order ini (satu pemakaian per pengguna, kuota
-        # max_uses). Kalau gagal (kuota habis di antara hitung harga
-        # dan simpan), hitung ulang harga tanpa voucher — pola yang
-        # sama seperti kupon di atas.
-        if not _voucher_reserve(_voucher_code, order_id, chat_id):
-            log("voucher: %s gagal direservasi untuk order %s, "
-                "harga dihitung ulang tanpa voucher" % (_voucher_code, order_id))
-            order["voucher_code"] = None
-            order["voucher_discount"] = False
-            _reprice_order_without_coupon(order)
-            save_orders(orders)
     clear_state(chat_id)
     # Pembeli pilih cara bayar (keputusan Sendy 29 Nov 2026, kedua
     # fitur tetap nyala): QRIS Otomatis (dinamis, cepat, total sudah
@@ -15268,9 +13884,8 @@ def deliver_accounts(order):
                              len(accounts)))
         return False
     send_message(chat_id,
-                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar.\n\n%s\n\n%s" % (
-                     dur if dur else "-", DELIVERY_GUIDE_TEXT,
-                     REFERRAL_DELIVERY_LINE),
+                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar.\n\n%s" % (
+                     dur if dur else "-", DELIVERY_GUIDE_TEXT),
                  reply_markup=inline_keyboard([
                      [("👁 Lihat Email Saja", "emails:%s" % order["order_id"], "primary")],
                      [("🔄 Beli Lagi", "reorder:%s" % order["order_id"], "success")],
@@ -15279,13 +13894,6 @@ def deliver_accounts(order):
     # Upsell 7 Hari (Sendy 4 Des 2026): satu pesan tawaran setelah
     # akun 1 Hari terkirim (hanya regular_1d, sekali per order).
     _send_upsell_7d_after_delivery(order)
-    # Referral Model C (Sendy, 7 Des 2026): order pertama teman
-    # selesai (akun terkirim) -> referral done + kupon terbit.
-    _referral_on_order_delivered(order)
-    # Voucher umum + poin loyalitas (Sendy, 7 Des 2026): order done
-    # -> hitung 1 pemakaian voucher + beri/potong poin (idempotent).
-    _voucher_on_order_delivered(order)
-    _points_on_order_done(order)
     return True
 
 
@@ -16387,60 +14995,6 @@ def handle_input_state(chat_id, username, text):
             show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
                               tipe=draft.get("tipe") or "otomatis")
         return True
-    if state == "voucher":
-        # Voucher umum (Sendy, 7 Des 2026): pembeli ketik kode di layar
-        # order. Kode disimpan di draf kalau berlaku untuk pilihan
-        # saat ini (produk + jumlah); kalau tidak, pesan gagal dan
-        # input tetap menunggu (pola yang sama seperti input jumlah:
-        # salah -> ketik lagi).
-        draft = get_state(chat_id).get("draft") or {}
-        code = text.strip().upper()
-        product_id = draft.get("product")
-        qty = draft.get("quantity") or 0
-        if not product_id or not qty:
-            send_message(chat_id, "Pilih paket dulu dari Beli Gsuite.")
-            return True
-        if not voucher_applies(code, product_id, qty, chat_id):
-            send_message(chat_id,
-                         "Kode voucher tidak ditemukan atau sudah tidak berlaku "
-                         "untuk order ini (hanya pengguna baru, min %s akun). "
-                         "Ketik kode lain, atau /start untuk kembali." % VOUCHER_DEFAULT_MIN_QTY)
-            return True
-        draft["voucher_code"] = code
-        clear_state(chat_id)
-        set_state(chat_id, draft=draft)
-        if product_id == "hotmail":
-            show_hotmail_order(chat_id, qty=qty)
-        else:
-            show_gsuite_order(chat_id, qty=qty, dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "otomatis")
-        return True
-    if state == "voucher_create":
-        # Admin buat voucher: satu baris "KODE [persen] [min] [hari]
-        # [maks]" — yang kosong pakai default (10%, min 20, 30 hari,
-        # tanpa batas pemakaian). Salah ketik -> pesan cara pakai dan
-        # input tetap menunggu.
-        parts = text.strip().split()
-        if not parts:
-            send_message(chat_id,
-                         "Pakai: KODE [persen] [min] [hari] [maks]\n"
-                         "Contoh: HEMAT10 10 20 30 100\n"
-                         "Yang kosong pakai default: hemat 10%, min 20 akun, "
-                         "berlaku 30 hari, tanpa batas pemakaian.")
-            return True
-        code = parts[0].upper()
-        pct = parts[1] if len(parts) > 1 else VOUCHER_DEFAULT_PCT
-        min_qty = parts[2] if len(parts) > 2 else VOUCHER_DEFAULT_MIN_QTY
-        days = parts[3] if len(parts) > 3 else VOUCHER_DEFAULT_DAYS
-        max_uses = parts[4] if len(parts) > 4 else 0
-        voucher, note = voucher_create(chat_id, code, pct, min_qty, days, max_uses)
-        if voucher is None:
-            send_message(chat_id, note + "\nKetik lagi dengan format yang benar.")
-            return True
-        clear_state(chat_id)
-        send_message(chat_id, "✅ " + note)
-        show_voucher_admin(chat_id)
-        return True
     if state == "vote_question":
         # Admin buat voting: pertanyaan dulu, lalu pilihan satu-satu.
         q = text.strip()
@@ -16568,14 +15122,6 @@ def handle_message(msg):
             # Deep link GXP dari website (Sendy 5 Des 2026, push GXP):
             # langsung layar intro GXP.
             show_gxp_intro(chat_id)
-            return
-        if _payload.startswith("ref_"):
-            # Deep link referral (Model C, Sendy 7 Des 2026): catat
-            # pengguna baru ini (diam-diam kalau kode tidak valid /
-            # kode sendiri / sudah pernah order / sudah pakai kode
-            # lain), lalu tampilkan menu biasa.
-            catat_referral(chat_id, _payload[4:].upper())
-            show_menu(chat_id, username)
             return
         show_menu(chat_id, username)
         return
@@ -16808,9 +15354,6 @@ def handle_callback(query):
         return
     if data == "saldo":
         show_saldo(chat_id, message=msg)
-        return
-    if data == "referral":
-        show_referral_screen(chat_id, message=msg)
         return
     if data == "account":
         # Menu Akun Saya (perapihan beranda, Sendy 7 Des 2026 22:00 WIB).
@@ -17473,19 +16016,6 @@ def handle_callback(query):
                                  "at": int(time.time())})
                 order["karuhun_old_tokens"] = old_list[-3:]
             order["karuhun_regen_count"] = int(order.get("karuhun_regen_count") or 0) + 1
-            # Audit mendalam 7 Des 2026, F4: order ini memakai kupon
-            # referral (coupon_id). Saat order kedaluwarsa, kupon
-            # dilepas (expired_karuhun = terminal) supaya bisa dipakai
-            # order lain. Regen harus memesan ulang kuponnya; kalau
-            # sudah dipakai order lain, harga order ini dihitung ulang
-            # ke cabang berikutnya (jangan biarkan diskon 15% tanpa
-            # kupon yang terpakai).
-            if order.get("coupon_id"):
-                if not _referral_reserve_coupon(order["coupon_id"], order_id):
-                    log("referral: kupon %s tidak bisa dipesan ulang "
-                        "untuk regen order %s, harga dihitung ulang"
-                        % (order.get("coupon_id"), order_id))
-                    _reprice_order_without_coupon(order)
             save_orders(orders)
             if show_dynamic_qris(chat_id, order, orders):
                 return
@@ -17869,139 +16399,6 @@ def handle_callback(query):
                          [("Ya, batalkan", "sub:cancel_yes:%s" % sid, "danger")],
                          [("Tidak, tetap jalan", "sub:cancel_no:%s" % sid, "primary")],
                      ]))
-        return
-    if data == "voucher:enter":
-        set_state(chat_id, input_state="voucher")
-        send_message(chat_id,
-                     "🎟️ Pakai Voucher\n\nKetik kode voucher kamu (huruf besar, contoh: HEMAT10).")
-        return
-    if data == "voucher:admin":
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa kelola voucher.")
-            return
-        show_voucher_admin(chat_id, message=msg)
-        return
-    if data == "voucher:new":
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa buat voucher.")
-            return
-        set_state(chat_id, input_state="voucher_create")
-        send_message(chat_id,
-                     "🎟️ Buat Voucher\n\nKetik: KODE [persen] [min] [hari] [maks]\n"
-                     "Contoh: HEMAT10 10 20 30 100\n"
-                     "Yang kosong pakai default: hemat 10%, min 20 akun, "
-                     "berlaku 30 hari, tanpa batas pemakaian.\n"
-                     "Persen maksimal 15% (jaga profit).")
-        return
-    # (voucher:del_yes/no dicek SEBELUM voucher:del: — awalan
-    # "voucher:del:" juga cocok dengan "voucher:del_yes:".)
-    if data.startswith("voucher:del_yes:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa hapus voucher.")
-            return
-        code = data.split(":", 2)[2].upper()
-        _vdata = _load_vouchers()
-        _before = len(_vdata.get("vouchers") or [])
-        _vdata["vouchers"] = [v for v in _vdata.get("vouchers") or []
-                              if str(v.get("code") or "").upper() != code]
-        if len(_vdata["vouchers"]) < _before:
-            _save_vouchers(_vdata)
-            # JANGAN hapus pesan konfirmasi: layar daftar di bawah
-            # mengedit pesan ini jadi daftar terbaru (edit pesan yang
-            # sudah dihapus gagal diam-diam dan daftar tidak refresh).
-            send_message(chat_id, "Voucher %s dihapus." % code)
-        else:
-            send_message(chat_id, "Voucher %s tidak ditemukan." % code)
-        show_voucher_admin(chat_id, message=msg)
-        return
-    if data.startswith("voucher:del_no:"):
-        if message_id:
-            delete_message(chat_id, message_id)
-        send_message(chat_id, "Oke, voucher tidak dihapus.")
-        return
-    if data.startswith("voucher:del:"):
-        if not _is_admin_callback(query):
-            send_message(chat_id, "Hanya admin yang bisa hapus voucher.")
-            return
-        code = data.split(":", 2)[2].upper()
-        if _voucher_by_code(code) is None:
-            send_message(chat_id, "Voucher %s tidak ditemukan." % code)
-            return
-        send_message(chat_id,
-                     "Yakin hapus voucher %s?" % code,
-                     reply_markup=inline_keyboard([
-                         [("Ya, hapus", "voucher:del_yes:%s" % code, "danger")],
-                         [("Tidak", "voucher:del_no:%s" % code, "primary")],
-                     ]))
-        return
-    if data.startswith("pay:points:off:"):
-        order_id = data.split(":", 3)[3]
-        orders = load_orders()
-        order = find_order(orders, order_id)
-        if not order or order.get("buyer_chat_id") != chat_id:
-            return
-        if order.get("status") != "awaiting_payment_choice":
-            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
-            return
-        _d = int(order.get("points_discount") or 0)
-        if _d <= 0:
-            return
-        order["manual_total"] = int(order.get("manual_total") or 0) + _d
-        order["pay_total"] = int(order.get("pay_total") or 0) + _d
-        order["points_used"] = 0
-        order["points_discount"] = 0
-        # Audit mendalam kedua 7 Des 2026, #4: lepas reservasi poin
-        # order ini supaya poinnya bisa dipakai order lain.
-        _points_release(order_id)
-        save_orders(orders)
-        # Hapus layar bayar lama supaya tombolnya tidak bisa ditekan
-        # lagi (pola yang sama seperti pay:back).
-        _picker = order.get("qris_buttons_message_id")
-        if _picker:
-            delete_message(chat_id, _picker)
-            order["qris_buttons_message_id"] = None
-            save_orders(orders)
-        show_payment_choice(chat_id, order, orders)
-        return
-    if data.startswith("pay:points:"):
-        order_id = data.split(":", 2)[2]
-        orders = load_orders()
-        order = find_order(orders, order_id)
-        if not order or order.get("buyer_chat_id") != chat_id:
-            return
-        if order.get("status") != "awaiting_payment_choice":
-            send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
-            return
-        if int(order.get("points_used") or 0) > 0:
-            return
-        _charge = int(order.get("manual_total") or order.get("pay_total") or 0)
-        # Audit mendalam kedua 7 Des 2026, #4/P-B1: hitung dari poin
-        # TERSEDIA (saldo dikurangi reservasi order lain yang masih
-        # jalan) + reservasi poin order ini — kalau tidak, 500 poin
-        # bisa dipakai order A (PO) + order B, dan potongan kedua
-        # diam-diam kena lantai 0.
-        _d, _need = _points_redeemable(
-            _points_available(chat_id), _charge,
-            int(order.get("modal_total") or 0))
-        if _d <= 0:
-            send_message(chat_id, "Poin kamu belum cukup untuk order ini (butuh 100 poin, total order min Rp1.000).")
-            return
-        if not _points_reserve(chat_id, order_id, _need, _d):
-            send_message(chat_id, "Poin kamu sudah dipakai order lain yang masih jalan. Selesaikan / batalkan order itu dulu.")
-            return
-        order["points_used"] = _need
-        order["points_discount"] = _d
-        order["manual_total"] = max(0, _charge - _d)
-        order["pay_total"] = max(0, int(order.get("pay_total") or 0) - _d)
-        save_orders(orders)
-        # Hapus layar bayar lama supaya tombolnya tidak bisa ditekan
-        # lagi (pola yang sama seperti pay:back).
-        _picker = order.get("qris_buttons_message_id")
-        if _picker:
-            delete_message(chat_id, _picker)
-            order["qris_buttons_message_id"] = None
-            save_orders(orders)
-        show_payment_choice(chat_id, order, orders)
         return
     if data == "batalkan":
         order = cancel_pending_order(chat_id, button_message_id=message_id)
