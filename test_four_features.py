@@ -32,13 +32,11 @@ OLD = 222222
 MOD = 5310306538
 ADMIN = 581445854
 
-TMP_TIER = "/tmp/test_4f_tier.json"
 TMP_BAL = "/tmp/test_4f_balances.json"
 TMP_SUB = "/tmp/test_4f_subscriptions.json"
-for _f, _orig in ((TMP_TIER, b.PRICE_TIER_FILE), (TMP_BAL, b.USER_BALANCES_FILE),
+for _f, _orig in ((TMP_BAL, b.USER_BALANCES_FILE),
                   (TMP_SUB, b.SUBSCRIPTIONS_FILE)):
     pass
-b.PRICE_TIER_FILE = TMP_TIER
 b.USER_BALANCES_FILE = TMP_BAL
 b.SUBSCRIPTIONS_FILE = TMP_SUB
 # Audit mendalam kedua 7 Des 2026: pin juga file yang dibaca fungsi
@@ -155,7 +153,8 @@ def fake_create_order(chat_id, username, is_po=False, show_payment=True,
     prod = next((p for p in CATALOG if p["id"] == pid), None)
     sell = b.sell_price_for_user(pid, qty, chat_id) if prod else 0
     modal = (prod or {}).get("price_per_account", 0) * qty
-    topup = modal * 7 // 100 if b.user_price_tier(chat_id) == "old" else 0
+    # Harga flat sejak 9 Des 2026: tanpa topup 7%, tier selalu "new".
+    topup = 0
     order = {"order_id": "GSB-TEST-%d" % _test_seq[0],
              "buyer_chat_id": chat_id, "buyer_username": username,
              "product": pid, "product_name": (prod or {}).get("name"),
@@ -163,7 +162,7 @@ def fake_create_order(chat_id, username, is_po=False, show_payment=True,
              "sell_each": sell, "sell_total": sell * qty,
              "topup_cost": topup, "manual_total": sell * qty + topup,
              "pay_total": sell * qty + topup, "pay_fee": 0,
-             "price_tier": b.user_price_tier(chat_id),
+             "price_tier": "new",
              "status": "awaiting_payment_choice",
              "created_at": int(time.time()), "is_po": bool(is_po),
              "tipe": draft.get("tipe") or "otomatis"}
@@ -178,15 +177,16 @@ def fake_pay_with_balance(chat_id, order_id):
 
 
 def reset_files():
-    for p in (TMP_TIER, TMP_BAL, TMP_SUB,
+    for p in (TMP_BAL, TMP_SUB,
               TMP_CEIL, TMP_DAILY, TMP_STATES, TMP_CREATE):
         if os.path.exists(p):
             os.remove(p)
 
 
 def set_tier_file(grandfathered=(), flipped=()):
-    b._save_price_tier({"grandfathered": {str(c): True for c in grandfathered},
-                        "flipped": {str(c): True for c in flipped}})
+    # Mesin tier dihapus 9 Des 2026 (harga flat untuk semua pengguna);
+    # panggilan lama dibiarkan sebagai no-op supaya tes lain tetap jalan.
+    pass
 
 
 def set_balance(cid, amount):
@@ -253,11 +253,11 @@ _made = [o for o in orders_now
          if o.get("order_id") == _sub.get("last_order_id")]
 check("S6 sapuan (fungsi asli): 1 langganan diproses, order dibuat + dibayar saldo",
       n == 1 and len(_made) == 1
-      and _made[0].get("manual_total") == 43500
+      and _made[0].get("manual_total") == 44000
       and _made[0].get("modal_total") == 27500
       and _made[0].get("status") in ("awaiting_admin", "preorder_waiting")
       and _made[0].get("auto_paid") is True
-      and b.get_user_balance(NEW) == 100000 - 43500
+      and b.get_user_balance(NEW) == 100000 - 44000
       and _sub["last_order_id"] == _made[0]["order_id"],
       repr((_made, b.get_user_balance(NEW), _sub)))
 check("S7 next_due maju 7 hari dari sekarang (tanpa kejar ketinggalan)",
@@ -331,10 +331,10 @@ check("S12 bayar gagal: order baru dibatalkan, next_due tetap maju, saldo utuh",
 reset_files()
 install_stubs([done_order(OLD)])
 set_tier_file()
-check("S13 harga langganan 7d = harga list 870 (diskon lama dihapus 9 Des 2026)",
-      b.sell_price_for_user("regular_7d", 50, OLD) == 870)
-check("S14 expected charge 7d x50 = 43500 (tanpa topup tier baru)",
-      b._subscription_expected_charge(OLD, "regular_7d", 50, CATALOG[2]) == 43500)
+check("S13 harga langganan 7d = harga list 880 (diskon lama dihapus 9 Des 2026)",
+      b.sell_price_for_user("regular_7d", 50, OLD) == 880)
+check("S14 expected charge 7d x50 = 44000 (tanpa topup tier baru)",
+      b._subscription_expected_charge(OLD, "regular_7d", 50, CATALOG[2]) == 44000)
 # batal via callback
 reset_files()
 install_stubs([])
@@ -423,8 +423,8 @@ _sell7 = b.sell_price_for_user("regular_7d", 50, NEW)
 _modal7 = next(p["price_per_account"] for p in CATALOG
                if p["id"] == "regular_7d")
 _all_in_7 = _modal7 * 20 * 1082 // 1000
-check("F2 harga list 7d baru: jual 870/akun, untung 274,90/akun",
-      _sell7 == 870 and round(_sell7 - _all_in_7 / 20, 2) == 274.90,
+check("F2 harga list 7d baru: jual 880/akun, untung 284,90/akun",
+      _sell7 == 880 and round(_sell7 - _all_in_7 / 20, 2) == 284.90,
       "sell=%s all_in=%s" % (_sell7, _all_in_7))
 # F3: jalur ASLI — buat order 7d x50 lewat create_order_and_show_qris
 # asli, cek manual_total/pay_total list dan modal_total tetap.
@@ -438,8 +438,8 @@ b.pay_with_balance = _REAL_PAY
 state_store[str(NEW)] = {"draft": {"product": "regular_7d", "quantity": 50,
                                    "dur": "7", "tipe": "otomatis"}}
 _o3 = b.create_order_and_show_qris(NEW, "newuser")
-check("F3 order asli 7d x50 dibuat (manual 43500 list, modal 27500)",
-      _o3 is not None and _o3.get("manual_total") == 43500
+check("F3 order asli 7d x50 dibuat (manual 44000 list, modal 27500)",
+      _o3 is not None and _o3.get("manual_total") == 44000
       and _o3.get("modal_total") == 27500, repr(_o3))
 
 # ---------- 14. alur callback + input ----------
@@ -462,8 +462,8 @@ cb("sub:prod:regular_7d", NEW)
 check("C2 sub:prod tampilkan pilih jumlah",
       "Buat Langganan" in edits[-1][1] and "7 Hari" in edits[-1][1])
 cb("sub:qty:regular_7d:50", NEW)
-check("C3 sub:qty tampilkan konfirmasi + harga siklus Rp43.500 (pengguna baru = harga list)",
-      "Konfirmasi Langganan" in edits[-1][1] and "Rp43.500" in edits[-1][1],
+check("C3 sub:qty tampilkan konfirmasi + harga siklus Rp44.000 (pengguna baru = harga list)",
+      "Konfirmasi Langganan" in edits[-1][1] and "Rp44.000" in edits[-1][1],
       edits[-1][1][:400])
 cb("sub:confirm:regular_7d:50", NEW)
 _subs = b._load_subscriptions()["subscriptions"]
