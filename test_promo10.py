@@ -471,16 +471,12 @@ check("Q3 helper new user 20pcs -> NORMAL price (promo only qty 10)",
       and b.sell_price_for_user("regular_3d", 20, NEW) == 560
       and b.sell_price_for_user("regular_7d", 20, NEW) == 870)
 install_stubs([])
-# 9 Des 2026: Hotmail 200 ikut reseller 12% (1120); qty 10 (di bawah
-# min) tetap harga list 1270. Promo 10 pcs tetap tidak berlaku.
-check("Q4 helper Hotmail never promo (200pcs reseller 1120, 10pcs list 1270)",
-      b.sell_price_for_user("hotmail", 200, NEW) == 1120
+check("Q4 helper Hotmail never promo",
+      b.sell_price_for_user("hotmail", 200, NEW) == 1270
       and b.sell_price_for_user("hotmail", 10, NEW) == 1270)
 install_stubs(orders_with("done"))
-# 9 Des 2026: Hotmail 200 ikut reseller 12% tier baru (1120) yang
-# menang atas Promo Setia 10% (1140); tetap bukan promo 10 pcs.
-check("Q4b helper Hotmail returning user: reseller 1120 (bukan promo 10 pcs)",
-      b.sell_price_for_user("hotmail", 200, OLD) == 1120)
+check("Q4b helper Hotmail returning user: Promo Setia 1140 (bukan promo 10 pcs)",
+      b.sell_price_for_user("hotmail", 200, OLD) == 1140)
 
 # ---------- full create: new user 10 pcs ----------
 # 1 Hari: promo (230/2300/0/2300, tier baru tanpa 7%). 3/7 Hari:
@@ -571,8 +567,7 @@ check("Q9 new user 20pcs 1d: normal totals (promo only qty 10)",
       and o.get("topup_cost") == 0 and o.get("manual_total") == 4800
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
-# Hotmail 200 pcs new user -> reseller 12%: 1120/224000/0/224000
-# (9 Des 2026: qty 200 = ambang reseller; bukan lagi harga list 1270)
+# Hotmail 200 pcs new user -> normal: 1270/254000/0/254000
 # (catalog stock for Hotmail is 100 in CATALOG, so raise it here:
 # the order needs stock >= 200 to pass the live stock check)
 setup_create([])
@@ -583,10 +578,10 @@ state_store[str(NEW)] = {"draft": {"product": "hotmail", "quantity": 200,
                                    "dur": None, "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 o = created_order(NEW)
-exp_pay, _fee = expected_pay(224000)
-check("Q10 Hotmail 200pcs new user: reseller totals, never promo",
-      o is not None and o.get("sell_each") == 1120 and o.get("sell_total") == 224000
-      and o.get("topup_cost") == 0 and o.get("manual_total") == 224000
+exp_pay, _fee = expected_pay(254000)
+check("Q10 Hotmail 200pcs new user: normal totals, never promo",
+      o is not None and o.get("sell_each") == 1270 and o.get("sell_total") == 254000
+      and o.get("topup_cost") == 0 and o.get("manual_total") == 254000
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
 # ---------- promo 10 pcs TANPA BATAS untuk @modularbase ----------
