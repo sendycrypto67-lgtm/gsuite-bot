@@ -1,6 +1,6 @@
 """Tests for GSuite X Payment GPY pre-order sales (Sendy, 3 Des 2026;
-harga baru Sendy 5 Des 2026: list Rp1.500/akun, promo Rp1.350
-Jumat-Minggu, modal Rp1.000). Quantities 20/50/100/200/500, status
+harga flat Sendy 9 Des 2026: list Rp1.590/akun setiap hari
+(promo Rp1.350 Jumat-Minggu dihapus), modal Rp1.000). Quantities 20/50/100/200/500, status
 "preorder_waiting" (BUKAN failed_api) while the MM admin has not sent
 the accounts yet. Mock-based, no RDP, no network, no Telegram.
 Run: python3 test_gxp.py
@@ -13,7 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 # Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
 # tes tidak pernah menyentuh file data asli di folder repo.
-b.PRICE_TIER_FILE = "/tmp/test_gxp_tier.json"
 b.USER_BALANCES_FILE = "/tmp/test_gxp_balances.json"
 b.REFERRALS_FILE = "/tmp/test_gxp_referrals.json"
 
@@ -132,43 +131,39 @@ def buyer_texts():
     return [t for cid, t in sent if cid == CHAT]
 
 
-# ---------- harga + jumlah (Sendy 5 Des 2026; list baru Rp1.580 6 Des 2026) ----------
-check("G1 harga list GXP Rp1.580/akun (lama Rp1.500), promo Rp1.350",
-      b.SELL_PRICE_PER_ACCOUNT.get("gxp_gpy") == 1580
-      and b.GXP_LIST_PRICE == 1580 and b.GXP_LIST_PRICE_OLD == 1500
-      and b.GXP_PROMO_PRICE == 1350)
+# ---------- harga + jumlah (harga flat Rp1.590 sejak 9 Des 2026) ----------
+check("G1 harga list GXP Rp1.590/akun (flat, promo dihapus)",
+      b.SELL_PRICE_PER_ACCOUNT.get("gxp_gpy") == 1590
+      and b.GXP_LIST_PRICE == 1590
+      and not hasattr(b, "GXP_LIST_PRICE_OLD")
+      and not hasattr(b, "GXP_PROMO_PRICE"))
 check("G2 jumlah GXP 20/50/100/200/500, min 20",
       b.GXP_QUANTITIES == [20, 50, 100, 200, 500]
       and b.MIN_GXP_QTY == 20 and b.DEFAULT_GXP_QTY == 20)
 check("G3 gxp_psc TIDAK dijual (tidak ada harga jual)",
       "gxp_psc" not in b.SELL_PRICE_PER_ACCOUNT)
 
-# ---------- harga promo Jumat-Minggu (Sendy 5 Des 2026) ----------
-# 2026-12-05 = Sabtu (promo), 2026-12-07 = Senin (list). Epoch di
+# ---------- harga flat setiap hari (promo Jumat-Minggu dihapus 9 Des 2026) ----------
+# 2026-12-05 = Sabtu, 2026-12-07 = Senin. Epoch di
 # 05:00 UTC = 12:00 WIB supaya hari WIB-nya pasti.
 import calendar as _cal
 _SAT = _cal.timegm((2026, 12, 5, 5, 0, 0, 0, 0, 0))  # Sabtu
 _MON = _cal.timegm((2026, 12, 7, 5, 0, 0, 0, 0, 0))  # Senin
-check("GXP promo: Sabtu 5 Des 2026 -> Rp1.350",
-      b.gxp_sell_price(_SAT) == 1350)
-check("GXP promo: Senin 7 Des 2026 -> Rp1.580",
-      b.gxp_sell_price(_MON) == 1580)
-check("GXP promo: Jumat 4 Des promo, Minggu 6 Des promo",
-      b.gxp_promo_day(_SAT - 86400) is True
-      and b.gxp_promo_day(_SAT + 86400) is True)
-check("GXP promo: Kamis 3 Des bukan promo",
-      b.gxp_promo_day(_MON - 4 * 86400) is False)
-check("GXP promo: baris harga hari promo = list dicoret + promo + satu ⭐ di awal",
-      "<s>Rp1.580</s>" in b.gxp_price_line(_SAT)
-      and "Rp1.350" in b.gxp_price_line(_SAT)
-      and "(hemat 15%)" in b.gxp_price_line(_SAT)
-      and b.gxp_price_line(_SAT).startswith("◈ 🏷 ⭐ ")
-      and b.gxp_price_line(_SAT).count("⭐") == 1)
-check("GXP promo: baris harga hari biasa = list polos + satu ⭐ di awal",
+check("GXP flat: Sabtu 5 Des 2026 -> Rp1.590",
+      b.gxp_sell_price(_SAT) == 1590)
+check("GXP flat: Senin 7 Des 2026 -> Rp1.590",
+      b.gxp_sell_price(_MON) == 1590)
+check("GXP flat: tidak ada lagi gxp_promo_day",
+      not hasattr(b, "gxp_promo_day"))
+check("GXP flat: baris harga Sabtu = list polos + satu ⭐ di awal",
+      b.gxp_price_line(_SAT) ==
+      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.590</b> (Pre-Order)")
+check("GXP flat: baris harga Senin = list polos + satu ⭐ di awal",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.580</b> (Pre-Order)")
-check("GXP promo: sell_price_for_user GXP ikut hari WIB",
-      b.sell_price_for_user("gxp_gpy", 20, CHAT) == b.gxp_sell_price())
+      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.590</b> (Pre-Order)")
+check("GXP flat: sell_price_for_user GXP = 1590",
+      b.sell_price_for_user("gxp_gpy", 20, CHAT) == 1590
+      and b.sell_price_for_user("gxp_gpy", 20, CHAT) == b.gxp_sell_price())
 
 # ---------- format akun email|password ----------
 check("G4 format_account_line tidak merusak email|password",
