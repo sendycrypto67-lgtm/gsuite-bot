@@ -14,10 +14,8 @@ Spec (draf po_regular_design_draft.md):
   dipakai order biasa = saldo live - cadangan PO yang sudah dibayar.
 - Daftar Pre-Order: Regular DUA mode (stok ada = beli langsung, stok
   habis = Pre-Order), GXP SELALU pre-order only (alur lama, manual).
-- Promo PO: pengguna baru yang order promonya gagal BOLEH PO ulang
-  10 pcs Rp230 tier baru (Rp190 tier lama); pengguna lama PO 10 pcs
-  Rp240 (normal); modularbase selalu Rp230 tier baru (Rp190 tier
-  lama); promo baru hangus SETELAH order/PO "done".
+- Harga PO 10 pcs (promo dihapus 9 Des 2026): semua pengguna PO
+  10 pcs 1 Hari dengan harga list Rp240, tanpa pengecualian.
 - Rotasi cepat sapuan PO (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap 1 menit
   sapuan cari Urut dan Acak sampai dapat (Urut dulu, kalau belum cukup
   Random; PO Acak sebaliknya). Kalau yang dapat tidak sesuai pilihan
@@ -36,7 +34,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 # Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
 # tes tidak pernah menyentuh file data asli di folder repo.
-b.PRICE_TIER_FILE = "/tmp/test_po_regular_tier.json"
 b.USER_BALANCES_FILE = "/tmp/test_po_regular_balances.json"
 b.REFERRALS_FILE = "/tmp/test_po_regular_referrals.json"
 
@@ -260,8 +257,8 @@ check("B1 layar order stok habis: tombol Pre-Order (bukan Bayar)",
       any(cb == "po_bayar" for _, cb in _btns)
       and not any(cb == "bayar" for _, cb in _btns),
       repr(_btns))
-check("B2 layar order stok habis: label Pre-Order ada harga Rp2.300",
-      any(t.startswith("⏳ Pre-Order") and "Rp2.300" in t for t, _ in _btns),
+check("B2 layar order stok habis: label Pre-Order ada harga Rp2.400",
+      any(t.startswith("⏳ Pre-Order") and "Rp2.400" in t for t, _ in _btns),
       repr(_btns))
 check("B3 ringkasan stok habis: ada peringatan PO persis draf",
       b.PO_SUMMARY_WARN.split("\n")[1] in edits[-1][1]
@@ -616,7 +613,7 @@ check("K3 menu /start: GXP 999+ (Pre-Order) tebal-miring tetap ada",
       and "Pre-Order" in b.welcome_text(NEW, "newuser", _cat(9)),
       b.welcome_text(NEW, "newuser", _cat(9))[:600])
 
-# ---------- L. aturan promo di PO (Sendy 6 Des 2026 01:53-01:54 WIB) ----------
+# ---------- L. harga PO 10 pcs = harga list Rp240 (promo dihapus 9 Des 2026) ----------
 def _po_price_for(chat_id, orders, qty=10):
     """Harga per akun order PO 10 pcs 1 Hari untuk chat_id ini."""
     reset_ceiling()
@@ -630,43 +627,44 @@ def _po_price_for(chat_id, orders, qty=10):
     return _c[0]["sell_each"] if _c else None
 
 
-# (a) pengguna baru yang order promonya GAGAL -> PO 10 pcs = Rp230.
-check("L-a pengguna baru (promo gagal) -> PO 10 pcs 1 Hari Rp230",
+# (a) pengguna baru yang ordernya GAGAL -> PO 10 pcs = Rp240.
+check("L-a pengguna baru (order gagal) -> PO 10 pcs 1 Hari Rp240",
       _po_price_for(NEW, [{"order_id": "GSB-OLD1", "status": "failed_api",
                            "buyer_chat_id": NEW, "product": "regular_1d",
-                           "quantity": 10}]) == 230)
+                           "quantity": 10}]) == 240)
 # (b) pengguna lama (sudah ada order done) -> PO 10 pcs = Rp240.
 check("L-b pengguna lama (ada done) -> PO 10 pcs 1 Hari Rp240",
       _po_price_for(OLD, [{"order_id": "GSB-OLD2", "status": "done",
                            "buyer_chat_id": OLD, "product": "regular_1d",
                            "quantity": 10}]) == 240)
-# (c) modularbase -> PO 10 pcs selalu Rp230 (walau sudah ada done).
-check("L-c modularbase (ada done) -> PO 10 pcs 1 Hari tetap Rp230",
+# (c) modularbase -> PO 10 pcs Rp240 seperti pengguna lain (pengecualian dihapus).
+check("L-c modularbase (ada done) -> PO 10 pcs 1 Hari Rp240 (tanpa pengecualian)",
       _po_price_for(MOD, [{"order_id": "GSB-OLD3", "status": "done",
                            "buyer_chat_id": MOD, "product": "regular_1d",
-                           "quantity": 10}]) == 230)
-# (d) setelah PO promo "done", pengguna itu tidak dapat promo kedua.
+                           "quantity": 10}]) == 240)
+# (d) setelah PO "done", harga tetap Rp240 (tidak ada promo kedua).
 check("L-d sesudah PO promo done -> harga kembali Rp240 (bukan promo)",
       _po_price_for(NEW, [{"order_id": "GSB-PO-DONE", "status": "done",
                            "buyer_chat_id": NEW, "product": "regular_1d",
                            "quantity": 10, "sell_each": 190}]) == 240)
-check("L-d2 modularbase sesudah PO promo done -> tetap Rp230",
+check("L-d2 modularbase sesudah PO done -> Rp240",
       _po_price_for(MOD, [{"order_id": "GSB-PO-DONE2", "status": "done",
                            "buyer_chat_id": MOD, "product": "regular_1d",
-                           "quantity": 10, "sell_each": 230}]) == 230)
-# Gerbang penolakan promo DILEWATI untuk PO (pengguna lama tidak ditolak,
-# hanya bayar normal) — bandingkan dengan beli langsung yang ditolak.
+                           "quantity": 10, "sell_each": 230}]) == 240)
+# Promo dihapus 9 Des 2026: beli langsung pengguna lama 10 pcs pun
+# dibuat dengan harga list Rp240 (dulu ditolak gerbang promo).
 reset_ceiling()
 install_stubs([{"order_id": "GSB-OLD4", "status": "done",
                 "buyer_chat_id": OLD, "product": "regular_1d",
-                "quantity": 10}], stock1d=9)
+                "quantity": 10}], stock1d=100)
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "otomatis"}}
 b.create_order_and_show_qris(OLD, "olduser", is_po=False)
-check("L-e beli langsung pengguna lama 10 pcs -> DITOLAK (gerbang promo)",
-      len([o for o in orders_now if o.get("buyer_chat_id") == OLD
-           and o.get("status") == "awaiting_payment_choice"]) == 0
-      and any("hanya bisa dibeli 1 kali" in t for _, t, _ in sent),
+_made = [o for o in orders_now if o.get("buyer_chat_id") == OLD
+         and o.get("status") == "awaiting_payment_choice"]
+check("L-e beli langsung pengguna lama 10 pcs -> DIBUAT Rp240 (tanpa gerbang promo)",
+      len(_made) == 1 and _made[0].get("sell_each") == 240
+      and not any("hanya bisa dibeli 1 kali" in t for _, t, _ in sent),
       repr([t[:80] for _, t, _ in sent]))
 
 # ---------- M. pesan HABIS panjang sudah hilang ----------
