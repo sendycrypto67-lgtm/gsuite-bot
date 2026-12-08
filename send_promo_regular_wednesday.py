@@ -1,14 +1,17 @@
 """Kirim broadcast promo Regular tengah minggu (Rabu 19:00 WIB).
 Keputusan Sendy 7 Des 2026 05:34 WIB ("terserah kamu, yang paling
 bagus saja"): jadwal promo 2x seminggu, Jumat 09:00 GXP + Rabu 19:00
-Regular. Teks di bawah ini dari draf broadcast_gxp_dan_mingguan.md,
-JANGAN ubah tanpa persetujuan Sendy.
+Regular. Promo GXP Jumat DIHAPUS 9 Des 2026 (harga GXP flat Rp1.590,
+tidak ada lagi jalur di bawah untung Rp50.000); yang tersisa hanya
+promo Rabu Regular ini. Teks di bawah ini dari draf
+broadcast_gxp_dan_mingguan.md, JANGAN ubah tanpa persetujuan Sendy.
 
 Rotasi produk tiap minggu (jangkar Rabu 9 Des 2026 = minggu 3 Hari):
-- minggu 0: 3 Hari, minggu 1: 7 Hari, minggu 2: 1 Hari + promo 10 pcs,
-  lalu ulang.
+- minggu 0: 3 Hari, minggu 1: 7 Hari, lalu ulang.
+  (Entri minggu ke-2 "1 Hari + promo 10 pcs" dihapus 9 Des 2026
+  bersama promo 10 pcs.)
 
-Aturan kirim (sama seperti promo GXP Jumat):
+Aturan kirim:
 - HANYA jalan hari Rabu (guard weekday). Di luar Rabu, keluar tanpa kirim.
 - LEWATI kalau hari ini sudah ada broadcast stok (restock/habis) dari
   bot VPS (tercatat "broadcast selesai:" di vm_bot.log hari ini).
@@ -38,9 +41,6 @@ TEXTS = [
      "Buat yang butuh akun GSuite Premium seminggu penuh, akun 7 Hari di "
      "bot kami paling hemat, sampai 48% dibanding beli harian. Silakan "
      "order lewat bot kami: @Bahangarapan_bot"),
-    ("1 Hari + promo 10 pcs",
-     "Buat pengguna baru, ada harga spesial untuk 10 akun pertama di bot "
-     "kami. Silakan order lewat bot kami: @Bahangarapan_bot"),
 ]
 
 VPS = "root@207.180.238.59"
@@ -53,7 +53,7 @@ WIB = datetime.timezone(datetime.timedelta(hours=7))
 
 
 def week_text(today):
-    idx = ((today - ANCHOR).days // 7) % 3
+    idx = ((today - ANCHOR).days // 7) % 2
     return TEXTS[idx]
 
 
