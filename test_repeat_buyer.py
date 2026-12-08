@@ -165,8 +165,10 @@ check("A1 returning user qty 20 tier baru: 1d 220 / 3d 500 / 7d 780",
       and b.sell_price_for_user("regular_7d", 20, OLD) == 780)
 check("A2 returning user qty 50 tier baru: 1d 220 (diskon tiap order)",
       b.sell_price_for_user("regular_1d", 50, OLD) == 220)
-check("A3 returning user qty 20 Hotmail tier baru: 1140",
-      b.sell_price_for_user("hotmail", 200, OLD) == 1140)
+# 9 Des 2026: Hotmail 200 ikut reseller 12% tier baru (1120) yang
+# menang atas Promo Setia 10% (1140).
+check("A3 returning user Hotmail 200: reseller 1120",
+      b.sell_price_for_user("hotmail", 200, OLD) == 1120)
 
 reset_files()
 install_stubs([])
@@ -200,8 +202,9 @@ check("B1 returning user tier lama qty 20: 1d 180 / 3d 420 / 7d 720",
       b.sell_price_for_user("regular_1d", 20, OLD) == 180
       and b.sell_price_for_user("regular_3d", 20, OLD) == 420
       and b.sell_price_for_user("regular_7d", 20, OLD) == 720)
-check("B2 returning user tier lama Hotmail 200: 950 (945 dibulatkan ke atas)",
-      b.sell_price_for_user("hotmail", 200, OLD) == 950)
+# 9 Des 2026: reseller 12% (920) menang atas Promo Setia 10% (950).
+check("B2 returning user tier lama Hotmail 200: reseller 920",
+      b.sell_price_for_user("hotmail", 200, OLD) == 920)
 check("B3 repeat_buyer_price pembulatan setengah ke atas: 1050 -> 950",
       b.repeat_buyer_price("hotmail", "old") == 950
       and b.repeat_buyer_price("regular_1d", "new") == 220
