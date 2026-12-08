@@ -475,8 +475,8 @@ check("Q4 helper Hotmail never promo",
       b.sell_price_for_user("hotmail", 200, NEW) == 1270
       and b.sell_price_for_user("hotmail", 10, NEW) == 1270)
 install_stubs(orders_with("done"))
-check("Q4b helper Hotmail returning user: Promo Setia 1140 (bukan promo 10 pcs)",
-      b.sell_price_for_user("hotmail", 200, OLD) == 1140)
+check("Q4b helper Hotmail returning user: harga list 1270 (bukan promo 10 pcs)",
+      b.sell_price_for_user("hotmail", 200, OLD) == 1270)
 
 # ---------- full create: new user 10 pcs ----------
 # 1 Hari: promo (230/2300/0/2300, tier baru tanpa 7%). 3/7 Hari:
@@ -535,24 +535,23 @@ check("Q6d summary new user 20pcs shows NORMAL Rp240 / Rp4.800",
       "Harga Satuan: Rp240" in text and "Total Produk: Rp4.800" in text)
 install_stubs(orders_with("done"))
 text, _pid = b.gsuite_summary_text(OLD, 20, "1", "urut")
-check("Q7 summary returning user 20pcs shows Promo Setia Rp220 / Rp4.400",
-      "Harga Satuan: Rp220" in text and "Total Produk: Rp4.400" in text
-      and b.REPEAT_LINE in text)
+check("Q7 summary returning user 20pcs shows harga list Rp240 / Rp4.800",
+      "Harga Satuan: Rp240" in text and "Total Produk: Rp4.800" in text)
 text, _pid = b.gsuite_summary_text(OLD, 10, "1", "urut")
 check("Q7b summary returning user qty 10 (direct) shows NORMAL Rp240 / Rp2.400",
       "Harga Satuan: Rp240" in text and "Total Produk: Rp2.400" in text)
 
 # ---------- full create: normal totals (no promo) ----------
-# returning user 20 pcs 1d -> Promo Setia: 220/4400/0/4400 (tier baru tanpa 7%)
+# returning user 20 pcs 1d -> harga list: 240/4800/0/4800 (tier baru tanpa 7%)
 setup_create(orders_with("done"))
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 20,
                                    "dur": "1", "tipe": "urut"}}
 b.create_order_and_show_qris(OLD, "olduser")
 o = created_order(OLD)
-exp_pay, _fee = expected_pay(4400)
-check("Q8 returning user 20pcs 1d: Promo Setia totals 220/4400/0/4400",
-      o is not None and o.get("sell_each") == 220 and o.get("sell_total") == 4400
-      and o.get("topup_cost") == 0 and o.get("manual_total") == 4400
+exp_pay, _fee = expected_pay(4800)
+check("Q8 returning user 20pcs 1d: harga list totals 240/4800/0/4800",
+      o is not None and o.get("sell_each") == 240 and o.get("sell_total") == 4800
+      and o.get("topup_cost") == 0 and o.get("manual_total") == 4800
       and o.get("pay_total") == exp_pay, "got %s" % (o or None))
 
 # new user 20 pcs 1d -> normal too (promo is only qty 10)
@@ -604,8 +603,8 @@ check("U5 modularbase dengan order selesai tetap lihat jumlah 10",
       b.gsuite_quantities_for_user(UNLIMITED, "1") == [10, 20, 50, 100, 200, 300, 500])
 check("U6 modularbase dengan order selesai tetap harga promo Rp230",
       b.sell_price_for_user("regular_1d", 10, UNLIMITED) == 230)
-check("U7 modularbase qty 20 dapat Promo Setia 220 (promo 10 pcs hanya qty 10)",
-      b.sell_price_for_user("regular_1d", 20, UNLIMITED) == 220)
+check("U7 modularbase qty 20 harga list 240 (promo 10 pcs hanya qty 10)",
+      b.sell_price_for_user("regular_1d", 20, UNLIMITED) == 240)
 
 install_stubs(orders_with("done", who=UNLIMITED))
 b.show_gsuite_order(UNLIMITED, qty=20, dur="1")
