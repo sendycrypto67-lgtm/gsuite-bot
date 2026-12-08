@@ -42,13 +42,10 @@ TMP_STATES = TMP + "_states.json"
 TMP_USERS = TMP + "_users.json"
 TMP_ORDERS = TMP + "_orders.json"
 TMP_PAUSED = TMP + "_paused.json"
-TMP_REF = TMP + "_referrals.json"
 TMP_KARUHUN = TMP + "_karuhun.json"
 TMP_VOTES = TMP + "_votes.json"
 TMP_PRICE_TIER = TMP + "_price_tier.json"
 TMP_BALANCES = TMP + "_balances.json"
-TMP_VOUCHERS = TMP + "_vouchers.json"
-TMP_POINTS = TMP + "_points.json"
 TMP_SUBS = TMP + "_subscriptions.json"
 TMP_CEILING = TMP + "_stock_ceiling.json"
 TMP_DOMAIN_CAP = TMP + "_domain_caps.json"
@@ -63,13 +60,10 @@ _ORIG = {
     "USERS_FILE": b.USERS_FILE,
     "ORDERS_FILE": b.ORDERS_FILE,
     "PAUSED_FILE": b.PAUSED_FILE,
-    "REFERRALS_FILE": b.REFERRALS_FILE,
     "KARUHUN_PROVIDER_FILE": b.KARUHUN_PROVIDER_FILE,
     "VOTES_FILE": b.VOTES_FILE,
     "PRICE_TIER_FILE": b.PRICE_TIER_FILE,
     "USER_BALANCES_FILE": b.USER_BALANCES_FILE,
-    "VOUCHERS_FILE": b.VOUCHERS_FILE,
-    "POINTS_FILE": b.POINTS_FILE,
     "SUBSCRIPTIONS_FILE": b.SUBSCRIPTIONS_FILE,
     "STOCK_CEILING_FILE": b.STOCK_CEILING_FILE,
     "DOMAIN_CAP_FILE": b.DOMAIN_CAP_FILE,
@@ -84,13 +78,10 @@ b.STATES_FILE = TMP_STATES
 b.USERS_FILE = TMP_USERS
 b.ORDERS_FILE = TMP_ORDERS
 b.PAUSED_FILE = TMP_PAUSED
-b.REFERRALS_FILE = TMP_REF
 b.KARUHUN_PROVIDER_FILE = TMP_KARUHUN
 b.VOTES_FILE = TMP_VOTES
 b.PRICE_TIER_FILE = TMP_PRICE_TIER
 b.USER_BALANCES_FILE = TMP_BALANCES
-b.VOUCHERS_FILE = TMP_VOUCHERS
-b.POINTS_FILE = TMP_POINTS
 b.SUBSCRIPTIONS_FILE = TMP_SUBS
 b.STOCK_CEILING_FILE = TMP_CEILING
 b.DOMAIN_CAP_FILE = TMP_DOMAIN_CAP
@@ -122,8 +113,8 @@ USERS_FIXTURE = {
 }
 
 ALL_TMP = (TMP_TESTI, TMP_STATES, TMP_USERS, TMP_ORDERS, TMP_PAUSED,
-           TMP_REF, TMP_KARUHUN, TMP_VOTES, TMP_PRICE_TIER, TMP_BALANCES,
-           TMP_VOUCHERS, TMP_POINTS, TMP_SUBS, TMP_CEILING, TMP_DOMAIN_CAP,
+           TMP_KARUHUN, TMP_VOTES, TMP_PRICE_TIER, TMP_BALANCES,
+           TMP_SUBS, TMP_CEILING, TMP_DOMAIN_CAP,
            TMP_WATCHLIST, TMP_LOG, TMP_PREFS, TMP_STOCK)
 
 
@@ -139,16 +130,9 @@ def reset_files():
         json.dump([], f)
     with open(TMP_PAUSED, "w", encoding="utf-8") as f:
         json.dump({}, f)
-    with open(TMP_REF, "w", encoding="utf-8") as f:
-        json.dump({"codes": {}, "user_codes": {}, "referrals": [],
-                   "coupons": []}, f)
     with open(TMP_KARUHUN, "w", encoding="utf-8") as f:
         json.dump({}, f)
     with open(TMP_BALANCES, "w", encoding="utf-8") as f:
-        json.dump({}, f)
-    with open(TMP_VOUCHERS, "w", encoding="utf-8") as f:
-        json.dump({"vouchers": []}, f)
-    with open(TMP_POINTS, "w", encoding="utf-8") as f:
         json.dump({}, f)
     with open(TMP_SUBS, "w", encoding="utf-8") as f:
         json.dump({"subscriptions": []}, f)
@@ -278,8 +262,8 @@ _btns = kb_texts(_kb)
 check("A1b beranda TIDAK lagi ada tombol Testimoni",
       not any(cb == "testimoni" for _, cb in _btns),
       "got %r" % (_btns,))
-check("A2 tombol Ajak Teman tetap ada dan tidak berubah",
-      any(txt == "🎁 Ajak Teman" and cb == "referral" for txt, cb in _btns))
+check("A2 tombol Ajak Teman TIDAK ada lagi (dihapus 9 Des 2026)",
+      not any(txt == "🎁 Ajak Teman" and cb == "referral" for txt, cb in _btns))
 
 # ================= B. layar testimoni kosong =================
 reset_files()
