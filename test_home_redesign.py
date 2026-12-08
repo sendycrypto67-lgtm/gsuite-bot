@@ -31,16 +31,14 @@ def check(name, cond, extra=""):
 NEW = 111111
 OLD = 222222
 
-TMP_TIER = "/tmp/test_home_redesign_tier.json"
 TMP_BAL = "/tmp/test_home_redesign_balances.json"
 TMP_REF = "/tmp/test_home_redesign_referrals.json"
 TMP_SUB = "/tmp/test_home_redesign_subscriptions.json"
-for _pf in (TMP_TIER, TMP_BAL, TMP_REF, TMP_SUB):
+for _pf in (TMP_BAL, TMP_REF, TMP_SUB):
     try:
         os.remove(_pf)
     except Exception:
         pass
-b.PRICE_TIER_FILE = TMP_TIER
 b.USER_BALANCES_FILE = TMP_BAL
 b.REFERRALS_FILE = TMP_REF
 b.SUBSCRIPTIONS_FILE = TMP_SUB
@@ -104,22 +102,15 @@ def cb(data, cid=NEW, username="newuser"):
 
 
 def reset_tier():
-    for _pf in (TMP_TIER, TMP_BAL, TMP_REF):
+    for _pf in (TMP_BAL, TMP_REF):
         try:
             os.remove(_pf)
         except Exception:
             pass
 
 
-def set_old_tier():
-    reset_tier()
-    b._save_price_tier({"grandfathered": {str(OLD): True}, "flipped": {}})
-    bals = b._load_balances()
-    bals.setdefault("users", {})[str(OLD)] = {"balance": 500}
-    b._save_json(b.USER_BALANCES_FILE, bals)
-    # user_price_tier membaca saldo lewat get_user_balance (di-stub di
-    # tes ini): saldo OLD harus 500 supaya tetap tier lama.
-    b.get_user_balance = lambda cid: 500 if cid == OLD else 0
+# Mesin tier dihapus 9 Des 2026 (harga flat untuk semua pengguna);
+# set_old_tier tidak lagi dibutuhkan dan dihapus.
 
 
 # ---------- 1. menu utama: 5 tombol, tanpa GXP/History/dll ----------
@@ -188,22 +179,21 @@ check("R13 sambutan: tetap ringkas (<= 16 baris) dan tanpa channel",
 reset_tier()
 lines = b.order_price_lines(NEW)
 joined = "\n".join(lines)
-check("R14 Order tier baru: harga lengkap 240/560 hemat 22%/870 hemat 48%/1270",
+check("R14 Order: harga lengkap 240/560 hemat 22%/880 hemat 48%/1270",
       "◈ Regular 1 Hari: <b>Rp240</b>" in joined
       and "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in joined
-      and "◈ Regular 7 Hari: <b>Rp870</b> <b><i>(hemat 48%)</i></b>" in joined
+      and "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in joined
       and "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in joined, joined)
 check("R15 Order tier baru: baris harga GXP ada di daftar Order",
       "GSuite X Payment GPY" in joined and _gxp_today in joined, joined)
-set_old_tier()
 lines = b.order_price_lines(OLD)
 joined = "\n".join(lines)
 _gxp_old = b.rp(b.gxp_sell_price(chat_id=OLD))
-check("R16 Order tier lama: harga lengkap 200/470/800 hemat 43pct/1050, GXP " + _gxp_old,
-      "◈ Regular 1 Hari: <b>Rp200</b>" in joined
-      and "◈ Regular 3 Hari: <b>Rp470</b> <b><i>(hemat 22%)</i></b>" in joined
-      and "◈ Regular 7 Hari: <b>Rp800</b> <b><i>(hemat 43%)</i></b>" in joined
-      and "◈ Hotmail/Outlook: mulai <b>Rp1.050</b>" in joined
+check("R16 pengguna lama: harga FLAT sama 240/560/880/1270, GXP " + _gxp_old,
+      "◈ Regular 1 Hari: <b>Rp240</b>" in joined
+      and "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in joined
+      and "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in joined
+      and "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in joined
       and _gxp_old in joined, joined)
 reset_tier()
 
