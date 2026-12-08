@@ -13,17 +13,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
 # Audit mendalam kedua 7 Des 2026: pin file data ke /tmp supaya
-# tes tidak pernah membaca/menulis data live (PRICE_TIER_FILE
-# dibaca fungsi asli, REFERRALS_FILE ditulis kupon_aktif saat
-# menemukan kupon kedaluwarsa).
-_PIN_TIER = "/tmp/test_web_start_tier.json"
+# tes tidak pernah membaca/menulis data live (REFERRALS_FILE ditulis
+# kupon_aktif saat menemukan kupon kedaluwarsa; PRICE_TIER_FILE
+# dihapus 9 Des 2026 bersama mesin tier).
 _PIN_REF = "/tmp/test_web_start_referrals.json"
-for _pf in (_PIN_TIER, _PIN_REF):
+for _pf in (_PIN_REF,):
     try:
         os.remove(_pf)
     except Exception:
         pass
-b.PRICE_TIER_FILE = _PIN_TIER
 b.REFERRALS_FILE = _PIN_REF
 
 PASS = []
@@ -146,9 +144,9 @@ check("W8 web_3d tombol 3 Hari terpilih",
 # ---------- web_7d ----------
 install_stubs()
 b.handle_message(start_msg("/start web_7d"))
-check("W9 web_7d durasi 7 hari, harga Rp870",
+check("W9 web_7d durasi 7 hari, harga Rp880",
       "Durasi: 7 hari" in last_edit_text()
-      and "Harga Satuan: Rp870" in last_edit_text(), last_edit_text()[:400])
+      and "Harga Satuan: Rp880" in last_edit_text(), last_edit_text()[:400])
 check("W10 web_7d draft produk regular_7d",
       draft().get("product") == "regular_7d", str(draft()))
 
