@@ -12,7 +12,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 # Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
 # tes tidak pernah menyentuh file data asli di folder repo.
-b.PRICE_TIER_FILE = "/tmp/test_remaining_fixes_tier.json"
 b.REFERRALS_FILE = "/tmp/test_remaining_fixes_referrals.json"
 
 PASS = []
