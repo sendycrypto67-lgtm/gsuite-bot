@@ -157,7 +157,26 @@ TOPUPS_FILE = os.path.join(BASE_DIR, "topups.json")
 # Nominal top up (v1, tanpa custom): saldo yang dikredit = nominal ini,
 # BUKAN total bayar (kode unik Karuhun 1-99 rupiah masuk ShopeePay,
 # bukan bagian saldo).
-TOPUP_AMOUNTS = (10000, 20000, 50000, 100000)
+# Bonus top up (Sendy, 9 Des 2026): Rp200.000 ke atas +5%, Rp500.000 ke
+# atas +7% — bonus masuk saldo dompet bot (bukan tunai, tidak bisa
+# ditarik). Nominal 200rb/500rb ditambahkan supaya ambang bonus bisa
+# dicapai; fee topup tidak berubah.
+TOPUP_AMOUNTS = (10000, 20000, 50000, 100000, 200000, 500000)
+TOPUP_BONUS_TIERS = ((500000, 7), (200000, 5))  # (ambang, persen), cek terbesar dulu
+
+
+def topup_bonus(amount):
+    """Bonus saldo (Rp) untuk top up sebesar amount: >=500rb -> 7%,
+    >=200rb -> 5%, di bawah itu 0. Hanya untuk top up QRIS Karuhun
+    terkonfirmasi (dipakai _credit_topup saja)."""
+    try:
+        amount = int(amount or 0)
+    except Exception:
+        return 0
+    for threshold, pct in TOPUP_BONUS_TIERS:
+        if amount >= threshold:
+            return amount * pct // 100
+    return 0
 # Peringatan saldo rendah (Sendy 2 Des 2026): ambang Rp30.000.
 # Penanda "sudah diperingatkan" disimpan persisten supaya restart bot
 # tidak mengulang pesan yang sama untuk penurunan saldo yang sama.
@@ -620,8 +639,15 @@ EXPIRY_REMINDER_BEFORE = 86400  # 24 jam sebelum habis
 # Langganan: hanya Regular 1/3/7 Hari (Hotmail tidak punya durasi,
 # jadi tidak ada interval alaminya; GXP pre-order manual, tidak ikut).
 # Interval = durasi produk itu sendiri.
-SUBSCRIPTION_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d")
-SUBSCRIPTION_DUR_DAYS = {"regular_1d": 1, "regular_3d": 3, "regular_7d": 7}
+# Paket Coba ikut langganan (Sendy, 9 Des 2026): interval 7 hari —
+# leg terpanjang bundel (7 Hari) yang menentukan siklus. Trade-off:
+# akun 1 Hari habis 6 hari sebelum siklus berikut (bundel memang
+# paket coba, bukan stok harian), sedangkan interval 30 hari
+# meninggalkan pembeli tanpa akun 23 hari dan interval 1 hari boros
+# modal Rp10.500/hari. Qty bundel dikunci 30 (10+10+10), tanpa PO.
+SUBSCRIPTION_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d", "bundle")
+SUBSCRIPTION_DUR_DAYS = {"regular_1d": 1, "regular_3d": 3, "regular_7d": 7,
+                         "bundle": 7}
 SUBSCRIPTION_SWEEP_INTERVAL = 600  # sapuan tiap 10 menit
 # Voucher umum: default diskon 10%, min 20 akun, berlaku 30 hari.
 # Batas aman persen (jaga profit): 15% adalah diskon terbesar yang
@@ -5405,17 +5431,20 @@ def show_topup_qris(chat_id, topup):
             topup["karuhun_expires_at_server"] = server_exp
         save_one_topup(topup)
     exp = server_exp or (now + KARUHUN_QRIS_TTL)
+    _bonus = topup_bonus(amount)
+    _saldo_masuk = amount + _bonus
+    _bonus_txt = (" (termasuk bonus %s)" % rp(_bonus)) if _bonus else ""
     caption = ("💳 Top Up Saldo\n"
                "\n"
                "Top up: %s\n"
-               "Saldo yang masuk: %s\n"
+               "Saldo yang masuk: %s%s\n"
                "\n"
                "Scan kode QRIS di bawah ini. QRIS berlaku 15 menit.\n"
                "Saldo masuk otomatis begitu bayar, tanpa kirim bukti.\n"
                "Bayar dengan nominal yang TEPAT seperti di bawah (termasuk kode uniknya).\n"
                "\n"
                "Ketik /batal untuk membatalkan top up ini." % (
-                   topup_id, rp(amount)))
+                   topup_id, rp(_saldo_masuk), _bonus_txt))
     topup["karuhun_caption_base"] = caption
     topup["karuhun_countdown_min"] = 15
     caption = caption + "\n\n⏳ Sisa waktu: 15 menit"
@@ -5504,8 +5533,13 @@ def _credit_topup(topup, txid):
     transactionId Karuhun (cek daftar credited_txids di balances.json,
     seperti reconcile): poll + reconcile yang menemukan pembayaran
     yang sama tidak mengkredit 2x. Saldo yang dikredit = nominal
-    top up (BUKAN total bayar). Balik True kalau dikredit."""
+    top up + bonus (Rp200rb ke atas +5%, Rp500rb ke atas +7%),
+    BUKAN total bayar. Satu penambahan saldo atomik + satu
+    _save_balances(); bonus dicatat di topup['bonus_credited'] dalam
+    save_one_topup yang sama dengan penanda done. Balik True kalau
+    dikredit."""
     _amount = 0
+    _bonus = 0
     _credited = False
     with DATA_LOCK:
         topups = load_topups()
@@ -5524,9 +5558,10 @@ def _credit_topup(topup, txid):
         _amount = int(fresh.get("amount") or 0)
         if _amount <= 0:
             return False
+        _bonus = topup_bonus(_amount)
         users = bals.setdefault("users", {})
         rec = users.get(str(fresh["buyer_chat_id"])) or {"balance": 0}
-        rec["balance"] = int(rec.get("balance") or 0) + _amount
+        rec["balance"] = int(rec.get("balance") or 0) + _amount + _bonus
         rec["updated_at"] = int(time.time())
         users[str(fresh["buyer_chat_id"])] = rec
         if txid:
@@ -5538,23 +5573,32 @@ def _credit_topup(topup, txid):
             # poll bisa mencoba lagi nanti.
             return False
         fresh["status"] = "done"
+        fresh["bonus_credited"] = _bonus
         fresh["karuhun_transaction_id"] = txid
         save_one_topup(fresh)
         _credited = True
     if not _credited:
         return False
     bal = get_user_balance(fresh["buyer_chat_id"])
-    send_message(fresh["buyer_chat_id"],
-                 "✅ Top up berhasil! Saldo bertambah %s. Saldo kamu sekarang: %s." % (
-                     rp(_amount), rp(bal)))
+    if _bonus:
+        send_message(fresh["buyer_chat_id"],
+                     "✅ Top up berhasil! Saldo bertambah %s (termasuk bonus %s). "
+                     "Saldo kamu sekarang: %s." % (
+                         rp(_amount + _bonus), rp(_bonus), rp(bal)))
+    else:
+        send_message(fresh["buyer_chat_id"],
+                     "✅ Top up berhasil! Saldo bertambah %s. Saldo kamu sekarang: %s." % (
+                         rp(_amount), rp(bal)))
     if ADMIN_CHAT_ID:
         _label = ("@" + fresh.get("buyer_username")) if fresh.get("buyer_username") \
             else str(fresh.get("buyer_chat_id") or "-")
-        send_message(ADMIN_CHAT_ID,
-                     "💰 Top Up Saldo\nPembeli: %s\nNominal: %s\nSaldo baru: %s" % (
+        _admin_txt = ("💰 Top Up Saldo\nPembeli: %s\nNominal: %s\nSaldo baru: %s" % (
                          _label, rp(_amount), rp(bal)))
-    log("topup %s dikredit %s ke %s (tx %s)" % (
-        fresh["topup_id"], rp(_amount), fresh["buyer_chat_id"], txid))
+        if _bonus:
+            _admin_txt += "\nBonus: %s" % rp(_bonus)
+        send_message(ADMIN_CHAT_ID, _admin_txt)
+    log("topup %s dikredit %s (bonus %s) ke %s (tx %s)" % (
+        fresh["topup_id"], rp(_amount), rp(_bonus), fresh["buyer_chat_id"], txid))
     return True
 
 
@@ -9373,6 +9417,77 @@ def _loyalty_done_count(chat_id, orders=None):
                and o.get("status") == "done")
 
 
+# Level loyalitas di Akun Saya (Sendy, 9 Des 2026): dihitung live dari
+# orders.json (jumlah done) — BUKAN dari "Tier: Bronze" hardcode di
+# show_profil (itu statis, jangan dipakai). Pemula 0-2 done, Setia
+# 3-4 done, VIP 5+ done. Milestone berikutnya dari LOYALTY_MILESTONES.
+def _loyalty_active_coupon(chat_id):
+    """Kupon loyalitas aktif milik pengguna ini (source loyalty, belum
+    dipakai, belum kedaluwarsa, tidak sedang dipakai order lain),
+    atau None. Hanya baca — tanpa efek samping tulis, supaya aman
+    dipanggil tiap render Akun Saya (kupon_aktif punya efek samping
+    dan mencakup kupon referral juga)."""
+    try:
+        data = _load_referrals()
+    except Exception:
+        return None
+    now = int(time.time())
+    best = None
+    for c in data.get("coupons") or []:
+        if c.get("pemilik") != chat_id or c.get("status") != "aktif":
+            continue
+        if c.get("source") != "loyalty":
+            continue
+        if now > int(c.get("kedaluwarsa") or 0):
+            continue
+        if c.get("order_id"):
+            continue
+        if best is None or int(c.get("kedaluwarsa") or 0) < int(best.get("kedaluwarsa") or 0):
+            best = c
+    return best
+
+
+def _loyalty_level_info(chat_id, orders=None):
+    """Level + progres + kupon loyalitas aktif pengguna ini. Balik
+    dict {done, level, next_milestone, next_pct, remaining, coupon}.
+    next_* None kalau semua milestone sudah tercapai."""
+    done = _loyalty_done_count(chat_id, orders)
+    if done >= 5:
+        level = "VIP"
+    elif done >= 3:
+        level = "Setia"
+    else:
+        level = "Pemula"
+    nxt = None
+    for milestone, pct in LOYALTY_MILESTONES:
+        if done < milestone:
+            nxt = (milestone, pct)
+            break
+    return {"done": done, "level": level,
+            "next_milestone": nxt[0] if nxt else None,
+            "next_pct": nxt[1] if nxt else None,
+            "remaining": (nxt[0] - done) if nxt else 0,
+            "coupon": _loyalty_active_coupon(chat_id)}
+
+
+def _loyalty_level_lines(chat_id, orders=None):
+    """Baris teks level loyalitas untuk Akun Saya (tanpa nominal harga,
+    tanpa data pembeli lain, tanpa angka stok supplier)."""
+    info = _loyalty_level_info(chat_id, orders)
+    lines = ["🎖️ Level Loyalitas: %s" % info["level"],
+             "Order selesai: %s" % info["done"]]
+    if info["next_milestone"] is not None:
+        lines.append("%s lagi ke kupon %s%% (order selesai ke-%s)" % (
+            info["remaining"], info["next_pct"], info["next_milestone"]))
+    else:
+        lines.append("Level tertinggi, semua milestone tercapai.")
+    coupon = info["coupon"]
+    if coupon:
+        lines.append("🎟️ Kupon loyalitas aktif: hemat %s%%, berlaku sampai %s" % (
+            coupon.get("pct"), wib_str("%d %b %Y", coupon.get("kedaluwarsa") or 0)))
+    return lines
+
+
 def _loyalty_issue_coupon(buyer, milestone, pct):
     """Terbitkan 1 kupon loyalitas (sekali pakai, TTL 30 hari) ke
     tabel coupons referrals.json yang sama (source:"loyalty",
@@ -10152,7 +10267,8 @@ def _points_on_order_refunded(order):
 # lewati siklus itu (next_due maju ke siklus berikut, tanpa retry).
 SUBSCRIPTION_LABELS = {"regular_1d": "Regular 1 Hari",
                        "regular_3d": "Regular 3 Hari",
-                       "regular_7d": "Regular 7 Hari"}
+                       "regular_7d": "Regular 7 Hari",
+                       "bundle": "Paket Coba"}
 
 
 def _load_subscriptions():
@@ -10189,6 +10305,9 @@ def subscription_create(chat_id, product_id, quantity):
         quantity = int(quantity or 0)
     except Exception:
         return None, "Jumlah tidak valid."
+    if product_id == BUNDLE_PRODUCT:
+        # Bundel: qty dikunci 30 (10+10+10), tidak bisa dipilih.
+        quantity = BUNDLE_TOTAL_QTY
     if quantity < MIN_GSUITE_QTY or quantity > MAX_ORDER_QTY:
         return None, "Jumlah langganan %s-%s akun." % (MIN_GSUITE_QTY, MAX_ORDER_QTY)
     # S-H: cek duplikat + append atomik (dua create bersamaan untuk
@@ -10227,7 +10346,15 @@ def _subscription_expected_charge(chat_id, product_id, quantity, product):
     """Tagihan per siklus langganan (harga order ulang + biaya tier):
     rumus yang sama seperti create_order_and_show_qris (sell_price_
     for_user + topup 7% tier lama). Dipakai cek saldo sebelum order
-    dibuat, supaya saldo kurang ketahuan sebelum ada order nyangkut."""
+    dibuat, supaya saldo kurang ketahuan sebelum ada order nyangkut.
+    Bundel: harga paket live (bundle_sell_total) + 7% modal tier lama
+    — JANGAN lewat sell_price_for_user (None untuk bundel, tagihan
+    bisa jatuh ~Rp0)."""
+    if product_id == BUNDLE_PRODUCT:
+        _tier = user_price_tier(chat_id)
+        _sell = bundle_sell_total(_tier)
+        _topup = bundle_modal_total() * 7 // 100 if _tier == "old" else 0
+        return _sell + _topup
     sell_each = sell_price_for_user(product_id, quantity, chat_id)
     if sell_each is None:
         sell_each = product.get("price_per_account") or 0
@@ -10270,7 +10397,18 @@ def _subscription_fire(sub, now):
 
     products = get_products(force=True)
     product = find_product(products, pid) if products else None
-    if not product or is_paused(pid):
+    if pid == BUNDLE_PRODUCT:
+        # Bundel tidak ada di katalog: gerbangnya all-or-nothing per
+        # leg (stok + tipe Otomatis strict), tanpa PO. Saldo reseller
+        # dicek create_bundle_order_and_show_qris + pay_with_balance.
+        if not products:
+            return _skip("katalog tidak bisa dimuat.", "catalog")
+        if any(is_paused(_pid) for _pid, _q in BUNDLE_LEGS):
+            return _skip("Paket Coba sedang dijeda.", "unavailable")
+        _ready, _leg = bundle_stock_ready(products)
+        if not _ready:
+            return _skip("stok Paket Coba belum lengkap.", "unavailable")
+    elif not product or is_paused(pid):
         return _skip("produk tidak tersedia / dijeda.", "unavailable")
     if find_pending_order(load_orders(), buyer):
         return _skip("kamu masih punya pesanan aktif.", "pending")
@@ -10314,8 +10452,15 @@ def _subscription_fire(sub, now):
         # langsung dibayar dari saldo di bawah.
         # skip_coupon=True (S-B2/R4): langganan hanya Promo Setia/list —
         # kupon referral + voucher TIDAK dipakai perpanjangan otomatis.
-        created = create_order_and_show_qris(
-            buyer, username, is_po=True, show_payment=False, skip_coupon=True)
+        # Bundel: tanpa PO (all-or-nothing), tanpa kupon/voucher/Setia/
+        # reseller/teman — harga paketnya sendiri; show_payment=False
+        # supaya jalur otomatis tidak menampilkan layar bayar.
+        if pid == BUNDLE_PRODUCT:
+            created = create_bundle_order_and_show_qris(
+                buyer, username, show_payment=False)
+        else:
+            created = create_order_and_show_qris(
+                buyer, username, is_po=True, show_payment=False, skip_coupon=True)
         if not created or created.get("status") != "awaiting_payment_choice":
             # Gerbang di create_order gagal (pesan penjelas sudah dikirim
             # di sana, mis. produk dijeda / stok habis tanpa PO).
@@ -10828,6 +10973,9 @@ def show_saldo(chat_id, message=None):
             "Poin didapat tiap order selesai (1%% dari total bayar) dan "
             "bisa dipakai potong harga di layar bayar (100 poin = Rp1.000).\n"
             "\n"
+            "🎁 Bonus top up: Rp200.000 ke atas +5%%, Rp500.000 ke atas +7%%. "
+            "Bonus masuk saldo, bukan tunai.\n"
+            "\n"
             "Pilih nominal top up di bawah, scan QRIS-nya, saldo masuk\n"
             "otomatis begitu bayar." % (
                 rp(bal), fmt_n(pts),
@@ -10846,12 +10994,14 @@ def show_saldo(chat_id, message=None):
 # beranda lagi (callback "stock" yang sudah ada), bukan layar baru.
 
 def show_account(chat_id, message=None):
-    """Menu Akun Saya: History, Testimoni, Settings, Refresh Stok,
-    plus kembali ke beranda."""
-    text = ("👤 Akun Saya\n"
-            "\n"
-            "Riwayat pesanan, testimoni, pengaturan akun, "
-            "dan refresh stok.")
+    """Menu Akun Saya: level loyalitas (live) + History, Testimoni,
+    Settings, Refresh Stok, plus kembali ke beranda."""
+    lines = ["👤 Akun Saya", ""]
+    lines.extend(_loyalty_level_lines(chat_id))
+    lines.extend(["",
+                  "Riwayat pesanan, testimoni, pengaturan akun, "
+                  "dan refresh stok."])
+    text = "\n".join(lines)
     rows = [
         [("◈ History", "riwayat", "primary")],
         [("⭐ Testimoni", "testimoni", "primary")],
@@ -10899,7 +11049,7 @@ def show_subscriptions(chat_id, message=None):
              "habis, dengan email baru. Bayar dari saldo kamu, tidak "
              "perlu order manual lagi.",
              "",
-             "✅ Order ulang otomatis tiap 1/3/7 hari, email baru tiap siklus",
+             "✅ Order ulang otomatis tiap 1/3/7 hari, Paket Coba tiap 7 hari, email baru tiap siklus",
              "💰 Bayar dari saldo, harga Promo Setia berlaku",
              "⏸ Saldo kurang, siklus dilewati dan dicoba lagi berikutnya",
              "❌ Bisa dibatalkan kapan saja",
@@ -10927,12 +11077,18 @@ def show_subscription_new(chat_id, message=None):
     rows = [[("Regular 1 Hari (tiap 1 hari)", "sub:prod:regular_1d", "primary")],
             [("Regular 3 Hari (tiap 3 hari)", "sub:prod:regular_3d", "primary")],
             [("Regular 7 Hari (tiap 7 hari)", "sub:prod:regular_7d", "primary")],
+            [("📦 Paket Coba (tiap 7 hari)", "sub:prod:bundle", "primary")],
             [("« Kembali", "sub:list", "primary")]]
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
 def show_subscription_qty(chat_id, product_id, message=None):
-    """Layar buat langganan, langkah 2: pilih jumlah per siklus."""
+    """Layar buat langganan, langkah 2: pilih jumlah per siklus.
+    Bundel lewati langkah ini (qty dikunci 30 = 10+10+10)."""
+    if product_id == BUNDLE_PRODUCT:
+        show_subscription_confirm(chat_id, product_id, BUNDLE_TOTAL_QTY,
+                                  message=message)
+        return
     text = ("🔁 Buat Langganan — %s\n"
             "\n"
             "Pilih jumlah per siklus." % SUBSCRIPTION_LABELS.get(product_id, product_id))
@@ -10954,11 +11110,17 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
     + saldo saat ini)."""
     products = get_products()
     product = find_product(products, product_id) if products else None
-    if product is not None:
+    if product is not None or product_id == BUNDLE_PRODUCT:
         charge = _subscription_expected_charge(chat_id, product_id, quantity, product)
         charge_txt = rp(charge)
     else:
         charge_txt = "tidak bisa dicek sekarang"
+    _bundle_note = ""
+    if product_id == BUNDLE_PRODUCT:
+        _bundle_note = ("\n\nPaket Coba berisi 10 akun 1 Hari + 10 akun 3 Hari + "
+                        "10 akun 7 Hari. Akun 1 Hari habis lebih dulu (1 hari), "
+                        "akun 7 Hari habis di akhir siklus; siklus berikutnya "
+                        "bot order ulang bundel baru dengan email baru.")
     text = ("🔁 Konfirmasi Langganan\n"
             "\n"
             "Produk: %s\n"
@@ -10970,10 +11132,10 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
             "Bot order ulang otomatis saat jatuh tempo, dengan email "
             "baru, dan bayar dari saldo. "
             "Saldo kurang -> siklus dilewati, dicoba lagi siklus "
-            "berikutnya." % (
+            "berikutnya.%s" % (
                 SUBSCRIPTION_LABELS.get(product_id, product_id), quantity,
                 SUBSCRIPTION_DUR_DAYS.get(product_id, "-"), charge_txt,
-                rp(get_user_balance(chat_id))))
+                rp(get_user_balance(chat_id)), _bundle_note))
     rows = [[("✅ Aktifkan Langganan", "sub:confirm:%s:%s" % (product_id, quantity), "success")],
             [("« Kembali", "sub:list", "primary")]]
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
@@ -15197,7 +15359,7 @@ _BALANCE_STALE_ALERT_AT = [0]
 BALANCE_STALE_SECONDS = 600
 
 
-def create_bundle_order_and_show_qris(chat_id, username):
+def create_bundle_order_and_show_qris(chat_id, username, show_payment=True):
     """Buat order Paket Coba (bundel multi-leg) lalu tampilkan pilihan
     cara bayar. All-or-nothing: bundel hanya dibuat kalau ketiga leg
     ready (bundle_stock_ready) DAN saldo reseller menutup modal total
@@ -15205,8 +15367,9 @@ def create_bundle_order_and_show_qris(chat_id, username):
     bundel (Habis), order TIDAK dibuat, JANGAN PO sebagian. Bundel
     adalah harga paketnya sendiri: kupon/voucher/Setia/reseller/teman
     tidak dipakai (poin tetap boleh, cap modal gabungan di
-    _points_redeemable). Balik dict order, atau None kalau tidak jadi
-    dibuat."""
+    _points_redeemable). show_payment=False (langganan otomatis):
+    layar pilih bayar tidak ditampilkan, pemanggil yang membayar dari
+    saldo. Balik dict order, atau None kalau tidak jadi dibuat."""
     orders = load_orders()
     existing = find_pending_order(orders, chat_id)
     if existing:
@@ -15289,7 +15452,8 @@ def create_bundle_order_and_show_qris(chat_id, username):
     orders.append(order)
     save_orders(orders)
     clear_state(chat_id)
-    show_payment_choice(chat_id, order, orders)
+    if show_payment:
+        show_payment_choice(chat_id, order, orders)
     return order
 
 
@@ -18747,6 +18911,10 @@ def handle_callback(query):
             return
         pid = parts[2]
         if pid not in SUBSCRIPTION_PRODUCTS:
+            return
+        if pid == BUNDLE_PRODUCT:
+            # Bundel tidak punya langkah pilih qty (dikunci 30).
+            show_subscription_confirm(chat_id, pid, BUNDLE_TOTAL_QTY, message=msg)
             return
         try:
             qty = int(parts[3])
