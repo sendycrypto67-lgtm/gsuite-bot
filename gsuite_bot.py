@@ -1520,10 +1520,11 @@ def _regular_out_of_stock(products):
 
 def main_menu_keyboard(chat_id=None, products=None):
     # Beranda dirapikan (Sendy 7 Des 2026 22:00 WIB): dari 10+ tombol
-    # jadi 6 — Order, Saldo Saya, Ajak Teman, Testimoni, Info,
+    # jadi 6 — Order, Saldo Saya, Ajak Teman, Langganan, Info,
     # Akun Saya. Tombol GSuite X Payment DIHAPUS dari beranda (GXP
-    # sudah ada di dalam layar Order). History, Langganan, Settings,
-    # dan Refresh Stok pindah ke menu "Akun Saya". S&K pindah ke
+    # sudah ada di dalam layar Order). History, Testimoni, Settings,
+    # dan Refresh Stok pindah ke menu "Akun Saya" (tukar posisi
+    # Testimoni/Langganan, Sendy 8 Des 2026 11:53 WIB). S&K pindah ke
     # dalam Info. Pre-Order HANYA tampil kalau ada Regular yang
     # stoknya habis (products harus dipasok pemanggil yang sudah
     # punya katalog, mis. show_menu; tanpa products, tombol itu
@@ -1537,7 +1538,7 @@ def main_menu_keyboard(chat_id=None, products=None):
     rows += [
         [("💰 Saldo Saya", "saldo", "primary"),
          ("🎁 Ajak Teman", "referral", "primary")],
-        [("⭐ Testimoni", "testimoni", "primary"),
+        [("🔁 Langganan", "sub:list", "primary"),
          ("◈ Info", "info", "primary")],
         [("👤 Akun Saya", "account", "primary")],
     ]
@@ -9779,7 +9780,7 @@ def _subscription_fire(sub, now):
             if int(now) - _last >= 86400:
                 _SUB_SKIP_NOTIFIED[_k] = int(now)
                 send_message(buyer,
-                             "🔄 Langganan %s (%s akun) dilewati siklus ini: %s "
+                             "🔁 Langganan %s (%s akun) dilewati siklus ini: %s "
                              "Dicoba lagi di siklus berikutnya."
                              % (_sub_label(sub), qty, reason))
         _advance()
@@ -9856,7 +9857,7 @@ def _subscription_fire(sub, now):
         _prev_charge = sub.get("last_charge")
         sub["last_charge"] = _actual
         _advance()
-        _msg = ("🔄 Langganan jalan: %s • %s akun sudah dipesan otomatis "
+        _msg = ("🔁 Langganan jalan: %s • %s akun sudah dipesan otomatis "
                 "dan dibayar dari saldo kamu (%s). Akun menyusul begitu "
                 "dibuat supplier." % (_sub_label(sub), qty, rp(_actual)))
         if _prev_charge and int(_prev_charge) != _actual:
@@ -10361,20 +10362,21 @@ def show_saldo(chat_id, message=None):
 
 
 # ---------------- Menu 👤 Akun Saya (perapihan beranda, Sendy 7 Des 2026 22:00 WIB) ----------------
-# History, Langganan, Settings, dan Refresh Stok pindah dari beranda
-# ke menu ini. Refresh Stok tetap berarti refresh stok lalu tampilkan
+# History, Testimoni, Settings, dan Refresh Stok pindah dari beranda
+# ke menu ini (Langganan keluar ke beranda, Sendy 8 Des 2026).
+# Refresh Stok tetap berarti refresh stok lalu tampilkan
 # beranda lagi (callback "stock" yang sudah ada), bukan layar baru.
 
 def show_account(chat_id, message=None):
-    """Menu Akun Saya: History, Langganan, Settings, Refresh Stok,
+    """Menu Akun Saya: History, Testimoni, Settings, Refresh Stok,
     plus kembali ke beranda."""
     text = ("👤 Akun Saya\n"
             "\n"
-            "Riwayat pesanan, langganan otomatis, pengaturan akun, "
+            "Riwayat pesanan, testimoni, pengaturan akun, "
             "dan refresh stok.")
     rows = [
         [("◈ History", "riwayat", "primary")],
-        [("🔄 Langganan", "sub:list", "primary")],
+        [("⭐ Testimoni", "testimoni", "primary")],
         [("◈ Settings", "settings", "primary")],
         [("↻ Refresh Stok", "stock", "primary")],
         [("« Kembali", "menu", "primary")],
@@ -10407,16 +10409,22 @@ def show_referral_screen(chat_id, message=None):
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
 
-# ---------------- Layar 🔄 Langganan (Sendy, 7 Des 2026) ----------------
+# ---------------- Layar 🔁 Langganan (Sendy, 7 Des 2026) ----------------
 
 def show_subscriptions(chat_id, message=None):
     """Layar daftar langganan aktif pengguna + buat/batalkan."""
     subs = [s for s in _load_subscriptions().get("subscriptions") or []
             if s.get("pemilik") == chat_id and s.get("status") == "aktif"]
-    lines = ["🔄 Langganan Otomatis",
+    lines = ["🔁 Langganan Otomatis",
              "",
-             "Bot pesan otomatis tiap habis masa aktif dan bayar dari "
-             "saldo kamu. Harga order ulang (Promo Setia) berlaku.",
+             "Sekali atur, bot order ulang otomatis tiap masa aktif "
+             "habis, dengan email baru. Bayar dari saldo kamu, tidak "
+             "perlu order manual lagi.",
+             "",
+             "✅ Order ulang otomatis tiap 1/3/7 hari, email baru tiap siklus",
+             "💰 Bayar dari saldo, harga Promo Setia berlaku",
+             "⏸ Saldo kurang, siklus dilewati dan dicoba lagi berikutnya",
+             "❌ Bisa dibatalkan kapan saja",
              ""]
     rows = []
     if not subs:
@@ -10428,16 +10436,16 @@ def show_subscriptions(chat_id, message=None):
         rows.append([("❌ Batalkan %s" % _sub_label(s),
                       "sub:cancel:%s" % s.get("id"), "danger")])
     rows.append([("➕ Buat Langganan", "sub:new", "success")])
-    rows.append([("« Kembali", "account", "primary")])
+    rows.append([("« Kembali", "menu", "primary")])
     edit_nav(chat_id, message, "\n".join(lines), reply_markup=inline_keyboard(rows))
 
 
 def show_subscription_new(chat_id, message=None):
     """Layar buat langganan, langkah 1: pilih produk."""
-    text = ("🔄 Buat Langganan\n"
+    text = ("🔁 Buat Langganan\n"
             "\n"
-            "Pilih produk. Bot akan pesan otomatis tiap habis masa aktif "
-            "dan bayar dari saldo kamu.")
+            "Pilih produk. Bot akan order ulang otomatis tiap habis "
+            "masa aktif, dengan email baru, dan bayar dari saldo kamu.")
     rows = [[("Regular 1 Hari (tiap 1 hari)", "sub:prod:regular_1d", "primary")],
             [("Regular 3 Hari (tiap 3 hari)", "sub:prod:regular_3d", "primary")],
             [("Regular 7 Hari (tiap 7 hari)", "sub:prod:regular_7d", "primary")],
@@ -10447,7 +10455,7 @@ def show_subscription_new(chat_id, message=None):
 
 def show_subscription_qty(chat_id, product_id, message=None):
     """Layar buat langganan, langkah 2: pilih jumlah per siklus."""
-    text = ("🔄 Buat Langganan — %s\n"
+    text = ("🔁 Buat Langganan — %s\n"
             "\n"
             "Pilih jumlah per siklus." % SUBSCRIPTION_LABELS.get(product_id, product_id))
     rows = []
@@ -10473,7 +10481,7 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
         charge_txt = rp(charge)
     else:
         charge_txt = "tidak bisa dicek sekarang"
-    text = ("🔄 Konfirmasi Langganan\n"
+    text = ("🔁 Konfirmasi Langganan\n"
             "\n"
             "Produk: %s\n"
             "Jumlah: %s akun\n"
@@ -10481,7 +10489,8 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
             "Harga per siklus: %s\n"
             "Saldo kamu: %s\n"
             "\n"
-            "Bot pesan otomatis saat jatuh tempo dan bayar dari saldo. "
+            "Bot order ulang otomatis saat jatuh tempo, dengan email "
+            "baru, dan bayar dari saldo. "
             "Saldo kurang -> siklus dilewati, dicoba lagi siklus "
             "berikutnya." % (
                 SUBSCRIPTION_LABELS.get(product_id, product_id), quantity,
@@ -10855,7 +10864,7 @@ def vote_close(chat_id):
 
 
 # ---------- TESTIMONI PEMBELI (Sendy, 7 Des 2026) ----------
-# Alur: pembeli ketuk ⭐ Testimoni di menu utama -> layar 5 testimoni
+# Alur: pembeli ketuk ⭐ Testimoni di menu Akun Saya -> layar 5 testimoni
 # terbit terbaru -> ✏️ Tulis Testimoni -> ketik teks (maks 300 karakter)
 # -> tersimpan pending -> admin terima pesan + tombol ✅ Terbitkan /
 # ❌ Tolak. Yang diterbitkan tampil di layar + dipost ke channel kalau
@@ -10940,7 +10949,7 @@ def testi_show_list(chat_id, message=None):
         for i, t in enumerate(items, 1):
             rows.append([("🗑 Hapus testimoni %s" % i,
                           "testi:del:%s" % t.get("id"), "danger")])
-    rows.append([("« Kembali", "menu", "primary")])
+    rows.append([("« Kembali", "account", "primary")])
     text = "\n".join(lines).rstrip("\n")
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
 
