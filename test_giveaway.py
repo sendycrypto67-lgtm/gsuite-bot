@@ -1,7 +1,9 @@
-"""Tests untuk Giveaway Mingguan (Sendy 7 Des 2026): undian tiap
-Minggu 19:00 WIB, peserta = pembeli dengan minimal 1 order selesai
-dalam 7 hari terakhir, 1 entri per pembeli, hadiah 10 akun Regular
-1 Hari gratis.
+"""Tests untuk Giveaway Harian (Sendy 9 Des 2026): undian tiap
+hari 20:00 WIB, peserta = pembeli dengan minimal 1 order selesai
+dalam jendela undian (20:00 kemarin s.d. 20:00 hari ini), 1 entri
+per pembeli, hadiah 10 akun Regular 1 Hari gratis. Stok hadiah
+habis -> pending_stock + retry otomatis tiap 30 menit sampai
+hadiah terkirim.
 
 Mock-based, no network, no Telegram, no MM, no bot live. Semua file
 data yang dibaca kode dipin ke fixture /tmp dan dipulihkan di akhir
@@ -42,13 +44,14 @@ USER3 = 111003  # order selesai lebih dari 7 hari lalu
 USER4 = 111004  # hanya order gagal/batal
 USER5 = 111005  # hanya order tes GSB-TEST-1
 USER6 = 111006  # order tes + 1 order selesai asli
-USER7 = 111007  # pemenang minggu lalu
+USER7 = 111007  # pemenang undian kemarin
 ADMIN1 = 581445854
 ADMIN2 = 5310306538
 
-# Minggu, 13 Des 2026 19:00 WIB (undian pertama)
-NOW = 1797163200
-SINCE = NOW - 7 * 86400
+# Minggu, 13 Des 2026 20:00 WIB (jam undian harian)
+NOW = 1797166800
+WS = NOW - 86400  # jendela: 20:00 kemarin s.d. 20:00 hari ini
+WE = NOW
 
 TMP = "/tmp/test_giveaway"
 TMP_GIVEAWAYS = TMP + "_giveaways.json"
@@ -103,24 +106,24 @@ def done_order(cid, oid, created, extra=None):
 
 
 BASE_ORDERS = [
-    done_order(USER1, "GSB-A1", NOW - 86400),
-    done_order(USER1, "GSB-A2", NOW - 2 * 86400),
-    done_order(USER1, "GSB-A3", NOW - 3 * 86400),
-    done_order(USER2, "GSB-B1", NOW - 6 * 86400),
-    done_order(USER3, "GSB-C1", NOW - 8 * 86400),
+    done_order(USER1, "GSB-A1", NOW - 3600),
+    done_order(USER1, "GSB-A2", NOW - 7200),
+    done_order(USER1, "GSB-A3", NOW - 10800),
+    done_order(USER2, "GSB-B1", NOW - 72000),
+    done_order(USER3, "GSB-C1", NOW - 90000),
     {"order_id": "GSB-D1", "buyer_chat_id": USER4, "status": "failed",
-     "product": "regular_1d", "quantity": 10, "created_at": NOW - 86400,
+     "product": "regular_1d", "quantity": 10, "created_at": NOW - 3600,
      "modal_total": 0},
     {"order_id": "GSB-TEST-1", "buyer_chat_id": USER5, "status": "done",
-     "product": "regular_1d", "quantity": 10, "created_at": NOW - 86400,
+     "product": "regular_1d", "quantity": 10, "created_at": NOW - 3600,
      "modal_total": 0},
     {"order_id": "GSB-TEST-1", "buyer_chat_id": USER6, "status": "done",
-     "product": "regular_1d", "quantity": 10, "created_at": NOW - 86400,
+     "product": "regular_1d", "quantity": 10, "created_at": NOW - 3600,
      "modal_total": 0},
-    done_order(USER6, "GSB-F1", NOW - 86400),
-    done_order(USER7, "GSB-G1", NOW - 86400),
-    done_order(ADMIN1, "GSB-H1", NOW - 86400),
-    done_order(ADMIN2, "GSB-H2", NOW - 86400),
+    done_order(USER6, "GSB-F1", NOW - 3600),
+    done_order(USER7, "GSB-G1", NOW - 3600),
+    done_order(ADMIN1, "GSB-H1", NOW - 3600),
+    done_order(ADMIN2, "GSB-H2", NOW - 3600),
 ]
 
 USERS_FIXTURE = {
@@ -130,8 +133,10 @@ USERS_FIXTURE = {
 }
 
 GIVEAWAYS_WITH_LAST_WINNER = {
-    "draws": [{"draw_id": "GW-20261206", "date": "2026-12-06 19:00 WIB",
+    "draws": [{"draw_id": "GW-20261212", "date": "2026-12-12 20:00 WIB",
                "participants": 5, "winner_chat_id": USER7,
+               "window_start": NOW - 2 * 86400,
+               "window_end": NOW - 86400,
                "trx_id": "TRX-LAMA", "product": "regular_1d",
                "quantity": 10, "prize_modal": 1500,
                "status": "done", "accounts": []}],
@@ -239,16 +244,16 @@ def admin_texts():
 # ================= A. peserta adil =================
 reset_files(orders=BASE_ORDERS, giveaways=GIVEAWAYS_WITH_LAST_WINNER)
 install_stubs()
-peserta = gw.eligible_participants(b.load_orders(), NOW)
+peserta = gw.eligible_participants(b.load_orders(), WS, WE, USER7)
 check("A1 pembeli 3 order selesai tetap 1 entri",
       peserta.count(USER1) == 1, "got %r" % (peserta,))
 check("A2 peserta = USER1, USER2, USER6 saja",
       peserta == [USER1, USER2, USER6], "got %r" % (peserta,))
-check("A3 order selesai > 7 hari lalu tidak ikut",
+check("A3 order selesai lebih dari 24 jam lalu tidak ikut",
       USER3 not in peserta)
 check("A4 hanya order gagal/batal tidak ikut",
       USER4 not in peserta)
-check("A5 pemenang minggu lalu tidak ikut",
+check("A5 pemenang undian kemarin tidak ikut",
       USER7 not in peserta)
 check("A6 admin 581445854 tidak ikut",
       ADMIN1 not in peserta)
@@ -258,14 +263,43 @@ check("A8 hanya order tes GSB-TEST-1 tidak ikut",
       USER5 not in peserta)
 check("A9 order tes diabaikan, order asli tetap dihitung",
       USER6 in peserta)
-reset_files(orders=[done_order(USER2, "GSB-EDGE1", SINCE),
-                    done_order(USER2, "GSB-EDGE2", SINCE - 1),
-                    done_order(USER1, "GSB-EDGE3", NOW)],
+reset_files(orders=[done_order(USER2, "GSB-EDGE1", WS),
+                    done_order(USER2, "GSB-EDGE2", WS - 1),
+                    done_order(USER1, "GSB-EDGE3", WE)],
             giveaways={"draws": []})
 install_stubs()
-peserta = gw.eligible_participants(b.load_orders(), NOW)
-check("A10 batas jendela: tepat 7 hari lalu ikut, 1 detik lewat tidak",
+peserta = gw.eligible_participants(b.load_orders(), WS, WE, None)
+check("A10 batas jendela: tepat 20:00 kemarin ikut, 1 detik lewat tidak",
       peserta == [USER1, USER2], "got %r" % (peserta,))
+# A11: pemenang 2 undian lalu BOLEH ikut lagi, hanya pemenang
+# kemarin yang dikecualikan.
+reset_files(orders=BASE_ORDERS, giveaways={
+    "draws": [
+        {"draw_id": "GW-20261211", "date": "2026-12-11 20:00 WIB",
+         "participants": 5, "winner_chat_id": USER7,
+         "window_start": NOW - 3 * 86400, "window_end": NOW - 2 * 86400,
+         "trx_id": "TRX-LAMA1", "product": "regular_1d",
+         "quantity": 10, "prize_modal": 1500,
+         "status": "done", "accounts": []},
+        {"draw_id": "GW-20261212", "date": "2026-12-12 20:00 WIB",
+         "participants": 4, "winner_chat_id": 999999,
+         "window_start": NOW - 2 * 86400, "window_end": NOW - 86400,
+         "trx_id": "TRX-LAMA2", "product": "regular_1d",
+         "quantity": 10, "prize_modal": 1500,
+         "status": "done", "accounts": []},
+    ]})
+install_stubs()
+peserta = gw.eligible_participants(b.load_orders(), WS, WE, 999999)
+check("A11 pemenang 2 undian lalu boleh ikut lagi",
+      USER7 in peserta, "got %r" % (peserta,))
+check("A12 jendela bersambung: window_end undian lalu = awal hari ini",
+      gw.current_window(NOW, gw._load_giveaways()) == (WS, WE),
+      "got %r" % (gw.current_window(NOW, gw._load_giveaways()),))
+reset_files(orders=[], giveaways={"draws": []})
+check("A13 tanpa riwayat undian: jendela mulai 8 Des 2026 19:00 WIB",
+      gw.current_window(NOW, gw._load_giveaways())[0]
+      == gw.FIRST_WINDOW_START,
+      "got %r" % (gw.current_window(NOW, gw._load_giveaways()),))
 
 # ================= B. pilih pemenang =================
 reset_files(orders=BASE_ORDERS, giveaways=GIVEAWAYS_WITH_LAST_WINNER)
@@ -419,7 +453,7 @@ _winner = res.get("winner_chat_id")
 _dms = [t for c, t in sent if c == _winner]
 check("F3 pemenang dapat DM: header hadiah + akun + penutup",
       len(_dms) == 3
-      and "Selamat! Kamu Menang Giveaway Mingguan" in _dms[0]
+      and "Selamat! Kamu Menang Giveaway Harian" in _dms[0]
       and "10 akun GSuite Regular 1 Hari GRATIS" in _dms[0]
       and "hadiah01@example.com" in _dms[1]
       and "hadiah10@example.com" in _dms[1]
@@ -431,16 +465,18 @@ check("F4 baris akun format email:password",
 _draws = load_giveaways().get("draws") or []
 check("F5 giveaways.json: 1 undian baru (lama tetap ada) + trx + akun",
       len(_draws) == 2
-      and _draws[0].get("draw_id") == "GW-20261206"
+      and _draws[0].get("draw_id") == "GW-20261212"
       and _draws[1].get("draw_id") == "GW-20261213"
       and _draws[1].get("winner_chat_id") == _winner
       and _draws[1].get("trx_id") == "TRX-GIVEAWAY-1"
       and len(_draws[1].get("accounts") or []) == 10
-      and _draws[1].get("participants") == 3,
+      and _draws[1].get("participants") == 3
+      and _draws[1].get("window_start") == WS
+      and _draws[1].get("window_end") == WE,
       "got %r" % (_draws,))
 check("F6 pengumuman dipanggil sekali dengan teks pemenang",
       len(announce_calls) == 1
-      and "Pemenang Giveaway Mingguan" in announce_calls[0]
+      and "Pemenang Giveaway Harian" in announce_calls[0]
       and "10 akun" in announce_calls[0],
       "got %r" % (announce_calls,))
 check("F7 orders.json TIDAK dimasuki order palsu",
@@ -454,7 +490,7 @@ check("F9 saldo bebas tepat Rp1500 (batas) -> jalan, order dibuat",
       res.get("status") == "done" and len(mm_calls) == 1,
       "got %r %r" % (res, mm_calls))
 res2 = gw.run_giveaway(now=NOW, rng=random.Random(7))
-check("F10 undian kedua di minggu sama -> already_drawn, order tidak dobel",
+check("F10 undian kedua di hari yang sama -> already_drawn, order tidak dobel",
       res2.get("status") == "already_drawn" and len(mm_calls) == 1,
       "got %r %r" % (res2, mm_calls))
 
@@ -507,9 +543,9 @@ check("H1 broadcast helper: kirim ke semua pengguna via sender injeksi",
       and all(t == "TEKS UJI" for _, t in sent_b),
       "got %r %r" % ((ok, fail), sent_b))
 txt = gw.build_announcement_text("@u1", "GW-20261213", 3)
-check("H2 teks pengumuman: nama, 10 akun, Minggu 19:00 WIB",
-      "@u1" in txt and "10 akun" in txt and "19:00 WIB" in txt
-      and "Pemenang Giveaway Mingguan" in txt,
+check("H2 teks pengumuman: nama, 10 akun, besok jam 20:00 WIB",
+      "@u1" in txt and "10 akun" in txt and "besok jam 20:00 WIB" in txt
+      and "Pemenang Giveaway Harian" in txt,
       "got %r" % (txt,))
 _user_texts = [txt,
                gw.build_winner_dm_texts("GW-20261213",
@@ -519,6 +555,70 @@ check("H3 teks pengguna: tanpa kata 'aku', tanpa em-dash",
       all(" aku " not in (" " + t + " ") and "—" not in t
           for t in _user_texts),
       "got %r" % (_user_texts,))
+
+# ================= I. stok habis -> pending + retry =================
+STOCK_ERR = {"ok": False,
+             "error": {"code": "out_of_stock",
+                       "message": "stok regular 1 hari tidak cukup "
+                                 "(tersedia 0)"}}
+reset_files(orders=BASE_ORDERS, giveaways=GIVEAWAYS_WITH_LAST_WINNER,
+            users=USERS_FIXTURE)
+install_stubs()
+MM_RESULT[0] = STOCK_ERR
+res = gw.run_giveaway(now=NOW, rng=random.Random(7))
+check("I1 stok habis -> status pending_stock, bukan failed",
+      res.get("status") == "pending_stock", "got %r" % (res,))
+check("I2 stok habis -> pemenang TIDAK dapat DM, tidak diumumkan",
+      all(c == ADMIN for c, _ in sent) and announce_calls == [])
+check("I3 stok habis -> admin dikabari tepat sekali",
+      len(admin_texts()) == 1
+      and "TERTUNDA" in admin_texts()[0],
+      "got %r" % (admin_texts(),))
+check("I4 stok habis -> undian tercatat pending_stock + pemenang",
+      len(load_giveaways()["draws"]) == 2
+      and load_giveaways()["draws"][1].get("status") == "pending_stock"
+      and load_giveaways()["draws"][1].get("winner_chat_id")
+      == res.get("winner_chat_id"),
+      "got %r" % (load_giveaways(),))
+# I5: retry saat stok masih habis -> tetap tertunda, diam (tidak ada
+# pesan baru ke admin, tidak ada DM).
+_sent_before = len(sent)
+res_retry = gw.retry_pending(now=NOW + 1800)
+check("I5 retry stok masih habis -> tetap pending, diam",
+      res_retry[0].get("status") == "still_pending"
+      and len(sent) == _sent_before
+      and load_giveaways()["draws"][1].get("status") == "pending_stock",
+      "got %r" % (res_retry,))
+# I6: retry saat stok sudah ada -> hadiah terkirim + diumumkan.
+MM_RESULT[0] = None
+gw.fetch_users_fresh = lambda: ({
+    str(USER1): {"username": "u1", "first_name": "U1"},
+    str(USER2): {"username": "u2", "first_name": "U2"},
+    str(USER6): {"username": "u6", "first_name": "U6"},
+}, "stub")
+_winner_i = res.get("winner_chat_id")
+res_retry = gw.retry_pending(now=NOW + 3600)
+check("I6 retry stok ada -> status done + trx tercatat",
+      res_retry[0].get("status") == "done"
+      and res_retry[0].get("trx_id") == "TRX-GIVEAWAY-1"
+      and load_giveaways()["draws"][1].get("status") == "done",
+      "got %r" % (res_retry,))
+_dms_i = [t for c, t in sent if c == _winner_i]
+check("I7 retry sukses -> pemenang dapat DM hadiah",
+      len(_dms_i) == 3
+      and "Selamat! Kamu Menang Giveaway Harian" in _dms_i[0],
+      "got %r" % (_dms_i,))
+check("I8 retry sukses -> pengumuman dipanggil sekali",
+      len(announce_calls) == 1
+      and "Pemenang Giveaway Harian" in announce_calls[0],
+      "got %r" % (announce_calls,))
+# I9: retry tanpa yang tertunda -> diam total.
+reset_files(orders=BASE_ORDERS, giveaways={"draws": []})
+install_stubs()
+res_retry = gw.retry_pending(now=NOW + 3600)
+check("I9 tidak ada yang tertunda -> retry diam, hasil kosong",
+      res_retry == [] and sent == [] and mm_calls == [],
+      "got %r" % (res_retry,))
 
 # restore module-level file paths + admin id
 for _k, _v in _ORIG.items():
