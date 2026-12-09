@@ -36,6 +36,9 @@ import gsuite_bot as b
 # tes tidak pernah menyentuh file data asli di folder repo.
 b.USER_BALANCES_FILE = "/tmp/test_po_regular_balances.json"
 b.REFERRALS_FILE = "/tmp/test_po_regular_referrals.json"
+# Perawatan 10 Des 2026: timer debounce broadcast restock kini
+# disimpan ke file tiap kali terkirim — pin ke /tmp juga.
+b.RESTOCK_BROADCAST_STATE_FILE = "/tmp/test_po_regular_restock_state.json"
 
 PASS = []
 FAIL = []
