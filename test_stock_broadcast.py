@@ -37,12 +37,17 @@ import gsuite_bot as b
 # kupon_aktif saat menemukan kupon kedaluwarsa; PRICE_TIER_FILE
 # dihapus 9 Des 2026 bersama mesin tier).
 _PIN_REF = "/tmp/test_stock_broadcast_referrals.json"
-for _pf in (_PIN_REF,):
+_PIN_RB = "/tmp/test_stock_broadcast_restock_state.json"
+for _pf in (_PIN_REF, _PIN_RB):
     try:
         os.remove(_pf)
     except Exception:
         pass
 b.REFERRALS_FILE = _PIN_REF
+# Perawatan 10 Des 2026: timer debounce broadcast restock kini
+# disimpan ke file tiap kali terkirim — pin ke /tmp supaya skenario
+# di sini tidak menulis state live.
+b.RESTOCK_BROADCAST_STATE_FILE = _PIN_RB
 
 PASS = []
 FAIL = []
