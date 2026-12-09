@@ -5985,6 +5985,41 @@ _LAST_RESTOCK_BROADCAST_AT = [0]
 RESTOCK_1D_ABUNDANT_MIN = 20
 RESTOCK_1D_BROADCAST_DEBOUNCE = 21600
 _LAST_RESTOCK_1D_BROADCAST_AT = [0]
+# State debounce broadcast restock disimpan ke file (perawatan
+# 10 Des 2026 00:00 WIB): timer sebelumnya hanya di memori ([0]) dan
+# reset ke 0 tiap restart bot — 9 Des 2026 broadcast restock terkirim
+# 4x (00:06, 07:49, 12:41, 17:12), dua di antaranya berjarak < 6 jam
+# karena restart 07:50-08:02, 12:49-13:26, dan 15:48 mengulang timer.
+# Aturan Sendy 6 Des 2026 12:15 WIB (maks 1x per 6 jam) harus tetap
+# berlaku walau bot restart: muat dari file saat nyala, simpan tiap
+# kali broadcast terkirim. File rusak/hilang = belum pernah kirim (0).
+RESTOCK_BROADCAST_STATE_FILE = os.path.join(
+    BASE_DIR, "restock_broadcast_state.json")
+
+
+def _load_restock_broadcast_state():
+    st = _load_json(RESTOCK_BROADCAST_STATE_FILE, {})
+    return st if isinstance(st, dict) else {}
+
+
+def _save_restock_broadcast_state():
+    _save_json(RESTOCK_BROADCAST_STATE_FILE, {
+        "general": _LAST_RESTOCK_BROADCAST_AT[0],
+        "one_day": _LAST_RESTOCK_1D_BROADCAST_AT[0],
+    })
+
+
+def _init_restock_broadcast_timers():
+    st = _load_restock_broadcast_state()
+    for _key, _timer in (("general", _LAST_RESTOCK_BROADCAST_AT),
+                         ("one_day", _LAST_RESTOCK_1D_BROADCAST_AT)):
+        try:
+            _timer[0] = int(st.get(_key) or 0)
+        except (TypeError, ValueError):
+            _timer[0] = 0
+
+
+_init_restock_broadcast_timers()
 # Teks broadcast khusus 1 Hari, disetujui Sendy persis 9 Des 2026 07:28 WIB.
 RESTOCK_1D_ABUNDANT_TEXT = (
     "⚡🎉 GSuite 1 Hari RESTOCK MELIMPAH! 🎉⚡\n\n"
@@ -6182,6 +6217,7 @@ def _sync_stock_once_inner(_first):
         _now = time.time()
         if _now - _LAST_RESTOCK_BROADCAST_AT[0] >= RESTOCK_BROADCAST_DEBOUNCE:
             _LAST_RESTOCK_BROADCAST_AT[0] = _now
+            _save_restock_broadcast_state()
             all_names = [
                 STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
                 for pid in _BROADCAST_READY_PRODUCTS if pid in snap]
@@ -6208,6 +6244,7 @@ def _sync_stock_once_inner(_first):
         _now = time.time()
         if _now - _LAST_RESTOCK_1D_BROADCAST_AT[0] >= RESTOCK_1D_BROADCAST_DEBOUNCE:
             _LAST_RESTOCK_1D_BROADCAST_AT[0] = _now
+            _save_restock_broadcast_state()
             threading.Thread(target=broadcast_restock_1d, daemon=True,
                              name="restock-1d-broadcast").start()
         else:
