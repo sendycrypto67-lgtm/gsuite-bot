@@ -117,9 +117,9 @@ def reset_tier():
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 5 tombol callback (Order, Saldo, Langganan, Info, Akun Saya)",
+check("R1 beranda: tepat 6 tombol callback (Order, Saldo, Langganan, Info, Akun Saya, Giveaway)",
       [cb_ for _, cb_ in _btns if cb_] == ["order", "saldo", "sub:list",
-                                    "info", "account"],
+                                    "info", "account", "giveaway"],
       repr(_btns))
 check("R2 beranda: TIDAK ada tombol GXP di beranda",
       not any(cb_ == "order_gxp" for _, cb_ in _btns), repr(_btns))
@@ -340,6 +340,39 @@ check("R34 inline_keyboard: tombol URL 4 elemen membawa style",
       b.inline_keyboard([[("X", "https://t.me/x", "url", "danger")]]) ==
       {"inline_keyboard": [[{"text": "X", "url": "https://t.me/x",
                              "style": "danger"}]]})
+
+# ---------- 11. tombol Giveaway di atas TopNod ----------
+# (Sendy 9 Des 2026 19:37 WIB, disetujui: tombol info giveaway
+# harian di beranda, tepat di atas TopNod, biru, callback.)
+install_stubs(_cat())
+_kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
+_rows = _kb["inline_keyboard"]
+check("R35 Giveaway: ADA tombol, tepat di atas TopNod, biru",
+      any(btn.get("text") == "🎁 Giveaway" for row in _rows for btn in row)
+      and _rows[-2] == [{"text": "🎁 Giveaway",
+                         "callback_data": "giveaway",
+                         "style": "primary"}]
+      and _rows[-1] == [{"text": "🎡 TopNod",
+                         "url": "https://t.me/topnodreff_bot",
+                         "style": "danger"}],
+      repr(_rows))
+install_stubs(_cat())
+edits.clear()
+cb("giveaway")
+check("R36 Giveaway diklik: tampil info harian 20:00 + 10 akun + "
+      "broadcast bot + channel + tombol Kembali",
+      edits and "Giveaway Harian" in edits[-1][1]
+      and "20:00 WIB" in edits[-1][1]
+      and "10 akun" in edits[-1][1]
+      and "broadcast di bot" in edits[-1][1]
+      and "@bahangarapan_channel" in edits[-1][1]
+      and "Syarat dan ketentuan berlaku" in edits[-1][1]
+      and ("« Kembali", "menu") in flat(edits[-1][2]),
+      repr(edits[-1][1][:300] if edits else edits))
+check("R37 teks info Giveaway: tanpa kata 'aku', tanpa em-dash",
+      " aku " not in (" " + b.GIVEAWAY_INFO_TEXT + " ")
+      and "—" not in b.GIVEAWAY_INFO_TEXT,
+      repr(b.GIVEAWAY_INFO_TEXT))
 
 print("---")
 print("PASS %d FAIL %d" % (len(PASS), len(FAIL)))
