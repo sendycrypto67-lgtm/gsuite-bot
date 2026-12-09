@@ -31,6 +31,9 @@ import gsuite_bot as b
 # Audit mendalam 7 Des 2026, area 5: pin file data ke /tmp supaya
 # tes tidak pernah menyentuh file data asli di folder repo.
 b.REFERRALS_FILE = "/tmp/test_retry_on_restock_referrals.json"
+# Perawatan 10 Des 2026: timer debounce broadcast restock kini
+# disimpan ke file tiap kali terkirim — pin ke /tmp juga.
+b.RESTOCK_BROADCAST_STATE_FILE = "/tmp/test_retry_on_restock_state.json"
 
 # Section A stubs credit_failed_order / _resolve_failed_paid_order with
 # lambdas; section B needs the real functions back, so keep references
