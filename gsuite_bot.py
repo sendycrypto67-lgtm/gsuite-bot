@@ -9826,19 +9826,20 @@ def testi_delete(chat_id, testi_id, message=None):
 GIVEAWAY_INFO_TEXT = (
     "🎁 Giveaway Harian\n"
     "\n"
-    "Setiap hari jam 20:00 WIB, bot mengundi 1 pemenang.\n"
-    "Pemenang dapat 10 akun GSuite Regular 1 Hari gratis, "
-    "dikirim otomatis lewat chat bot.\n"
+    "⏰ Setiap hari jam 20:00 WIB, bot mengundi 1 pemenang. 🎉\n"
+    "🏆 Pemenang dapat 10 akun GSuite Regular 1 Hari gratis, "
+    "dikirim otomatis lewat chat bot. 📩\n"
     "\n"
-    "Cara ikut:\n"
-    "◈ Selesaikan minimal 1 order di jendela undian (jam 20:00 "
+    "✨ Cara ikut:\n"
+    "✅ Selesaikan minimal 1 order di jendela undian (jam 20:00 "
     "kemarin sampai jam 20:00 hari ini).\n"
-    "◈ 1 pembeli = 1 entri, berapa pun jumlah ordernya.\n"
-    "◈ Pemenang diumumkan lewat broadcast di bot ini dan di "
+    "🎲 Setiap pembeli mendapatkan kesempatan undian otomatis, "
+    "hasilnya diacak oleh bot.\n"
+    "📢 Pemenang diumumkan lewat broadcast di bot ini dan di "
     "channel @bahangarapan_channel.\n"
     "\n"
-    "Syarat dan ketentuan berlaku. Giveaway bisa dihentikan "
-    "kapan saja atas keputusan admin.")
+    "📋 Syarat dan ketentuan berlaku. Giveaway bisa dihentikan "
+    "kapan saja atas keputusan admin. 🙏")
 
 # S&K carousel 5 pages, in the supplier order, with the supplier texts.
 # No member ranking system: that is the supplier loyalty program, not used
