@@ -614,7 +614,15 @@ try:
 except ValueError:
     PAY2328_IDR_PER_USD = 16500.0
 
-_products_cache = {"at": 0, "data": None}
+# Circuit breaker katalog (9 Des 2026): setelah fetch /products gagal
+# (supplier down), jangan coba jaringan lagi selama jendela ini. Tanpa
+# ini, tiap get_products(force=True) di handler bisa menggantung sampai
+# ~93 detik (retry 3x @ timeout 30 detik) dan karena handler Telegram
+# single-thread, semua balasan bot ikut macet. Selama jendela aktif,
+# get_products langsung kembalikan cache basi.
+_PRODUCTS_FAIL_WINDOW = 120
+
+_products_cache = {"at": 0, "data": None, "fail_until": 0}
 _domains_cache = {"at": 0, "data": None}
 
 # Waktu bot mulai, dipakai untuk Uptime di /start (format "1h 0m").
@@ -1683,8 +1691,14 @@ def get_products(force=False):
     with DATA_LOCK:
         _cached = _products_cache["data"]
         _cached_at = _products_cache["at"]
+        _fail_until = _products_cache.get("fail_until", 0)
     if not force and _cached and now - _cached_at < 60:
         return _copy.deepcopy(_cached)
+    # Circuit breaker: supplier baru saja gagal — jangan bakar waktu di
+    # jaringan, langsung pakai cache basi supaya handler tetap jawab.
+    # Tanpa cache, kembalikan None langsung (sama seperti fetch gagal).
+    if now < _fail_until:
+        return _copy.deepcopy(_cached) if _cached else None
     try:
         req = urllib.request.Request(PRODUCTS_URL, headers={"User-Agent": "gsuite-bot/1.0"})
         # R-1: pakai _urlopen_with_retry — blip jaringan tidak langsung
@@ -1723,6 +1737,7 @@ def get_products(force=False):
     except Exception as e:
         log("get_products error %s" % e)
         with DATA_LOCK:
+            _products_cache["fail_until"] = time.time() + _PRODUCTS_FAIL_WINDOW
             _stale = _products_cache["data"]
             _stale_at = _products_cache["at"]
         if _stale:
@@ -1767,9 +1782,11 @@ def get_products(force=False):
                     send_message(ADMIN_CHAT_ID, _msg)
     # Tulis data DULU baru timestamp, supaya pembaca tidak pernah
     # mendapat timestamp baru dengan data lama (audit, temuan S6).
+    # Fetch sukses juga mereset circuit breaker.
     with DATA_LOCK:
         _products_cache["data"] = products
         _products_cache["at"] = now
+        _products_cache["fail_until"] = 0
     return _copy.deepcopy(products)
 
 
