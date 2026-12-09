@@ -61,9 +61,10 @@ _rows = kb_rows(_kb)
 _flat = [btn for row in _rows for btn in row]
 check("menu: TIDAK ada lagi tombol GXP di beranda (pindah ke layar Order)",
       not any(cb == "order_gxp" for _, cb, _ in _flat), repr(_rows))
-check("menu: beranda 5 tombol callback (Order, Saldo, Langganan, Info, Akun Saya)",
+check("menu: beranda 6 tombol callback (Order, Saldo, Langganan, Info, Akun Saya, Giveaway)",
       [cb for _, cb, _ in _flat if cb] == ["order", "saldo",
-                                     "sub:list", "info", "account"],
+                                     "sub:list", "info", "account",
+                                     "giveaway"],
       repr(_rows))
 check("menu: tombol TopNod dipasang lagi paling bawah, merah (Sendy 9 Des 2026 13:23 WIB)",
       any(text == "🎡 TopNod" for text, _, _ in _flat)
