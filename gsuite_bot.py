@@ -141,6 +141,12 @@ KARUHUN_RECONCILE_INTERVAL = 600
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
 STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
 BALANCE_FILE = os.path.join(BASE_DIR, "balance_snapshot.json")
+# Cache katalog di disk (9 Des 2026): get_products menyimpan hasil fetch
+# sukses ke sini, supaya setelah restart bot menu tetap tampil berisi
+# katalog terakhir walaupun supplier sedang down (sebelum ini cache
+# hanya di memori, jadi /start sesudah restart + MM down menampilkan
+# blok Stok dan Harga yang kosong).
+PRODUCTS_CACHE_FILE = os.path.join(BASE_DIR, "products_cache.json")
 
 # ---------- SALDO PEMBELI (deposit, Sendy 2 Des 2026 22:53 WIB) ----------
 # balances.json: saldo tiap pembeli + jejak debit per order (anti-potong
@@ -1743,6 +1749,16 @@ def get_products(force=False):
         if _stale:
             log("get_products: pakai cache basi (umur %ss)" % int(now - _stale_at))
             return _copy.deepcopy(_stale)
+        # Memori kosong (mis. baru restart) + supplier down: coba cache
+        # katalog di disk dari fetch sukses terakhir, supaya menu tetap
+        # tampil berisi. File korup / tidak ada -> None seperti semula.
+        _disk = _load_json(PRODUCTS_CACHE_FILE, [])
+        if isinstance(_disk, list) and _disk:
+            log("get_products: pakai cache katalog disk (%d produk)" % len(_disk))
+            with DATA_LOCK:
+                _products_cache["data"] = _disk
+                _products_cache["at"] = now
+            return _copy.deepcopy(_disk)
         return None
     # Simpan stok ASLI supplier dulu (raw_stock) sebelum dibatasi saldo.
     # Restock/broadcast pakai raw_stock supaya topup/order (saldo naik turun)
@@ -1787,6 +1803,13 @@ def get_products(force=False):
         _products_cache["data"] = products
         _products_cache["at"] = now
         _products_cache["fail_until"] = 0
+    # Simpan juga ke disk (best-effort): menu tetap berisi setelah
+    # restart walaupun supplier sedang down. Hanya katalog tak kosong.
+    if products:
+        try:
+            _save_json(PRODUCTS_CACHE_FILE, products)
+        except Exception:
+            pass
     return _copy.deepcopy(products)
 
 
