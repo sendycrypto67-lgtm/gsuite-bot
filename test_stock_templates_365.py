@@ -132,9 +132,13 @@ check("empty: different day renders a different template",
 # ---------- format_stock_ready_broadcast (rotating) ----------
 EXPECTED_READY = st.STOCK_READY_TEMPLATES[337].replace(
     "{produk}", "GSuite Regular")
+# 9 Des 2026 07:28 WIB (Sendy: "lebih meriah dengan emoji"): teks template
+# ditambah penutup meriah yang dirotasi per hari.
+EXPECTED_CLOSER = b.STOCK_READY_FESTIVE_CLOSERS[
+    b._stock_template_day_index(NOW) % len(b.STOCK_READY_FESTIVE_CLOSERS)]
 check("ready: renders today's template with product filled",
       b.format_stock_ready_broadcast([], ["GSuite Regular"], now=NOW)
-      == EXPECTED_READY,
+      == EXPECTED_READY + "\n\n" + EXPECTED_CLOSER,
       repr(b.format_stock_ready_broadcast([], ["GSuite Regular"], now=NOW)))
 check("ready: no {produk} left, headline kept",
       "{produk}" not in b.format_stock_ready_broadcast(
