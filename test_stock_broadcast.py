@@ -144,6 +144,7 @@ b.broadcast_message = _orig_broadcast
 admin_msgs = []
 empty_calls = []
 ready_calls = []
+one_d_calls = []
 store = {}
 
 
@@ -193,6 +194,7 @@ b.send_message = lambda cid, text, **kw: admin_msgs.append(text) or {"ok": True}
 b.broadcast_stock_empty = lambda names: empty_calls.append(list(names)) or (1, 0)
 b.broadcast_stock_ready = lambda products, ready_names=None: ready_calls.append(
     list(ready_names or [])) or (1, 0)
+b.broadcast_restock_1d = lambda: one_d_calls.append(1) or (1, 0)
 b._check_stock_anomaly = lambda products: None
 b._check_wallet_reserve_warn = lambda: None
 
@@ -201,9 +203,11 @@ def reset_run(first_sync=False):
     admin_msgs.clear()
     empty_calls.clear()
     ready_calls.clear()
+    one_d_calls.clear()
     b._FIRST_SYNC = first_sync
     b._LAST_STOCK_EMPTY_BROADCAST_AT[0] = 0
     b._LAST_RESTOCK_BROADCAST_AT[0] = 0
+    b._LAST_RESTOCK_1D_BROADCAST_AT[0] = 0
 
 
 ALL_NAMES = ["GSuite Regular", "GSuite Regular 3 Hari",
@@ -388,6 +392,136 @@ set_products(ALL_OK)
 b.sync_stock_once()
 check("sync: ready works after the cleared first sync",
       ready_calls == [REGULAR_NAMES], repr(ready_calls))
+
+# 14. Penutup meriah broadcast ready (Sendy 9 Des 2026 07:28 WIB:
+# "lebih meriah dengan emoji"): menempel di teks template, berotasi,
+# tanpa harga/angka. Jalur fallback lama tidak berubah.
+_ready_text = b.format_stock_ready_broadcast([], ["GSuite Regular"], now=NOW)
+_today_tpl = b.STOCK_READY_TEMPLATES[
+    b._stock_template_day_index(NOW) % len(b.STOCK_READY_TEMPLATES)]
+check("ready-festive: teks template + penutup meriah",
+      _ready_text.startswith(
+          _today_tpl.replace("{produk}", "GSuite Regular"))
+      and _ready_text.endswith(
+          b.STOCK_READY_FESTIVE_CLOSERS[
+              b._stock_template_day_index(NOW)
+              % len(b.STOCK_READY_FESTIVE_CLOSERS)]),
+      repr(_ready_text))
+check("ready-festive: tanpa harga/angka stok",
+      "Rp" not in _ready_text and "Rp1.000" not in _ready_text,
+      repr(_ready_text))
+check("ready-festive: penutup berotasi per hari",
+      b.format_stock_ready_broadcast([], ["GSuite Regular"],
+                                     now=NOW + 86400).split("\n\n")[-1]
+      != _ready_text.split("\n\n")[-1],
+      repr(_ready_text.split("\n\n")[-1]))
+_orig_ready_tpl = b.STOCK_READY_TEMPLATES
+b.STOCK_READY_TEMPLATES = []
+_fallback_text = b.format_stock_ready_broadcast([], ["GSuite Regular"],
+                                                now=NOW)
+check("ready-festive: jalur fallback lama tidak kena penutup meriah",
+      not any(c in _fallback_text
+              for c in b.STOCK_READY_FESTIVE_CLOSERS),
+      repr(_fallback_text))
+b.STOCK_READY_TEMPLATES = _orig_ready_tpl
+check("ready-festive: teks khusus 1 Hari persis seperti disetujui",
+      b.RESTOCK_1D_ABUNDANT_TEXT == (
+          "⚡🎉 GSuite 1 Hari RESTOCK MELIMPAH! 🎉⚡\n\n"
+          "✨ Stok 1 Hari sudah kembali banyak!\n"
+          "🔥 Yang paling laris, biasanya cepat habis!\n"
+          "⏰ Siapa cepat, dia dapat!\n\n"
+          "✅ Akun jadi otomatis dalam hitungan menit\n"
+          "✅ Bayar QRIS\n\n"
+          "👉 Ketik /start dan order sekarang 🚀🎊"),
+      repr(b.RESTOCK_1D_ABUNDANT_TEXT))
+check("ready-festive: ambang melimpah 1 Hari = 20, debounce sendiri 6 jam",
+      b.RESTOCK_1D_ABUNDANT_MIN == 20
+      and b.RESTOCK_1D_BROADCAST_DEBOUNCE == 21600
+      and b._LAST_RESTOCK_1D_BROADCAST_AT is not b._LAST_RESTOCK_BROADCAST_AT)
+
+# 15. Broadcast khusus 1 Hari (Sendy 9 Des 2026 07:28 WIB). Broadcast
+# dikirim di thread daemon, jadi beri jeda singkat sebelum memeriksa.
+# 15a. Transisi eff 0 -> 25 saat 3/7 Hari masih 0: khusus jalan, umum diam.
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: eff 0->25 saat 3/7 Hari 0 -> khusus jalan, umum diam",
+      one_d_calls == [1] and ready_calls == [],
+      repr((one_d_calls, ready_calls)))
+# 15b. Transisi yang sama tapi ketiga Regular bisa dibeli: umum jalan,
+# khusus diam (tidak dobel).
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: umum jalan -> khusus diam (tidak dobel)",
+      ready_calls == [REGULAR_NAMES] and one_d_calls == [],
+      repr((one_d_calls, ready_calls)))
+# 15c. Di bawah ambang melimpah (0 -> 15): khusus diam.
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 15, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: eff 0->15 (di bawah 20) -> khusus diam",
+      one_d_calls == [] and ready_calls == [],
+      repr((one_d_calls, ready_calls)))
+# 15d. Debounce: transisi kedua dalam 6 jam tidak kirim lagi.
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: debounce setup, pertama terkirim", one_d_calls == [1],
+      repr(one_d_calls))
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: transisi kedua dalam 6 jam di-debounce",
+      one_d_calls == [1], repr(one_d_calls))
+b._LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time() - 21601
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: kirim lagi sesudah 6 jam", one_d_calls == [1, 1],
+      repr(one_d_calls))
+# 15e. First sync: transisi melimpah tapi tidak kirim.
+reset_run(first_sync=True)
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: first sync tidak kirim walau transisi melimpah",
+      one_d_calls == [] and ready_calls == [],
+      repr((one_d_calls, ready_calls)))
+
+# 16. Stok 1 Hari sudah tinggi lalu tetap tinggi (bukan transisi): diam.
+reset_run()
+set_prev({"regular_1d": 25}, raw_map={"regular_1d": 500})
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("1d: eff tetap 25 (bukan transisi 0->>=20) -> diam",
+      one_d_calls == [], repr(one_d_calls))
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
