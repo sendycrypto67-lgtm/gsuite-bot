@@ -628,6 +628,13 @@ except ValueError:
 # get_products langsung kembalikan cache basi.
 _PRODUCTS_FAIL_WINDOW = 120
 
+# Jendela cache katalog non-force (9 Des 2026, Sendy: "Gas coba start
+# instant"): 180 detik (3 menit, mengikuti interval sync stok). Cache
+# 60 detik gagal karena sync cuma tiap 3 menit, jadi sebagian besar
+# ketukan /start/menu tetap kena fetch live ~7 detik ke MM yang masih
+# lambat. Gerbang bayar/fulfill tetap force=True (cek live).
+_PRODUCTS_CACHE_TTL = 180
+
 _products_cache = {"at": 0, "data": None, "fail_until": 0}
 _domains_cache = {"at": 0, "data": None}
 
@@ -1686,7 +1693,7 @@ def _alert_mm_key_invalid():
 
 
 def get_products(force=False):
-    """GET /products publik, tanpa key. Cache 60 detik.
+    """GET /products publik, tanpa key. Cache 180 detik (3 menit).
     Cache dijaga lock dan selalu dikembalikan sebagai DEEP COPY (audit
     2 Des 2026, S18): pemanggil (mis. fulfill) boleh mengubah dict
     produknya tanpa meracuni cache. Kalau fetch gagal, kembalikan cache
@@ -1698,7 +1705,7 @@ def get_products(force=False):
         _cached = _products_cache["data"]
         _cached_at = _products_cache["at"]
         _fail_until = _products_cache.get("fail_until", 0)
-    if not force and _cached and now - _cached_at < 60:
+    if not force and _cached and now - _cached_at < _PRODUCTS_CACHE_TTL:
         return _copy.deepcopy(_cached)
     # Circuit breaker: supplier baru saja gagal — jangan bakar waktu di
     # jaringan, langsung pakai cache basi supaya handler tetap jawab.
@@ -9018,18 +9025,50 @@ def welcome_text(chat_id, username, products):
 
 BANNER_FILE = os.path.join(BASE_DIR, "banner.jpg")
 
+BANNER_SEEN_FILE = os.path.join(BASE_DIR, "banner_seen.json")
+
+
+def _load_banner_seen():
+    """chat_id yang sudah pernah menerima banner /start (Sendy 9 Des
+    2026): banner cuma dikirim sekali per orang, /start berikutnya
+    teks saja, supaya galeri media tidak penuh foto banner yang sama.
+    Daftar mulai kosong: pengguna lama menerima foto satu kali lagi
+    di /start berikutnya, lalu tidak pernah lagi."""
+    seen = _load_json_with_backup(BANNER_SEEN_FILE, [])
+    return set(seen) if isinstance(seen, list) else set()
+
+
+def _mark_banner_seen(chat_id):
+    seen = _load_banner_seen()
+    if chat_id in seen:
+        return
+    seen.add(chat_id)
+    data = sorted(seen)
+    try:
+        _save_json(BANNER_SEEN_FILE, data)
+        _save_json(BANNER_SEEN_FILE + ".bak", data)
+    except Exception as e:
+        log("simpan banner_seen gagal: %s" % e)
+
 
 def send_menu_photo(chat_id, username, products=None):
     """Kirim /start sebagai foto banner + caption sambutan (ala MM).
     Kalau banner tidak ada atau caption kepanjangan (>1024 karakter),
-    fallback kirim teks biasa."""
+    fallback kirim teks biasa.
+    Banner sekali saja (Sendy 9 Des 2026): chat yang sudah pernah
+    menerima banner langsung dapat teks biasa. chat_id baru dicatat
+    HANYA kalau kirim foto berhasil (ok); kalau gagal dan fallback
+    ke teks, tidak dicatat supaya /start berikutnya tetap mencoba
+    kirim foto."""
     products = products or get_products()
     text = welcome_text(chat_id, username, products)
     kb = main_menu_keyboard(chat_id, products)
-    if os.path.isfile(BANNER_FILE) and len(text) <= 1024:
+    if (os.path.isfile(BANNER_FILE) and len(text) <= 1024
+            and chat_id not in _load_banner_seen()):
         res = send_photo_cached(chat_id, BANNER_FILE, caption=text, reply_markup=kb,
                                 parse_mode="HTML")
         if res.get("ok"):
+            _mark_banner_seen(chat_id)
             return res
         log("send banner gagal, fallback teks: %s" % res.get("description"))
     return send_message(chat_id, text, reply_markup=kb)
@@ -9984,7 +10023,7 @@ def show_riwayat(chat_id, message=None):
 def show_stock(chat_id, message=None):
     """Refresh Stock screen in the supplier format: Regular / YouTube /
     YouTube B sections, totals line, update timestamp, 'Data fresh'."""
-    products = get_products(force=True)
+    products = get_products(force=False)
     reg1 = find_product(products, "regular_1d")
     reg3 = find_product(products, "regular_3d")
     reg7 = find_product(products, "regular_7d")
@@ -10757,7 +10796,7 @@ def show_order_menu(chat_id, message=None):
     YTB dipesan lewat workspace di Settings (durasi 35 hari).
     Perapihan beranda (Sendy 7 Des 2026 22:00 WIB): daftar harga
     lengkap tampil di sini (pindahan dari /start)."""
-    products = get_products(force=True)
+    products = get_products(force=False)
     text = "◈ Order\n\n" + "\n".join(order_price_lines(chat_id))
     edit_nav(chat_id, message, text,
              reply_markup=_order_menu_keyboard(products), parse_mode="HTML")
@@ -10773,7 +10812,7 @@ def show_order_menu_with_banner(chat_id, message=None):
     biasa supaya pembeli tidak terjebak."""
     if message and message.get("message_id"):
         delete_message(chat_id, message["message_id"])
-    products = get_products(force=True)
+    products = get_products(force=False)
     path = os.path.join(BASE_DIR, ORDER_BANNER_FILE)
     if os.path.isfile(path):
         # Caption banner memuat daftar harga lengkap (pindahan dari
@@ -10802,7 +10841,7 @@ def show_preorder_list(chat_id, message=None):
     - GXP SELALU pre-order only: tidak pernah ada mode beli langsung,
       menekannya masuk alur order GXP yang sudah berjalan (order_gxp).
     Produk dijeda/maintenance tampil tanpa tombol."""
-    products = get_products(force=True)
+    products = get_products(force=False)
     balance = _available_reseller_balance()
     lines = ["⏳ Pre-Order",
              "",
@@ -11369,7 +11408,7 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, po_mode=False,
     pindah otomatis tebal-miring (kalimat persis Sendy).
     show_otomatis_note: sisipkan "Otomatis: bot pakai tipe yang
     stoknya ready." setelah baris Tipe."""
-    products = get_products(force=True)
+    products = get_products(force=False)
     product_id = DUR_TO_PRODUCT.get(dur, "regular_1d")
     product = find_product(products, product_id)
     prefs = get_prefs(chat_id)
@@ -11886,7 +11925,7 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
 
 
 def hotmail_summary_text(chat_id, qty):
-    product = find_product(get_products(force=True), "hotmail")
+    product = find_product(get_products(force=False), "hotmail")
     sell_each = sell_price_for_user("hotmail", qty, chat_id)
     sell_total = sell_each * qty
     # Total = yang benar-benar ditagih (sell_total; topup 7% tier
@@ -11917,7 +11956,7 @@ def show_hotmail_intro(chat_id, message=None):
     dan HANYA tombol Kembali — aturan bisa-dibeli yang sama dengan
     /start (Sendy 5 Des 2026): jangan tampilkan tombol jumlah untuk
     stok yang tidak bisa dipesan."""
-    product = find_product(get_products(force=True), "hotmail")
+    product = find_product(get_products(force=False), "hotmail")
     stock = product.get("stock") if product else 0
     sell_each = sell_price_for_user("hotmail", MIN_HOTMAIL_QTY, chat_id)
     if stock < MIN_HOTMAIL_QTY:
@@ -11969,7 +12008,7 @@ def gxp_summary_text(chat_id, qty):
     """GXP GPY order summary (Pre-Order, Sendy 3 Dec 2026).
     Harga flat Rp1.590 setiap hari sejak 9 Des 2026 (promo Rp1.350
     Jumat-Minggu + tier lama dihapus)."""
-    product = find_product(get_products(force=True), "gxp_gpy")
+    product = find_product(get_products(force=False), "gxp_gpy")
     sell_each = gxp_sell_price()
     sell_total = sell_each * qty
     _total_bayar = sell_total
@@ -14913,7 +14952,7 @@ def handle_message(msg):
         show_users(chat_id)
         return
     if cmd == "/katalog":
-        send_message(chat_id, format_catalog(get_products(force=True), chat_id),
+        send_message(chat_id, format_catalog(get_products(force=False), chat_id),
                      reply_markup=main_menu_keyboard(chat_id))
         return
     if cmd == "/batal":
