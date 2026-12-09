@@ -9984,7 +9984,7 @@ def show_riwayat(chat_id, message=None):
 def show_stock(chat_id, message=None):
     """Refresh Stock screen in the supplier format: Regular / YouTube /
     YouTube B sections, totals line, update timestamp, 'Data fresh'."""
-    products = get_products(force=False)
+    products = get_products(force=True)
     reg1 = find_product(products, "regular_1d")
     reg3 = find_product(products, "regular_3d")
     reg7 = find_product(products, "regular_7d")
@@ -10757,7 +10757,7 @@ def show_order_menu(chat_id, message=None):
     YTB dipesan lewat workspace di Settings (durasi 35 hari).
     Perapihan beranda (Sendy 7 Des 2026 22:00 WIB): daftar harga
     lengkap tampil di sini (pindahan dari /start)."""
-    products = get_products(force=False)
+    products = get_products(force=True)
     text = "◈ Order\n\n" + "\n".join(order_price_lines(chat_id))
     edit_nav(chat_id, message, text,
              reply_markup=_order_menu_keyboard(products), parse_mode="HTML")
@@ -10773,7 +10773,7 @@ def show_order_menu_with_banner(chat_id, message=None):
     biasa supaya pembeli tidak terjebak."""
     if message and message.get("message_id"):
         delete_message(chat_id, message["message_id"])
-    products = get_products(force=False)
+    products = get_products(force=True)
     path = os.path.join(BASE_DIR, ORDER_BANNER_FILE)
     if os.path.isfile(path):
         # Caption banner memuat daftar harga lengkap (pindahan dari
@@ -10802,7 +10802,7 @@ def show_preorder_list(chat_id, message=None):
     - GXP SELALU pre-order only: tidak pernah ada mode beli langsung,
       menekannya masuk alur order GXP yang sudah berjalan (order_gxp).
     Produk dijeda/maintenance tampil tanpa tombol."""
-    products = get_products(force=False)
+    products = get_products(force=True)
     balance = _available_reseller_balance()
     lines = ["⏳ Pre-Order",
              "",
@@ -11369,7 +11369,7 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, po_mode=False,
     pindah otomatis tebal-miring (kalimat persis Sendy).
     show_otomatis_note: sisipkan "Otomatis: bot pakai tipe yang
     stoknya ready." setelah baris Tipe."""
-    products = get_products(force=False)
+    products = get_products(force=True)
     product_id = DUR_TO_PRODUCT.get(dur, "regular_1d")
     product = find_product(products, product_id)
     prefs = get_prefs(chat_id)
@@ -11886,7 +11886,7 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
 
 
 def hotmail_summary_text(chat_id, qty):
-    product = find_product(get_products(force=False), "hotmail")
+    product = find_product(get_products(force=True), "hotmail")
     sell_each = sell_price_for_user("hotmail", qty, chat_id)
     sell_total = sell_each * qty
     # Total = yang benar-benar ditagih (sell_total; topup 7% tier
@@ -11917,7 +11917,7 @@ def show_hotmail_intro(chat_id, message=None):
     dan HANYA tombol Kembali — aturan bisa-dibeli yang sama dengan
     /start (Sendy 5 Des 2026): jangan tampilkan tombol jumlah untuk
     stok yang tidak bisa dipesan."""
-    product = find_product(get_products(force=False), "hotmail")
+    product = find_product(get_products(force=True), "hotmail")
     stock = product.get("stock") if product else 0
     sell_each = sell_price_for_user("hotmail", MIN_HOTMAIL_QTY, chat_id)
     if stock < MIN_HOTMAIL_QTY:
@@ -11969,7 +11969,7 @@ def gxp_summary_text(chat_id, qty):
     """GXP GPY order summary (Pre-Order, Sendy 3 Dec 2026).
     Harga flat Rp1.590 setiap hari sejak 9 Des 2026 (promo Rp1.350
     Jumat-Minggu + tier lama dihapus)."""
-    product = find_product(get_products(force=False), "gxp_gpy")
+    product = find_product(get_products(force=True), "gxp_gpy")
     sell_each = gxp_sell_price()
     sell_total = sell_each * qty
     _total_bayar = sell_total
@@ -14913,7 +14913,7 @@ def handle_message(msg):
         show_users(chat_id)
         return
     if cmd == "/katalog":
-        send_message(chat_id, format_catalog(get_products(force=False), chat_id),
+        send_message(chat_id, format_catalog(get_products(force=True), chat_id),
                      reply_markup=main_menu_keyboard(chat_id))
         return
     if cmd == "/batal":
