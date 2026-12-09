@@ -9089,7 +9089,11 @@ def send_menu_photo(chat_id, username, products=None):
             _mark_banner_seen(chat_id)
             return res
         log("send banner gagal, fallback teks: %s" % res.get("description"))
-    return send_message(chat_id, text, reply_markup=kb)
+    # welcome_text berisi tag HTML (<b>, <blockquote>, <i>); tanpa
+    # parse_mode="HTML" Telegram menampilkan tag mentah ke pengguna.
+    # REGRESI 9 Des 2026 13:07 WIB (banner sekali saja): jalur teks
+    # ini kehilangan parse_mode, /start pengguna lama jadi ancur.
+    return send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
 
 
 def show_menu(chat_id, username, message=None, force=False):
