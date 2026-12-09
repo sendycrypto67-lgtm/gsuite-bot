@@ -688,7 +688,7 @@ def retry_pending(now=None):
             print(msg)
             if b.ADMIN_CHAT_ID:
                 b.send_message(b.ADMIN_CHAT_ID, msg)
-            results.append(dict(rec, participants=[]))
+            results.append(dict(rec))
             continue
         if mstatus not in ("done", "success", "partial") or not accounts:
             # Order terbuat tapi akun belum lengkap: biarkan status
@@ -719,7 +719,7 @@ def retry_pending(now=None):
             print(msg)
             if b.ADMIN_CHAT_ID:
                 b.send_message(b.ADMIN_CHAT_ID, msg)
-            results.append(dict(rec, participants=[]))
+            results.append(dict(rec))
             continue
         rec["status"] = "done"
         changed = True
