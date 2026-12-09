@@ -5894,19 +5894,26 @@ def _is_mm_out_of_stock(code, msg):
     Maintenance, Sendy 6 Des 2026 01:57 WIB). Pengenalan
     case-insensitive: kode/pesan mengandung 'out_of_stock' (huruf
     apa pun — contoh varian huruf kecil dari MM: 'out_of_stock stok
-    regular 1 hari tidak cukup (tersedia 9)'), ATAU pola 'tersedia N'
-    di pesan saat tidak ada kode non-stok yang dikenal. 'tersedia N'
-    pada insufficient_balance berarti saldo hanya cukup untuk N akun
-    (bukan stok), jadi error itu TIDAK dihitung stok habis — dan
-    api_error menyimpan kode di dalam stringnya, jadi kode non-stok
-    dicek di seluruh gabungan kode+pesan, bukan hanya di kolom kode.
-    Dipakai semua jalur yang memutuskan stok-habis vs gagal lain:
-    konversi otomatis ke PO hanya untuk error ini, gagal lain tetap
-    dikredit (aturan tanpa-retry)."""
+    regular 1 hari tidak cukup (tersedia 9)'), ATAU 'product_unavailable'
+    (9 Des 2026: VPS baru MM menolak create dengan
+    'product_unavailable — produk regular 1 hari sedang tidak
+    tersedia.' padahal katalog masih menampilkan stok 3949; produk
+    tidak bisa dibuat saat itu, jadi diperlakukan sejajar stok habis:
+    order berbayar jadi Pre-Order, bukan dikredit), ATAU pola
+    'tersedia N' di pesan saat tidak ada kode non-stok yang dikenal.
+    'tersedia N' pada insufficient_balance berarti saldo hanya cukup
+    untuk N akun (bukan stok), jadi error itu TIDAK dihitung stok
+    habis — dan api_error menyimpan kode di dalam stringnya, jadi
+    kode non-stok dicek di seluruh gabungan kode+pesan, bukan hanya
+    di kolom kode. Dipakai semua jalur yang memutuskan stok-habis vs
+    gagal lain: konversi otomatis ke PO hanya untuk error ini, gagal
+    lain tetap dikredit (aturan tanpa-retry)."""
     import re as _re
     s = "%s %s" % (code or "", msg or "")
     low = s.lower()
     if "out_of_stock" in low:
+        return True
+    if "product_unavailable" in low:
         return True
     if ("insufficient_balance" in low or "invalid_api_key" in low
             or "no_api_key" in low or "still_processing" in low
@@ -5925,6 +5932,19 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
     padahal xitmg.com/galrut.com ready; beres setelah batas dihapus
     manual 18:24 WIB dan kedua PO langsung done sebagai acak)."""
     if not _is_mm_out_of_stock(code, msg):
+        return
+    # 9 Des 2026: product_unavailable TANPA angka 'tersedia N'
+    # bukan bukti stok — katalog MM saat itu justru menampilkan
+    # stok 3949, produknya hanya tidak bisa dibuat (VPS baru MM).
+    # Jangan catat batas/ceiling palsu (0) yang mengunci tipe 12 jam
+    # padahal MM mungkin pulih sebentar lagi; konversi ke PO saja
+    # sudah melindungi pembeli tanpa mengunci gerbang. Kalau pesan
+    # product_unavailable membawa angka 'tersedia N', angka itu bukti
+    # nyata dan tetap dicatat seperti biasa di bawah.
+    if ("product_unavailable" in ("%s %s" % (code or "", msg or "")).lower()
+            and _parse_available_count(msg) is None):
+        log("batas stok TIDAK dicatat: product_unavailable tanpa angka "
+            "'tersedia N' (bukan bukti stok)")
         return
     dom = _mm_shortage_domain(msg)
     if dom:
