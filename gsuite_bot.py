@@ -1344,6 +1344,9 @@ def main_menu_keyboard(chat_id=None, products=None):
          ("◈ Info", "info", "primary")],
         [("👤 Akun Saya", "account", "primary")],
     ]
+    # Tombol Giveaway (Sendy 9 Des 2026 19:37 WIB): layar info
+    # giveaway harian, tepat di atas TopNod, biru.
+    rows.append([("🎁 Giveaway", "giveaway", "primary")])
     # Tombol TopNod dipasang lagi (Sendy 9 Des 2026 13:23 WIB, akun
     # sudah siap untuk jasa open reff). Posisi paling bawah, merah.
     rows.append([("🎡 TopNod", "https://t.me/topnodreff_bot",
@@ -9817,6 +9820,26 @@ def testi_delete(chat_id, testi_id, message=None):
     return True
 
 
+# Teks layar info Giveaway Harian (Sendy 9 Des 2026 19:37 WIB):
+# undian tiap hari jam 20:00 WIB, hadiah 10 akun Regular 1 Hari.
+# Teks disetujui Sendy 9 Des 2026 19:37 WIB.
+GIVEAWAY_INFO_TEXT = (
+    "🎁 Giveaway Harian\n"
+    "\n"
+    "Setiap hari jam 20:00 WIB, bot mengundi 1 pemenang.\n"
+    "Pemenang dapat 10 akun GSuite Regular 1 Hari gratis, "
+    "dikirim otomatis lewat chat bot.\n"
+    "\n"
+    "Cara ikut:\n"
+    "◈ Selesaikan minimal 1 order di jendela undian (jam 20:00 "
+    "kemarin sampai jam 20:00 hari ini).\n"
+    "◈ 1 pembeli = 1 entri, berapa pun jumlah ordernya.\n"
+    "◈ Pemenang diumumkan lewat broadcast di bot ini dan di "
+    "channel @bahangarapan_channel.\n"
+    "\n"
+    "Syarat dan ketentuan berlaku. Giveaway bisa dihentikan "
+    "kapan saja atas keputusan admin.")
+
 # S&K carousel 5 pages, in the supplier order, with the supplier texts.
 # No member ranking system: that is the supplier loyalty program, not used
 # in this store. No renewal mention anywhere (see header docstring).
@@ -9942,6 +9965,15 @@ def show_info(chat_id, username, message=None):
         [("📢 Channel", "https://t.me/bahangarapan_channel", "url")],
         [("« Kembali", "menu", "primary")],
     ]))
+
+
+def show_giveaway(chat_id, message=None):
+    """Layar info Giveaway Harian (Sendy 9 Des 2026): undian tiap
+    hari jam 20:00 WIB, hadiah 10 akun Regular 1 Hari."""
+    edit_nav(chat_id, message, GIVEAWAY_INFO_TEXT,
+             reply_markup=inline_keyboard([
+                 [("« Kembali", "menu", "primary")],
+             ]))
 
 
 def show_profil(chat_id, username, message=None):
@@ -15228,6 +15260,9 @@ def handle_callback(query):
         return
     if data == "info":
         show_info(chat_id, username, message=msg)
+        return
+    if data == "giveaway":
+        show_giveaway(chat_id, message=msg)
         return
     if data == "profil":
         show_profil(chat_id, username, message=msg)
