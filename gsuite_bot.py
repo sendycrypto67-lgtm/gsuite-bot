@@ -1323,11 +1323,12 @@ def main_menu_keyboard(chat_id=None, products=None):
          ("◈ Info", "info", "primary")],
         [("👤 Akun Saya", "account", "primary")],
     ]
-    # Tombol TopNod (Sendy 9 Des 2026 06:10 WIB, disetujui): paling
-    # bawah, warna merah (danger) seperti tombol TopNod kemarin,
-    # tombol URL langsung buka bot baru @topnodreff_bot.
-    rows.append([("🎡 TopNod", "https://t.me/topnodreff_bot",
-                  "url", "danger")])
+    # Tombol TopNod DISEMBUNYIKAN SEMENTARA (Sendy 9 Des 2026 07:23 WIB,
+    # mau istirahat; sore nanti dipasang lagi paling bawah seperti
+    # sekarang). JANGAN hapus blok di bawah ini, cukup buka komentarnya
+    # untuk mengembalikan tombolnya.
+    # rows.append([("🎡 TopNod", "https://t.me/topnodreff_bot",
+    #              "url", "danger")])
     return inline_keyboard(rows)
 
 
