@@ -360,10 +360,12 @@ install_stubs(_cat())
 edits.clear()
 cb("giveaway")
 check("R36 Giveaway diklik: tampil info harian 20:00 + 10 akun + "
-      "broadcast bot + channel + tombol Kembali",
+      "undian otomatis acak + broadcast bot + channel + tombol Kembali",
       edits and "Giveaway Harian" in edits[-1][1]
       and "20:00 WIB" in edits[-1][1]
       and "10 akun" in edits[-1][1]
+      and "kesempatan undian otomatis" in edits[-1][1]
+      and "diacak oleh bot" in edits[-1][1]
       and "broadcast di bot" in edits[-1][1]
       and "@bahangarapan_channel" in edits[-1][1]
       and "Syarat dan ketentuan berlaku" in edits[-1][1]
