@@ -307,29 +307,30 @@ check("R30 GXP dari layar Order: intro Pre-Order tampil + pilih jumlah",
       and ("20pcs", "ogq:20") in flat(edits[-1][2]),
       repr(edits[-1][1][:300] if edits else edits))
 
-# ---------- 10. tombol TopNod: paling bawah, merah, buka bot baru ----------
-# (Sendy 9 Des 2026 06:10 WIB, disetujui: warna merah seperti kemarin,
-# posisi paling bawah saja.)
+# ---------- 10. tombol TopNod DISEMBUNYIKAN SEMENTARA ----------
+# (Sendy 9 Des 2026 07:23 WIB, mau istirahat; sore nanti dipasang lagi
+# paling bawah seperti sebelumnya. Menu kembali tanpa TopNod.)
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _rows = _kb["inline_keyboard"]
-check("R31 TopNod: tombol paling bawah, teks 🎡 TopNod, URL bot baru, merah",
-      _rows[-1] == [{"text": "🎡 TopNod",
-                     "url": "https://t.me/topnodreff_bot",
-                     "style": "danger"}],
+check("R31 TopNod disembunyikan sementara: TIDAK ada tombol TopNod, terakhir Akun Saya",
+      not any(btn.get("text") == "🎡 TopNod" for row in _rows for btn in row)
+      and _rows[-1] == [{"text": "👤 Akun Saya",
+                         "callback_data": "account", "style": "primary"}],
       repr(_rows))
 install_stubs(_cat(s1=9))
 _kb_po = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
-check("R32 TopNod: tetap paling bawah walau Pre-Order muncul",
-      _kb_po["inline_keyboard"][-1] == [{"text": "🎡 TopNod",
-                                         "url": "https://t.me/topnodreff_bot",
-                                         "style": "danger"}],
+check("R32 TopNod disembunyikan sementara: tetap tidak ada walau Pre-Order muncul",
+      not any(btn.get("text") == "🎡 TopNod"
+              for row in _kb_po["inline_keyboard"] for btn in row)
+      and _kb_po["inline_keyboard"][-1] == [
+          {"text": "👤 Akun Saya",
+           "callback_data": "account", "style": "primary"}],
       repr(_kb_po["inline_keyboard"]))
 _kb2 = b.main_menu_keyboard(NEW)
-check("R33 TopNod: tetap ada walau tanpa katalog",
-      _kb2["inline_keyboard"][-1] == [{"text": "🎡 TopNod",
-                                       "url": "https://t.me/topnodreff_bot",
-                                       "style": "danger"}],
+check("R33 TopNod disembunyikan sementara: tetap tidak ada walau tanpa katalog",
+      not any(btn.get("text") == "🎡 TopNod"
+              for row in _kb2["inline_keyboard"] for btn in row),
       repr(_kb2))
 check("R34 inline_keyboard: tombol URL 4 elemen membawa style",
       b.inline_keyboard([[("X", "https://t.me/x", "url", "danger")]]) ==
