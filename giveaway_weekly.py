@@ -1,43 +1,56 @@
-"""Giveaway mingguan bot GSuite @Bahangarapan_bot.
+"""Giveaway harian bot GSuite @Bahangarapan_bot.
 
-JADWAL: undian tiap hari Minggu jam 19:00 WIB. Undian pertama:
-Minggu, 13 Desember 2026 19:00 WIB. Skrip ini TIDAK membuat cron;
-cron dibuat terpisah oleh koordinator (jalankan skrip ini tiap Minggu
-19:00 WIB).
+JADWAL: undian tiap hari jam 20:00 WIB. Jendela peserta: undian
+pertama harian (9 Des 2026 20:00 WIB) dihitung dari 8 Des 2026
+19:00 WIB s.d. jam undian; sesudahnya dari jam undian kemarin
+s.d. jam undian hari ini (20:00 ke 20:00). Skrip ini TIDAK membuat
+cron; cron dibuat terpisah oleh koordinator (jalankan skrip ini
+tiap hari 20:00 WIB; retry tiap 30 menit pakai --retry-pending).
 
 ATURAN:
 - Peserta: pembeli dengan minimal 1 order SELESAI (status "done")
-  dalam 7 hari terakhir sebelum jam undian. SATU entri per pembeli,
-  berapa pun jumlah order selesainya.
+  dalam jendela undian. SATU entri per pembeli, berapa pun jumlah
+  order selesainya.
 - Dikecualikan: admin (581445854 dan 5310306538), akun bot
-  @Bahangarapan_bot (8498473221), order tes
-  GSB-TEST-1 (diabaikan saat hitung peserta), dan pemenang minggu
-  lalu (dibaca dari giveaways.json).
+  @Bahangarapan_bot (8498473221), order tes GSB-TEST-1
+  (diabaikan saat hitung peserta), dan pemenang undian KEMARIN
+  saja (supaya tidak menang beruntun; pemenang lusa boleh ikut
+  lagi).
 - Hadiah: 10 akun Regular 1 Hari gratis. Order dibuat di MM
-  (regular_1d x10, tipe otomatis/acak), lalu akun dikirim ke pemenang
-  lewat send_message dengan format yang sama seperti pengiriman akun
-  biasa (header + baris email:password per chunk).
+  (regular_1d x10, tipe otomatis/acak), lalu akun dikirim ke
+  pemenang lewat send_message dengan format yang sama seperti
+  pengiriman akun biasa (header + baris email:password per chunk).
 - SEBELUM buat akun di MM, saldo reseller dicek via mm_get_account:
   saldo harus cukup untuk modal hadiah (Rp1.500) + cadangan modal
   PO/order yang menunggu (po_committed_modal). Kalau kurang atau
-  saldo tidak bisa dicek, undian minggu itu DILEWATI dan admin
+  saldo tidak bisa dicek, undian hari itu DILEWATI dan admin
   dikabari sekali saja. Tidak ada yang dibuat, tidak ada yang
   dikirim, tidak ada yang rusak.
-- Kalau minggu itu tidak ada peserta: diam saja. Tidak ada
+- Kalau stok hadiah HABIS saat buat order (out_of_stock /
+  product_unavailable): undian dicatat status pending_stock,
+  pemenang BELUM diumumkan, admin dikabari sekali. Retry otomatis
+  tiap 30 menit (--retry-pending) mencoba lagi begitu stok ada,
+  sampai hadiah terkirim dan pemenang diumumkan. Hadiah tidak
+  boleh hilang begitu saja.
+- Gagal lain (bukan stok): status failed, admin dikabari sekali,
+  kirim manual kalau perlu.
+- Kalau hari itu tidak ada peserta: diam saja. Tidak ada
   broadcast, tidak ada akun dibuat. Cukup log ke stdout.
 - Semua undian dicatat di giveaways.json (pemenang, tanggal, trx,
-  akun). TIDAK ada order palsu yang masuk ke orders.json.
+  akun, jendela). TIDAK ada order palsu yang masuk ke orders.json.
 - Pemenang diumumkan lewat broadcast ke semua pengguna (pola
   send_referral_broadcast.py: users.json terbaru di-scp dari VPS,
   kirim via Bot API langsung, token dari vm-run/.env, JANGAN
   dicetak) + post_to_channel ke channel toko (helper ada di
   gsuite_bot setelah gabung fitur channel 7 Des 2026).
+  Pengumuman HANYA setelah hadiah terkirim.
 
 DRAF TEKS PENGUMUMAN PEMENANG (broadcast + channel, format disetujui
 Sendy 8 Des 2026; username pemenang tampil UTUH, bukti undian
-dicantumkan supaya tidak dikira settingan):
+dicantumkan supaya tidak dikira settingan; judul dan jadwal diubah
+ke harian atas persetujuan Sendy 9 Des 2026):
 
-    🎁 Pemenang Giveaway Mingguan! 🎉
+    🎁 Pemenang Giveaway Harian! 🎉
 
     Selamat untuk @Deynaja627! 🥳
     Dia menang 10 akun GSuite Regular 1 Hari gratis. Akun hadiah
@@ -47,16 +60,19 @@ dicantumkan supaya tidak dikira settingan):
     🆔 ID Undian: GW-20261208
     👥 Peserta: 60 orang
     🧾 No. Order Hadiah: RS-XXXXXX
-    🕖 Waktu Undian: 2026-12-08 19:00 WIB
+    🕖 Waktu Undian: 2026-12-08 20:00 WIB
 
-    Terima kasih untuk semua yang sudah order minggu ini. Undian
-    berikutnya Minggu depan jam 19:00 WIB. Makin sering order,
+    Terima kasih untuk semua yang sudah order hari ini. Undian
+    berikutnya besok jam 20:00 WIB. Makin sering order,
     makin besar kesempatan menang. Semoga beruntung! 🍀
 
 Jalankan: python3 giveaway_weekly.py [--dry-run] [--seed N]
+  [--retry-pending]
   --dry-run : tampilkan peserta + pemenang terpilih, tanpa kirim
               apa pun dan tanpa buat akun di MM.
   --seed N  : seed RNG supaya undian bisa diulang (untuk tes).
+  --retry-pending : coba lagi hadiah yang tertunda karena stok
+              habis (status pending_stock); diam kalau tidak ada.
 """
 import json
 import os
@@ -66,6 +82,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
@@ -80,12 +97,16 @@ except ImportError:
 BASE_DIR = b.BASE_DIR
 GIVEAWAYS_FILE = os.path.join(BASE_DIR, "giveaways.json")
 
-DRAW_HOUR_WIB = 19
-FIRST_DRAW_WIB = "Minggu, 13 Desember 2026 19:00 WIB"
+DRAW_HOUR_WIB = 20
+FIRST_DRAW_WIB = "Rabu, 9 Desember 2026 20:00 WIB"
 PRIZE_PRODUCT = "regular_1d"
 PRIZE_QTY = 10
 PRIZE_MODAL = 1500  # 10 akun x Rp150 modal per akun Regular 1 Hari
-WINDOW_SECONDS = 7 * 86400
+# Jendela undian pertama harian: 8 Des 2026 19:00 WIB (tepat setelah
+# undian pembuka GW-20261208 jam 18:57) s.d. jam undian.
+_WIB = timezone(timedelta(hours=7))
+FIRST_WINDOW_START = int(
+    datetime(2026, 12, 8, 19, 0, tzinfo=_WIB).timestamp())
 EXCLUDED_CHAT_IDS = {581445854, 5310306538, 8498473221}
 TEST_ORDER_ID = "GSB-TEST-1"
 VPS = "root@207.180.238.59"
@@ -101,34 +122,58 @@ def _save_giveaways(data):
     b._save_json(GIVEAWAYS_FILE, data)
 
 
-def previous_winners(data=None):
-    """chat_id semua pemenang undian sebelumnya."""
+def last_winner(data=None):
+    """chat_id pemenang undian TERAKHIR saja (atau None).
+
+    Hanya pemenang kemarin yang dikecualikan dari undian hari ini,
+    supaya tidak menang beruntun. Pemenang lusa boleh ikut lagi.
+    """
     data = data if data is not None else _load_giveaways()
-    out = set()
-    for d in data.get("draws") or []:
-        w = d.get("winner_chat_id")
-        if w is not None:
+    draws = data.get("draws") or []
+    if not draws:
+        return None
+    w = (draws[-1] or {}).get("winner_chat_id")
+    if w is None:
+        return None
+    try:
+        return int(w)
+    except Exception:
+        return None
+
+
+def current_window(now, data=None):
+    """(window_start, window_end) epoch untuk undian jam `now`.
+
+    Undian pertama harian: mulai FIRST_WINDOW_START (8 Des 2026
+    19:00 WIB). Sesudahnya: mulai dari window_end undian terakhir
+    yang tercatat, jadi jendela bersambung 20:00 ke 20:00 tanpa
+    celah dan tanpa tumpang tindih. window_end = jam undian (now).
+    """
+    data = data if data is not None else _load_giveaways()
+    draws = data.get("draws") or []
+    if draws:
+        last_end = (draws[-1] or {}).get("window_end")
+        if last_end:
             try:
-                out.add(int(w))
+                return int(last_end), int(now)
             except Exception:
                 pass
-    return out
+    return FIRST_WINDOW_START, int(now)
 
 
 # ---------------- peserta ----------------
-def eligible_participants(orders, now=None):
+def eligible_participants(orders, window_start, window_end,
+                          last_winner_id=None):
     """chat_id peserta yang berhak ikut undian, terurut.
 
     Syarat: minimal 1 order status "done" dengan created_at dalam
-    7 hari terakhir (now - 7 hari s.d. now). Satu entri per pembeli.
-    Dikecualikan: admin, akun bot, order tes GSB-TEST-1, dan pemenang minggu
-    lalu. TIDAK ada cek kedua via has_completed_order: cek itu baca
-    ulang orders.json lokal (basi di folder skrip), dan loop ini
-    sendiri sudah membuktikan pembeli punya order done dalam jendela.
+    jendela [window_start, window_end]. Satu entri per pembeli.
+    Dikecualikan: admin, akun bot, order tes GSB-TEST-1, dan
+    pemenang undian kemarin (last_winner_id). TIDAK ada cek kedua
+    via has_completed_order: cek itu baca ulang orders.json lokal
+    (basi di folder skrip), dan loop ini sendiri sudah membuktikan
+    pembeli punya order done dalam jendela.
     """
-    now = int(now if now is not None else time.time())
-    since = now - WINDOW_SECONDS
-    last_winners = previous_winners()
     out = set()
     for o in orders or []:
         if o.get("status") != "done":
@@ -142,14 +187,16 @@ def eligible_participants(orders, now=None):
             cid = int(cid)
         except Exception:
             continue
-        if cid in EXCLUDED_CHAT_IDS or cid in last_winners:
+        if cid in EXCLUDED_CHAT_IDS:
+            continue
+        if last_winner_id is not None and cid == last_winner_id:
             continue
         created = o.get("created_at") or 0
         try:
             created = int(created)
         except Exception:
             continue
-        if created < since or created > now:
+        if created < window_start or created > window_end:
             continue
         out.add(cid)
     return sorted(out)
@@ -203,7 +250,7 @@ def build_winner_dm_texts(draw_id, account_lines):
     mengikuti deliver_accounts (header + baris email:password,
     chunk 10 baris) tapi tanpa file, supaya tidak ada file
     kredensial yang tertulis di disk."""
-    header = ("🎁 Selamat! Kamu Menang Giveaway Mingguan!\n"
+    header = ("🎁 Selamat! Kamu Menang Giveaway Harian!\n"
               "\n"
               "Kamu dapat %d akun GSuite Regular 1 Hari GRATIS.\n"
               "ID undian: %s\n"
@@ -229,9 +276,9 @@ def build_announcement_text(winner_name, draw_id, participant_count,
     (trx), dan waktu undian. Kalimat orang ketiga ("Dia menang"),
     jangan "kamu menang", supaya tidak terbaca semua orang menang.
     """
-    name = winner_name or "pemenang minggu ini"
+    name = winner_name or "pemenang hari ini"
     lines = [
-        "🎁 Pemenang Giveaway Mingguan! 🎉",
+        "🎁 Pemenang Giveaway Harian! 🎉",
         "",
         "Selamat untuk %s! 🥳" % name,
         "Dia menang %d akun GSuite Regular 1 Hari gratis. "
@@ -247,8 +294,8 @@ def build_announcement_text(winner_name, draw_id, participant_count,
         lines.append("🕖 Waktu Undian: %s" % draw_date)
     lines += [
         "",
-        "Terima kasih untuk semua yang sudah order minggu ini. "
-        "Undian berikutnya Minggu depan jam 19:00 WIB. Makin sering "
+        "Terima kasih untuk semua yang sudah order hari ini. "
+        "Undian berikutnya besok jam 20:00 WIB. Makin sering "
         "order, makin besar kesempatan menang. Semoga beruntung! 🍀",
     ]
     return "\n".join(lines)
@@ -419,13 +466,16 @@ def announce_winner(text):
 
 # ---------------- alur utama ----------------
 def run_giveaway(now=None, rng=None, dry_run=False):
-    """Jalankan satu undian mingguan. Balik dict hasil.
+    """Jalankan satu undian harian. Balik dict hasil.
 
     Status: "done" (pemenang dipilih + hadiah dibuat + akun
     terkirim), "no_participants", "skipped_low_balance",
     "skipped_balance_unknown", "already_drawn",
-    "prize_failed" (order MM gagal), "pending_delivery"
-    (order MM masih diproses / akun belum lengkap).
+    "prize_failed" (order MM gagal bukan karena stok),
+    "pending_stock" (stok hadiah habis, hadiah tertunda dan akan
+    dicoba lagi otomatis oleh --retry-pending),
+    "pending_delivery" (order MM masih diproses / akun belum
+    lengkap).
     """
     now = int(now if now is not None else time.time())
     draw_id = "GW-" + b.wib_str("%Y%m%d", now)
@@ -435,12 +485,14 @@ def run_giveaway(now=None, rng=None, dry_run=False):
         print("Undian %s sudah dilakukan, lewati (tidak buat order "
               "kedua)." % draw_id)
         return {"status": "already_drawn", "draw_id": draw_id}
+    window_start, window_end = current_window(now, data)
     orders, _src = fetch_orders_fresh()
-    peserta = eligible_participants(orders, now)
+    peserta = eligible_participants(orders, window_start, window_end,
+                                    last_winner(data))
     print("Undian %s (%s): %d peserta" % (draw_id, draw_date,
                                            len(peserta)))
     if not peserta:
-        print("Tidak ada peserta minggu ini, undian dilewati diam-diam.")
+        print("Tidak ada peserta hari ini, undian dilewati diam-diam.")
         return {"status": "no_participants", "draw_id": draw_id,
                 "participants": []}
     winner = pilih_pemenang(peserta, rng)
@@ -463,7 +515,7 @@ def run_giveaway(now=None, rng=None, dry_run=False):
     if free < PRIZE_MODAL:
         msg = ("⚠️ Giveaway %s dilewati: saldo reseller %s "
                "(bebas %s setelah cadangan %s) kurang dari modal "
-               "hadiah %s. Hadiah tidak dibuat, undian minggu ini "
+               "hadiah %s. Hadiah tidak dibuat, undian hari ini "
                "dilewati." % (draw_id, b.rp(balance), b.rp(free),
                               b.rp(reserve), b.rp(PRIZE_MODAL)))
         print(msg)
@@ -484,12 +536,33 @@ def run_giveaway(now=None, rng=None, dry_run=False):
     record = {"draw_id": draw_id, "date": draw_date,
               "participants": len(peserta),
               "winner_chat_id": winner, "trx_id": trx,
+              "window_start": window_start, "window_end": window_end,
               "product": PRIZE_PRODUCT, "quantity": PRIZE_QTY,
               "prize_modal": PRIZE_MODAL}
     if not res.get("ok"):
+        err = res.get("error") or {}
+        ecode = err.get("code") or ""
+        emsg = err.get("message") or ""
+        if b._is_mm_out_of_stock(ecode, emsg):
+            # Stok hadiah habis: hadiah TERTUNDA, bukan gagal.
+            # Pemenang belum diumumkan; retry otomatis tiap 30 menit
+            # (--retry-pending) akan coba lagi begitu stok ada.
+            record["status"] = "pending_stock"
+            record["error"] = str(emsg or ecode)[:200]
+            record["stock_notified"] = True
+            data["draws"].append(record)
+            _save_giveaways(data)
+            msg = ("⏳ Giveaway %s: stok hadiah habis, hadiah untuk "
+                   "pemenang %s TERTUNDA (bukan gagal). Bot akan coba "
+                   "lagi otomatis begitu stok ada, sampai hadiah "
+                   "terkirim. Tidak perlu kirim manual." % (
+                       draw_id, winner))
+            print(msg)
+            if b.ADMIN_CHAT_ID:
+                b.send_message(b.ADMIN_CHAT_ID, msg)
+            return dict(record, participants=peserta)
         record["status"] = "failed"
-        record["error"] = str((res.get("error") or {}).get("message")
-                              or res)[:200]
+        record["error"] = str(emsg or res)[:200]
         data["draws"].append(record)
         _save_giveaways(data)
         msg = ("⚠️ Giveaway %s gagal: order hadiah ke supplier "
@@ -532,16 +605,140 @@ def run_giveaway(now=None, rng=None, dry_run=False):
         if b.ADMIN_CHAT_ID:
             b.send_message(b.ADMIN_CHAT_ID, msg)
         return dict(record, participants=peserta)
-    name = _winner_display_name(winner)
-    text = build_announcement_text(name, draw_id, len(peserta),
-                                   trx_id=trx, draw_date=draw_date)
-    ok, fail = announce_winner(text)
+    ok, fail = _deliver_and_announce(record)
     print("Pengumuman terkirim ke %d pengguna, gagal %d" % (ok, fail))
     return dict(record, participants=peserta,
                 announce_ok=ok, announce_fail=fail)
 
 
+def _deliver_and_announce(record):
+    """Kirim DM hadiah ke pemenang + umumkan ke semua pengguna dan
+    channel. Dipakai run_giveaway dan retry_pending. Balik
+    (ok, gagal) dari announce_winner; DM sudah terkirim saat
+    dipanggil (pemenang hanya diumumkan setelah hadiah terkirim).
+    """
+    winner = record.get("winner_chat_id")
+    text = build_announcement_text(
+        _winner_display_name(winner), record.get("draw_id"),
+        record.get("participants") or 0,
+        trx_id=record.get("trx_id"), draw_date=record.get("date"))
+    return announce_winner(text)
+
+
+def retry_pending(now=None):
+    """Coba lagi hadiah yang tertunda karena stok habis (status
+    pending_stock). Dipanggil cron tiap 30 menit. Diam kalau tidak
+    ada yang tertunda atau stok masih habis. Balik list hasil per
+    undian yang diproses.
+    """
+    now = int(now if now is not None else time.time())
+    data = _load_giveaways()
+    results = []
+    changed = False
+    for rec in data.get("draws") or []:
+        if rec.get("status") != "pending_stock":
+            continue
+        draw_id = rec.get("draw_id")
+        winner = rec.get("winner_chat_id")
+        balance, reserve, free = reseller_free_balance()
+        if free is None or free < PRIZE_MODAL:
+            # Saldo belum cukup: diam, coba lagi siklus berikut.
+            # Kabari admin sekali saja (flag di record).
+            if free is not None and not rec.get("low_balance_notified"):
+                msg = ("⚠️ Giveaway %s masih tertunda: saldo reseller "
+                       "%s (bebas %s) kurang dari modal hadiah %s. "
+                       "Retry otomatis tetap jalan begitu saldo cukup."
+                       % (draw_id, b.rp(balance), b.rp(free),
+                          b.rp(PRIZE_MODAL)))
+                print(msg)
+                if b.ADMIN_CHAT_ID:
+                    b.send_message(b.ADMIN_CHAT_ID, msg)
+                rec["low_balance_notified"] = True
+                changed = True
+            results.append({"draw_id": draw_id,
+                            "status": "still_pending",
+                            "reason": "saldo"})
+            continue
+        password = "Giveaway" + "".join(random.choice(string.digits)
+                                         for _ in range(4))
+        key = "GIVEAWAY-%s" % draw_id
+        res = b.mm_create_order(PRIZE_PRODUCT, PRIZE_QTY, key,
+                                email_style="acak", password=password)
+        res_data = (res.get("json") or {}).get("data") or {}
+        trx = res_data.get("trx_id")
+        mstatus = res_data.get("status")
+        accounts = res_data.get("accounts") or []
+        if not res.get("ok"):
+            err = res.get("error") or {}
+            ecode = err.get("code") or ""
+            emsg = err.get("message") or ""
+            if b._is_mm_out_of_stock(ecode, emsg):
+                # Stok masih habis: tetap tertunda, diam.
+                results.append({"draw_id": draw_id,
+                                "status": "still_pending",
+                                "reason": "stok"})
+                continue
+            rec["status"] = "failed"
+            rec["error"] = str(emsg or res)[:200]
+            changed = True
+            msg = ("⚠️ Giveaway %s gagal di retry: order hadiah ke "
+                   "supplier gagal (%s). Pemenang %s belum dapat "
+                   "akun. Cek dan kirim manual kalau perlu." % (
+                       draw_id, rec["error"], winner))
+            print(msg)
+            if b.ADMIN_CHAT_ID:
+                b.send_message(b.ADMIN_CHAT_ID, msg)
+            results.append(dict(rec, participants=[]))
+            continue
+        if mstatus not in ("done", "success", "partial") or not accounts:
+            # Order terbuat tapi akun belum lengkap: biarkan status
+            # pending_delivery, admin sudah dikabari saat undian.
+            rec["status"] = "pending_delivery"
+            rec["trx_id"] = trx
+            rec["mm_status"] = mstatus
+            changed = True
+            results.append({"draw_id": draw_id,
+                            "status": "still_pending",
+                            "reason": "diproses"})
+            continue
+        if len(accounts) < PRIZE_QTY:
+            print("Peringatan: akun hadiah hanya %d dari %d, tetap "
+                  "dikirim apa adanya." % (len(accounts), PRIZE_QTY))
+        rec["trx_id"] = trx
+        rec["accounts"] = [b.format_account_line(a, password)
+                           for a in accounts]
+        rec["accounts_sent"] = len(accounts)
+        sent = deliver_prize(winner, accounts, draw_id, password)
+        if not sent:
+            rec["status"] = "delivery_failed"
+            changed = True
+            msg = ("⚠️ Giveaway %s: akun hadiah sudah dibuat (trx %s) "
+                   "tapi GAGAL terkirim ke pemenang %s. Akun "
+                   "tersimpan di giveaways.json, kirim manual." % (
+                       draw_id, trx, winner))
+            print(msg)
+            if b.ADMIN_CHAT_ID:
+                b.send_message(b.ADMIN_CHAT_ID, msg)
+            results.append(dict(rec, participants=[]))
+            continue
+        rec["status"] = "done"
+        changed = True
+        ok, fail = _deliver_and_announce(rec)
+        print("Giveaway %s terkirim lewat retry ke pemenang %s; "
+              "pengumuman ke %d pengguna, gagal %d"
+              % (draw_id, winner, ok, fail))
+        results.append(dict(rec, participants=[],
+                            announce_ok=ok, announce_fail=fail))
+    if changed:
+        _save_giveaways(data)
+    return results
+
+
 def main():
+    if "--retry-pending" in sys.argv:
+        results = retry_pending()
+        print(json.dumps(results, ensure_ascii=False))
+        return 0
     dry_run = "--dry-run" in sys.argv
     seed = None
     if "--seed" in sys.argv:
