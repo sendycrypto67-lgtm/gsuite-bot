@@ -5910,6 +5910,22 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
 # 12:15 WIB: "Maksimal per 6 jam saja").
 RESTOCK_BROADCAST_DEBOUNCE = 21600
 _LAST_RESTOCK_BROADCAST_AT = [0]
+# Broadcast khusus Regular 1 Hari saat stok melimpah (Sendy 9 Des 2026
+# 07:28 WIB: "kebanyakan pada beli 1 hari"). Ambang melimpah 20 = patokan
+# "di bawah 20 berarti zonk" milik Sendy. Debounce sendiri 6 jam, timer
+# terpisah dari broadcast umum supaya yang satu tidak menelan yang lain.
+RESTOCK_1D_ABUNDANT_MIN = 20
+RESTOCK_1D_BROADCAST_DEBOUNCE = 21600
+_LAST_RESTOCK_1D_BROADCAST_AT = [0]
+# Teks broadcast khusus 1 Hari, disetujui Sendy persis 9 Des 2026 07:28 WIB.
+RESTOCK_1D_ABUNDANT_TEXT = (
+    "⚡🎉 GSuite 1 Hari RESTOCK MELIMPAH! 🎉⚡\n\n"
+    "✨ Stok 1 Hari sudah kembali banyak!\n"
+    "🔥 Yang paling laris, biasanya cepat habis!\n"
+    "⏰ Siapa cepat, dia dapat!\n\n"
+    "✅ Akun jadi otomatis dalam hitungan menit\n"
+    "✅ Bayar QRIS\n\n"
+    "👉 Ketik /start dan order sekarang 🚀🎊")
 # Debounce broadcast stok habis ke pembeli (Sendy 2 Des 2026):
 # maks 1x per jam, timer terpisah dari timer broadcast restock.
 STOCK_EMPTY_BROADCAST_DEBOUNCE = 3600
@@ -6086,6 +6102,7 @@ def _sync_stock_once_inner(_first):
     _all_buyable = all(
         ((snap.get(pid) or {}).get("eff_stock") or 0) > 0
         for pid in _BROADCAST_READY_PRODUCTS)
+    _general_fired = False
     if restocked and _all_buyable and not _first:
         # Debounce broadcast restock (audit 2 Des 2026, S1): maks 1x per
         # 6 jam (Sendy 6 Des 2026 12:15 WIB). Stok MM berfluktuasi
@@ -6107,9 +6124,27 @@ def _sync_stock_once_inner(_first):
             threading.Thread(target=broadcast_stock_ready,
                              args=(products, all_names), daemon=True,
                              name="restock-broadcast").start()
+            _general_fired = True
         else:
             log("restock broadcast di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_BROADCAST_AT[0]))
+    # Broadcast khusus Regular 1 Hari saat stok melimpah (Sendy 9 Des 2026
+    # 07:28 WIB: kebanyakan pembeli beli 1 Hari). Hanya pada transisi
+    # stok efektif 0 -> >= 20 dalam putaran ini, hanya kalau broadcast
+    # umum TIDAK ikut jalan di putaran yang sama (supaya tidak dobel),
+    # debounce sendiri 6 jam, dan tidak di first sync.
+    _old_1d = (prev.get("regular_1d") or {}).get("eff_stock") or 0
+    _new_1d = (snap.get("regular_1d") or {}).get("eff_stock") or 0
+    if (_old_1d == 0 and _new_1d >= RESTOCK_1D_ABUNDANT_MIN
+            and not _first and not _general_fired):
+        _now = time.time()
+        if _now - _LAST_RESTOCK_1D_BROADCAST_AT[0] >= RESTOCK_1D_BROADCAST_DEBOUNCE:
+            _LAST_RESTOCK_1D_BROADCAST_AT[0] = _now
+            threading.Thread(target=broadcast_restock_1d, daemon=True,
+                             name="restock-1d-broadcast").start()
+        else:
+            log("broadcast khusus 1 Hari di-debounce (terakhir %ss lalu)"
+                % int(_now - _LAST_RESTOCK_1D_BROADCAST_AT[0]))
     if restocked_pids:
         # Sapuan order gagal saat restock (Sendy 2 Des 2026 23:09:
         # tidak ada retry lagi): order gagal berbayar langsung
@@ -6245,19 +6280,35 @@ def _join_stock_names(names):
     return "%s, dan %s" % (", ".join(names[:-1]), names[-1])
 
 
+# Penutup meriah broadcast ready (Sendy 9 Des 2026 07:28 WIB: "lebih
+# meriah dengan emoji") — dirotasi per hari seperti template, tanpa harga
+# dan tanpa angka stok.
+STOCK_READY_FESTIVE_CLOSERS = [
+    "🎉🎊 Buruan, siapa cepat dia dapat! 🎊🎉",
+    "✨🎉 Gas sekarang, jangan sampai kehabisan! 🎉✨",
+    "🎊🔥 Stok sudah ready, langsung gas! 🔥🎊",
+    "🥳✨ Yeay, stok balik! Siapa cepat dia dapat! ✨🥳",
+    "🎉🚀 Langsung order, jangan ditunda! 🚀🎉",
+]
+
+
 def format_stock_ready_broadcast(products, ready_names=None, now=None):
     """Teks broadcast 'STOK GSUITE READY' (Sendy 4 Des 2026): template
     hari ini dari 365 template ready, {produk} diisi nama produk yang
     baru restock. Tanpa angka stok dan tanpa harga (kata Sendy, tidak
-    perlu terfokus pada jumlah dan nilai stok). Kalau nama produk tidak
-    dikasih atau template tidak ada, pakai format lama (gabungan
-    Regular 1 Hari + Hotmail dengan harga jual). No renewal promise:
-    the MM reseller portal has no renewal feature."""
+    perlu terfokus pada jumlah dan nilai stok). Penutup meriah dirotasi
+    (Sendy 9 Des 2026 07:28 WIB). Kalau nama produk tidak dikasih atau
+    template tidak ada, pakai format lama (gabungan Regular 1 Hari +
+    Hotmail dengan harga jual). No renewal promise: the MM reseller
+    portal has no renewal feature."""
     joined = _join_stock_names(ready_names)
     if joined and STOCK_READY_TEMPLATES:
         tpl = STOCK_READY_TEMPLATES[
             _stock_template_day_index(now) % len(STOCK_READY_TEMPLATES)]
-        return tpl.replace("{produk}", joined)
+        closer = STOCK_READY_FESTIVE_CLOSERS[
+            _stock_template_day_index(now)
+            % len(STOCK_READY_FESTIVE_CLOSERS)]
+        return tpl.replace("{produk}", joined) + "\n\n" + closer
     reg1 = find_product(products, "regular_1d")
     hot = find_product(products, "hotmail")
     domains = get_domains()
@@ -6325,6 +6376,12 @@ def broadcast_stock_ready(products, ready_names=None):
     channel hanya untuk pengumuman pemenang giveaway)."""
     text = format_stock_ready_broadcast(products, ready_names)
     return broadcast_message(text)
+
+
+def broadcast_restock_1d():
+    """Broadcast khusus Regular 1 Hari saat stok melimpah (Sendy 9 Des 2026
+    07:28 WIB). Teks disetujui persis; channel tidak ikut dipost."""
+    return broadcast_message(RESTOCK_1D_ABUNDANT_TEXT)
 
 
 # Upsell GXP saat stok Regular habis (Sendy 4 Des 2026): baris + tombol
