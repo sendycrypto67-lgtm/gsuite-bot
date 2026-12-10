@@ -241,10 +241,10 @@ check("C5 GXP flat 1590 Sabtu dan Senin, baru = lama",
 # ================= D. baris harga GXP flat =================
 check("D1 gxp_price_line Sabtu: list polos Rp1.590, tanpa coret/hemat",
       b.gxp_price_line(_SAT) ==
-      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.590</b> (Pre-Order)")
+      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp1.590</b> (Pre-Order)")
 check("D2 gxp_price_line Senin: sama persis dengan Sabtu",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.590</b> (Pre-Order)"
+      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp1.590</b> (Pre-Order)"
       and b.gxp_price_line(_MON) == b.gxp_price_line(_SAT))
 
 # ================= E. layar Order flat =================
