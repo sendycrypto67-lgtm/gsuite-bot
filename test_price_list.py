@@ -80,7 +80,7 @@ check("P7 harga jual flat (harga 9 Des 2026)",
       and b.SELL_PRICE_PER_ACCOUNT["hotmail"] == 1270)
 # GXP paling atas di LAYAR ORDER (Sendy 5 Des 2026, push GXP; harga
 # lengkap pindah dari /start ke Order, Sendy 7 Des 2026 22:00 WIB).
-_gxp_idx = _order_text.find("GSuite X Payment GPY")
+_gxp_idx = _order_text.find("GSuite Special (Support Payment)")
 _reg1_idx = _order_text.find("Regular 1 Hari")
 check("P8 baris harga GXP PALING ATAS di layar Order, di atas Regular 1 Hari",
       _gxp_idx != -1 and _gxp_idx < _reg1_idx, _order_text[-600:])
@@ -108,8 +108,8 @@ check("P14 sambutan ringkas: tanpa Username/ID/Total Transaksi/Statistik",
       and "BELI GSUITE PREMIUM" not in text, text)
 check("P15 label stok Regular: Regular 1 HARI, bukan GSUITE REGULAR 1 HARI",
       "◈ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
-check("P16 baris stok GXP: ⭐ di awal kalimat, 999+ tebal, Pre-Order tebal-miring",
-      "◈ ⭐ GSuite X Payment: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅" in text, text)
+check("P16 baris stok GXP: 💳 di awal kalimat, 999+ tebal, Pre-Order tebal-miring",
+      "◈ 💳 GSuite Special (Support Payment): <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅" in text, text)
 check("P17 Saldo Saya tetap di bawah Halo",
       text.splitlines()[0].startswith("Halo ")
       and text.splitlines()[1].startswith("◈ Saldo Saya:"), text[:200])
