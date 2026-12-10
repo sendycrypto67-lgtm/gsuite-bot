@@ -9025,8 +9025,9 @@ def welcome_text(chat_id, username, products):
     Regular ("Regular 1 HARI" dst), Hotmail PALING BAWAH di bawah
     GXP, GXP di Stok pakai ⭐ di awal kalimat.
     Perapihan beranda (Sendy 7 Des 2026 22:00 WIB): daftar harga
-    lengkap PINDAH ke layar Order; di beranda tinggal SATU baris
-    ringkas harga (Regular mulai + Hotmail + GXP, ikut tier pengguna).
+    lengkap PINDAH ke layar Order; di beranda tinggal daftar ringkas
+    harga ke bawah (Regular mulai + Hotmail + GSuite Special,
+    10 Des 2026 22:38 WIB, ikut tier pengguna).
     Harga yang tampil adalah harga JUAL, modal tidak pernah tampil."""
     reg1 = find_product(products, "regular_1d")
     reg3 = find_product(products, "regular_3d")
@@ -9046,11 +9047,11 @@ def welcome_text(chat_id, username, products):
         lines.append(_stock_line("Regular 7 HARI", reg7, MIN_GSUITE_QTY))
     if gxp:
         if is_paused("gxp_gpy"):
-            lines.append("◈ 💳 GSuite Special (Support Payment): ⏸ Dijeda")
+            lines.append("◈ 💳 GSuite Special: ⏸ Dijeda")
         elif not gxp.get("available"):
-            lines.append("◈ 💳 GSuite Special (Support Payment): ⏸ <i>Maintenance</i>")
+            lines.append("◈ 💳 GSuite Special: ⏸ <i>Maintenance</i>")
         else:
-            lines.append("◈ 💳 GSuite Special (Support Payment): <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅")
+            lines.append("◈ 💳 GSuite Special: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅")
     # Hotmail PALING BAWAH (Sendy 5 Des 2026), di bawah GXP.
     if hot:
         if is_paused("hotmail"):
@@ -9076,8 +9077,9 @@ def welcome_text(chat_id, username, products):
     _ph = tier_sell_price("hotmail")
     lines += ["",
               "<blockquote>✦ Harga ❞</blockquote>",
-              "◈ Harga: Regular mulai <b>%s</b>/akun • Hotmail <b>%s</b>/akun • GXP <b>%s</b>/akun" % (
-                  rp(_p1), rp(_ph), rp(gxp_sell_price()))]
+              "◈ Regular mulai <b>%s</b>/akun" % rp(_p1),
+              "◈ Hotmail <b>%s</b>/akun" % rp(_ph),
+              "◈ 💳 GSuite Special <b>%s</b>/akun" % rp(gxp_sell_price())]
     return "\n".join(lines)
 
 
