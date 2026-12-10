@@ -18,10 +18,10 @@ Spec (approved preview 4 Des 2026 07:50 WIB, "Setuju, pasang" 07:51 WIB):
    delivery resends / manual resends). Never for 3d/7d/Hotmail/GXP,
    never for failed/credited orders (they never reach deliver_accounts).
 3. Stock-empty broadcast: when a Regular variant is empty, the line
-   "Kalau tidak mau menunggu restock, GSuite X Payment (Pre-Order)
+   "Kalau tidak mau menunggu restock, GSuite Special (Support Payment)
    masih bisa dipesan, akun dikirim begitu siap." is appended AFTER
    the rotating 365 template text (templates are NOT edited), with NO
-   price, plus a "◈ Lihat GSuite X Payment" button (order_gxp).
+   price, plus a "◈ Lihat GSuite Special" button (order_gxp).
    Hotmail-only empty: no GXP line, no button.
 4. Qty 10 vs upsell (promo 10 pcs dihapus 9 Des 2026): baris 💡 sudah
    dihapus total 5 Des 2026 (lihat poin 1), jadi tidak ada lagi
@@ -161,7 +161,7 @@ check("U3 teks tawaran setelah terkirim (harga baru Rp880, hemat Rp800)",
       "jadi hemat Rp800.")
 check("U5 GXP empty line is the exact approved text, no price",
       b.STOCK_EMPTY_GXP_LINE ==
-      "Kalau tidak mau menunggu restock, GSuite X Payment (Pre-Order) "
+      "Kalau tidak mau menunggu restock, GSuite Special (Support Payment) "
       "masih bisa dipesan, akun dikirim begitu siap."
       and "Rp" not in b.STOCK_EMPTY_GXP_LINE)
 check("U6 no banned words in any upsell text",
@@ -291,7 +291,7 @@ b.broadcast_stock_empty(["GSuite Regular"])
 check("U27 broadcast Regular: GXP button attached (order_gxp)",
       len(_bcast) == 1
       and _bcast[0][1] is not None
-      and any(btn.get("text") == "◈ Lihat GSuite X Payment"
+      and any(btn.get("text") == "◈ Lihat GSuite Special"
               and btn.get("callback_data") == "order_gxp"
               for row in _bcast[0][1].get("inline_keyboard") or []
               for btn in row),
