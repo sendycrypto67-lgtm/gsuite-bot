@@ -288,7 +288,7 @@ def gxp_sell_price(epoch=None, chat_id=None, tier=None):
 def gxp_price_line(epoch=None, chat_id=None, tier=None):
     """GXP price line for the welcome menu: plain flat list price.
     The arguments are kept for callers and ignored."""
-    return ("◈ 🏷 ⭐ GSuite X Payment GPY: <b>%s</b> "
+    return ("◈ 🏷 💳 GSuite Special (Support Payment): <b>%s</b> "
             "(Pre-Order)" % rp(GXP_LIST_PRICE))
 # Jumlah akun yang ditawarkan saat Order (ikut bot MM GSuite):
 # GSuite: 10/20/50/100/200/300/500 (default 50, min 10). Hotmail: 200/500 (min 200).
@@ -4532,7 +4532,7 @@ def _refund_balance_order_terminal(order, reason):
                            "Terima kasih sudah sabar menunggu 🙏" % (
                                _hello, _po_label, rp(amount), rp(bal)))
         elif _po_cancel:
-            _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
+            _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite Special (Support Payment) kamu "
                            "dibatalkan admin supplier. %s sudah kembali ke saldo kamu. "
                            "Saldo sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
                            "Terima kasih sudah sabar menunggu 🙏" % (
@@ -4552,7 +4552,7 @@ def _refund_balance_order_terminal(order, reason):
                            "Terima kasih sudah sabar menunggu 🙏" % (
                                _hello, _po_label, rp(amount), rp(bal)))
         elif _po_cancel:
-            _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite X Payment kamu "
+            _buyer_text = ("Hai %s, maaf banget ya, pre-order GSuite Special (Support Payment) kamu "
                            "dibatalkan admin supplier. %s sudah masuk ke dompet kamu sebagai "
                            "kredit toko. Saldo dompet sekarang: %s. Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar. "
                            "Terima kasih sudah sabar menunggu 🙏" % (
@@ -6493,9 +6493,9 @@ def broadcast_restock_1d():
 # ditambahkan sesudah teks template habis (template 365 tidak diedit),
 # TANPA harga. Teks di bawah adalah teks yang disetujui Sendy.
 STOCK_EMPTY_GXP_LINE = (
-    "Kalau tidak mau menunggu restock, GSuite X Payment (Pre-Order) "
+    "Kalau tidak mau menunggu restock, GSuite Special (Support Payment) "
     "masih bisa dipesan, akun dikirim begitu siap.")
-STOCK_EMPTY_GXP_BUTTON = "◈ Lihat GSuite X Payment"
+STOCK_EMPTY_GXP_BUTTON = "◈ Lihat GSuite Special"
 
 
 def _stock_empty_has_regular(empty_names):
@@ -9046,11 +9046,11 @@ def welcome_text(chat_id, username, products):
         lines.append(_stock_line("Regular 7 HARI", reg7, MIN_GSUITE_QTY))
     if gxp:
         if is_paused("gxp_gpy"):
-            lines.append("◈ ⭐ GSuite X Payment: ⏸ Dijeda")
+            lines.append("◈ 💳 GSuite Special (Support Payment): ⏸ Dijeda")
         elif not gxp.get("available"):
-            lines.append("◈ ⭐ GSuite X Payment: ⏸ <i>Maintenance</i>")
+            lines.append("◈ 💳 GSuite Special (Support Payment): ⏸ <i>Maintenance</i>")
         else:
-            lines.append("◈ ⭐ GSuite X Payment: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅")
+            lines.append("◈ 💳 GSuite Special (Support Payment): <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅")
     # Hotmail PALING BAWAH (Sendy 5 Des 2026), di bawah GXP.
     if hot:
         if is_paused("hotmail"):
@@ -10557,7 +10557,7 @@ PROFIT_PRODUCT_LABELS = {
     "regular_3d": "Regular 3 Hari",
     "regular_7d": "Regular 7 Hari",
     "hotmail": "Hotmail/Outlook",
-    "gxp_gpy": "GSuite X Payment",
+    "gxp_gpy": "GSuite Special (Support Payment)",
     "topnod": "TopNod (jasa referral, sudah ditutup)",
     "youtube_b_35d": "YouTube B",
 }
@@ -10877,7 +10877,7 @@ def _order_menu_keyboard(products):
     return inline_keyboard([
         [("◈ GSuite", "order_gsuite", "primary")],
         [(hot_label, "order_hotmail", "primary")],
-        [("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp", "success")],
+        [("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
         [("« Kembali", "menu", "primary")],
     ])
 
@@ -10971,12 +10971,12 @@ def show_preorder_list(chat_id, message=None):
             rows.append([("◈ %s • Pre-Order" % label, "po_list:%s" % dur, "primary")])
     gxp = find_product(products, "gxp_gpy") if products else None
     if gxp and gxp.get("available") and not is_paused("gxp_gpy"):
-        lines.append("◈ GSuite X Payment: Pre-Order only — akun dikirim admin supplier begitu siap")
-        rows.append([("◈ GSuite X Payment • Pre-Order", "order_gxp", "success")])
+        lines.append("◈ 💳 GSuite Special (Support Payment): Pre-Order only — akun dikirim admin supplier begitu siap")
+        rows.append([("◈ 💳 GSuite Special • Pre-Order", "order_gxp", "success")])
     elif gxp and is_paused("gxp_gpy"):
-        lines.append("◈ GSuite X Payment: ⏸ Dijeda")
+        lines.append("◈ 💳 GSuite Special (Support Payment): ⏸ Dijeda")
     elif gxp:
-        lines.append("◈ GSuite X Payment: ⏸ Maintenance")
+        lines.append("◈ 💳 GSuite Special (Support Payment): ⏸ Maintenance")
     # Layar Antrian Pre-Order (Sendy, 6 Des 2026 02:00 WIB): pintu
     # masuk untuk melihat jumlah + detail antrean PO.
     rows.append([("⏳ Antri Pre-Order", "po_queue", "primary")])
@@ -11110,7 +11110,7 @@ def show_po_queue_detail(chat_id, category, message=None):
         else:
             pos, total = _po_gxp_position(o)
             label = "%s - %s akun" % (
-                o.get("product_name") or "GSuite X Payment",
+                o.get("product_name") or "GSuite Special (Support Payment)",
                 o.get("quantity") or 0)
         wait = _po_wait_text(o.get("created_at"))
         if is_admin:
@@ -12106,7 +12106,7 @@ def gxp_summary_text(chat_id, qty):
     _total_bayar = sell_total
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
-             "┌ Paket: GSuite X Payment GPY (Pre-Order)",
+             "┌ Paket: GSuite Special (Support Payment) — Pre-Order",
              "├ Jumlah: %s pcs" % qty,
              "├ Format: email|password",
              "├ Durasi: 1 hari",
@@ -12119,7 +12119,7 @@ def gxp_summary_text(chat_id, qty):
     if is_paused("gxp_gpy"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
     if not avail:
-        lines.append("⚠️ GSuite X Payment GPY sedang maintenance, tidak bisa dibeli.")
+        lines.append("⚠️ GSuite Special (Support Payment) sedang maintenance, tidak bisa dibeli.")
     return "\n".join(lines)
 
 
@@ -12129,7 +12129,7 @@ def show_gxp_intro(chat_id, message=None):
     hari sejak 9 Des 2026 (promo Rp1.350 Jumat-Minggu dihapus)."""
     sell_each = gxp_sell_price()
     price_line = "• 20+ akun: %s/akun" % rp(sell_each)
-    text = ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)\n"
+    text = ("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)\n"
             "◈ Pre-Order: bayar dulu, akun dikirim admin supplier begitu siap\n"
             "◈ Minimal order: 20 akun\n"
             "◈ Format: email|password\n"
@@ -14138,7 +14138,7 @@ def _set_preorder_waiting(order, trx_id):
                  "Kalau pre-order dibatalkan admin, uangmu balik penuh ke dompet." % order["order_id"])
     if ADMIN_CHAT_ID:
         send_message(ADMIN_CHAT_ID,
-                     "⏳ Order %s PRE-ORDER (GSuite X Payment GPY, trx %s): menunggu admin supplier kirim akun. Bot pantau otomatis." % (
+                     "⏳ Order %s PRE-ORDER (GSuite Special (Support Payment), trx %s): menunggu admin supplier kirim akun. Bot pantau otomatis." % (
                          order["order_id"], trx_id or "belum ketahuan"))
 
 
