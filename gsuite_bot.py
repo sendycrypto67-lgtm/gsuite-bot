@@ -1263,8 +1263,7 @@ def inline_keyboard(rows):
     # "danger" (merah) — warna tombol Bot API 9.4+, ala supplier MM.
     # Bentuk 4 elemen (text, url, "url", style) memberi warna pada
     # tombol URL juga: "style" adalah field independen di Bot API
-    # (boleh dipakai bersama "url"), dipakai tombol 🎡 TopNod merah
-    # di beranda (Sendy 9 Des 2026 06:10 WIB).
+    # (boleh dipakai bersama "url").
     # "copy" — tombol salin (Bot API 7.0+): ketuk tombol langsung
     # menyalin teks ke papan klip, tanpa callback ke bot. Satu-satunya
     # cara salin satu ketuk di HP Android, karena blok kode <pre> di
@@ -1337,12 +1336,11 @@ def main_menu_keyboard(chat_id=None, products=None):
         [("👤 Akun Saya", "account", "primary")],
     ]
     # Tombol Giveaway (Sendy 9 Des 2026 19:37 WIB): layar info
-    # giveaway harian, tepat di atas TopNod, biru.
+    # giveaway harian, paling bawah, biru.
     rows.append([("🎁 Giveaway", "giveaway", "primary")])
-    # Tombol TopNod dipasang lagi (Sendy 9 Des 2026 13:23 WIB, akun
-    # sudah siap untuk jasa open reff). Posisi paling bawah, merah.
-    rows.append([("🎡 TopNod", "https://t.me/topnodreff_bot",
-                 "url", "danger")])
+    # Tombol TopNod DIHAPUS (Sendy 11 Des 2026 04:07 WIB: jasa TopNod
+    # ditutup total, bot @topnodreff_bot dimatikan). Jangan pasang lagi
+    # kecuali Sendy yang mengangkat.
     return inline_keyboard(rows)
 
 
