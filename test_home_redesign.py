@@ -185,7 +185,7 @@ check("R14 Order: harga lengkap 240/560 hemat 22%/880 hemat 48%/1270",
       and "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in joined
       and "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in joined, joined)
 check("R15 Order tier baru: baris harga GXP ada di daftar Order",
-      "GSuite X Payment GPY" in joined and _gxp_today in joined, joined)
+      "GSuite Special (Support Payment)" in joined and _gxp_today in joined, joined)
 lines = b.order_price_lines(OLD)
 joined = "\n".join(lines)
 _gxp_old = b.rp(b.gxp_sell_price(chat_id=OLD))
@@ -203,8 +203,8 @@ b.show_order_menu(NEW)
 check("R17 layar Order (teks): judul + harga lengkap + GXP tetap bisa dipilih",
       edits[-1][1].startswith("◈ Order")
       and "◈ Regular 1 Hari: <b>Rp240</b>" in edits[-1][1]
-      and "GSuite X Payment GPY" in edits[-1][1]
-      and ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp") in flat(edits[-1][2]),
+      and "GSuite Special (Support Payment)" in edits[-1][1]
+      and ("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp") in flat(edits[-1][2]),
       edits[-1][1][:300])
 
 photo_calls = []
@@ -219,7 +219,7 @@ check("R18 layar Order (banner): foto + caption harga lengkap + efek confetti",
       len(photo_calls) == 1 and photo_calls[0][1] == "order_banner.jpg"
       and photo_calls[0][2].startswith("◈ Order")
       and "◈ Regular 1 Hari: <b>Rp240</b>" in (photo_calls[0][2] or "")
-      and "GSuite X Payment GPY" in (photo_calls[0][2] or "")
+      and "GSuite Special (Support Payment)" in (photo_calls[0][2] or "")
       and photo_calls[0][3] == "5046509860389126442", repr(photo_calls))
 b.send_photo_cached = _real_send_photo
 
@@ -303,7 +303,7 @@ install_stubs(_cat())
 edits.clear()
 cb("order_gxp")
 check("R30 GXP dari layar Order: intro Pre-Order tampil + pilih jumlah",
-      edits and "GSUITE X PAYMENT GPY (PRE-ORDER)" in edits[-1][1]
+      edits and "💳 GSUITE SPECIAL (SUPPORT PAYMENT)" in edits[-1][1]
       and ("20pcs", "ogq:20") in flat(edits[-1][2]),
       repr(edits[-1][1][:300] if edits else edits))
 
