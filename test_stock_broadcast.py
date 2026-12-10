@@ -129,8 +129,8 @@ check("empty: display names mapping",
           "regular_7d": "GSuite Regular 7 Hari",
           "hotmail": "Hotmail/Outlook"})
 check("empty: GXP offer line kept in empty message",
-      "GSuite X Payment (Pre-Order)" in b.STOCK_EMPTY_GXP_LINE
-      and b.STOCK_EMPTY_GXP_BUTTON == "◈ Lihat GSuite X Payment")
+      "GSuite Special (Support Payment)" in b.STOCK_EMPTY_GXP_LINE
+      and b.STOCK_EMPTY_GXP_BUTTON == "◈ Lihat GSuite Special")
 check("empty: debounce constants are 3600 (habis) / 21600 (ready 6 jam) "
       "and timers separate",
       b.STOCK_EMPTY_BROADCAST_DEBOUNCE == 3600
