@@ -54,16 +54,41 @@ check("init: file hilang -> kedua timer 0",
       repr((b._LAST_RESTOCK_BROADCAST_AT[0],
             b._LAST_RESTOCK_1D_BROADCAST_AT[0])))
 
-# 2. Save menulis kedua timestamp ke file.
+# 2. Save menulis kedua timestamp + kedua flag pending ke file
+# (11 Des 2026: pending_general + pending_1d ditambahkan supaya kabar
+# restock yang ketahan debounce tidak hilang).
 now = int(time.time())
 b._LAST_RESTOCK_BROADCAST_AT[0] = now - 3600
 b._LAST_RESTOCK_1D_BROADCAST_AT[0] = now - 7200
+b._PENDING_RESTOCK_BROADCAST[0] = False
+b._PENDING_RESTOCK_1D[0] = False
 b._save_restock_broadcast_state()
 with open(TMP, encoding="utf-8") as f:
     saved = json.load(f)
-check("save: file berisi general + one_day",
-      saved == {"general": now - 3600, "one_day": now - 7200},
+check("save: file berisi general + one_day + pending",
+      saved == {"general": now - 3600, "one_day": now - 7200,
+                "pending_general": False, "pending_1d": False},
       repr(saved))
+# 2b. Flag pending True ikut tersimpan dan pulih sesudah restart.
+b._PENDING_RESTOCK_BROADCAST[0] = True
+b._PENDING_RESTOCK_1D[0] = True
+b._save_restock_broadcast_state()
+with open(TMP, encoding="utf-8") as f:
+    saved = json.load(f)
+check("save: pending True tersimpan ke file",
+      saved.get("pending_general") is True
+      and saved.get("pending_1d") is True,
+      repr(saved))
+b._PENDING_RESTOCK_BROADCAST[0] = False
+b._PENDING_RESTOCK_1D[0] = False
+b._init_restock_broadcast_timers()
+check("restart: pending True pulih dari file",
+      b._PENDING_RESTOCK_BROADCAST[0] is True
+      and b._PENDING_RESTOCK_1D[0] is True,
+      repr((b._PENDING_RESTOCK_BROADCAST[0], b._PENDING_RESTOCK_1D[0])))
+b._PENDING_RESTOCK_BROADCAST[0] = False
+b._PENDING_RESTOCK_1D[0] = False
+b._save_restock_broadcast_state()
 
 # 3. Simulasi restart: timer di-nol-kan, init memulihkan dari file.
 b._LAST_RESTOCK_BROADCAST_AT[0] = 0
