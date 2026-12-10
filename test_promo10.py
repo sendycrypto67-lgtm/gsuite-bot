@@ -7,18 +7,20 @@ Spec (sejak 9 Des 2026):
   untuk pengguna baru maupun lama, termasuk Pre-Order dan langganan.
   Tidak ada lagi label "🔥 10 PROMO", baris promo, gerbang pengguna-baru,
   atau pengecualian @modularbase tanpa batas.
-- 10 pcs tetap HANYA untuk Regular 1 Hari (Sendy 4 Des 2026, BUKAN
-  promo — aturan ini tetap jalan): tombol 10 di durasi 3/7 memindahkan
-  durasi ke 1 Hari; ketik manual "10" di 3/7 ditolak
-  QTY10_ONLY_1D_MSG; create 10 di 3/7 ditolak.
+- 10 pcs DIBUKA untuk SEMUA durasi Regular 1/3/7 Hari (Sendy 10 Des
+  2026 23:15 WIB, "buka 10 pcs buat semua durasi"): larangan lama
+  4 Des 2026 (10 hanya 1 Hari) DICABUT. Tombol 10 di durasi 3/7
+  memesan 10 pcs di durasi itu; ketik manual "10" di 3/7 diizinkan;
+  create 10 di 3/7 berhasil dengan harga list (560/880 per akun).
 - DISPLAY: tombol 10 label jumlah biasa ("10pcs" / "✓ 10pcs") di semua
-  durasi untuk semua pengguna. Saat qty 10 dipilih, baris durasi hanya
-  tampil 1 Hari; di qty 20+ ketiga tombol durasi kembali.
+  durasi untuk semua pengguna. Baris durasi selalu tampil 1/3/7 Hari,
+  berapa pun jumlah yang dipilih.
 - Hotmail TIDAK terpengaruh (min 200, alur terpisah). YouTube B (dur 35)
   juga tidak terpengaruh.
 - Exact user-facing strings:
   - button: "10pcs" (unselected) / "✓ 10pcs" (selected)
-  - rejection (typed "10" on 3/7 Hari, or create gate): "10 pcs hanya tersedia untuk 1 Hari. Silakan pilih 20 ke atas."
+  - TIDAK ADA lagi penolakan 10 pcs di 3/7 Hari; pesan lama
+    "10 pcs hanya tersedia untuk 1 Hari..." sudah dihapus dari kode.
 """
 import os
 import sys
@@ -172,9 +174,10 @@ check("P0 tidak ada lagi konstanta/fungsi promo 10 pcs",
       and not hasattr(b, "promo10_is_new"))
 check("P0b QTY10 == 10, MIN_GSUITE_QTY stays 10, DEFAULT 50",
       b.QTY10 == 10 and b.MIN_GSUITE_QTY == 10 and b.DEFAULT_GSUITE_QTY == 50)
-check("P0c aturan 10-hanya-1-Hari tetap ada (bukan promo)",
-      b.QTY10_FORBIDDEN_DURS == ("3", "7")
-      and b.QTY10_FORBIDDEN_PRODUCTS == ("regular_3d", "regular_7d"))
+check("P0c larangan 10-hanya-1-Hari DICABUT (10 Des 2026)",
+      not hasattr(b, "QTY10_FORBIDDEN_DURS")
+      and not hasattr(b, "QTY10_FORBIDDEN_PRODUCTS")
+      and not hasattr(b, "QTY10_ONLY_1D_MSG"))
 
 # ---------- gsuite_quantities_for_user: full list for everyone ----------
 install_stubs([])
@@ -248,6 +251,14 @@ for dur in ("3", "7"):
     check("P12c new user dur %s: no promo line" % dur,
           "🔥" not in edits[-1][1])
 
+# qty 10 di dur 3: baris durasi tetap tampil 1/3/7 Hari (10 Des 2026).
+install_stubs([])
+b.show_gsuite_order(NEW, qty=10, dur="3")
+btns = buttons_of_last_edit()
+check("P12d qty 10 dur 3: ketiga tombol durasi tampil",
+      ("1 Hari", "odur:1") in btns and ("✓ 3 Hari", "odur:3") in btns
+      and ("7 Hari", "odur:7") in btns, "got %s" % btns)
+
 # ---------- gsuite_summary_text: no promo line ----------
 install_stubs([])
 text, _pid = b.gsuite_summary_text(NEW, 10, "1", "urut")
@@ -298,9 +309,9 @@ state_store[str(OLD)] = {"draft": {"product": "regular_3d", "quantity": 20,
 b.handle_callback({"id": "q3", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": OLD}},
                    "from": {"username": "olduser"}})
-check("P16c returning user oq:10 dur 3 moves to 1 Hari qty 10 (no rejection)",
-      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent)
-      and "Durasi: 1 hari" in edits[-1][1]
+check("P16c returning user oq:10 dur 3 STAYS dur 3 qty 10 (10 Des 2026)",
+      not any("10 pcs hanya tersedia" in t for _, t in sent)
+      and "Durasi: 3 hari" in edits[-1][1]
       and "Jumlah: 10 pcs" in edits[-1][1],
       "sent=%s edits=%s" % ([t for _, t in sent], edits[-1][1] if edits else ""))
 btns = buttons_of_last_edit()
@@ -314,9 +325,9 @@ state_store[str(NEW)] = {"draft": {"product": "regular_3d", "quantity": 20,
 b.handle_callback({"id": "q4", "data": "oq:10",
                    "message": {"message_id": 5, "chat": {"id": NEW}},
                    "from": {"username": "newuser"}})
-check("P16e new user oq:10 dur 3 moves to 1 Hari qty 10 (no rejection)",
-      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent)
-      and "Durasi: 1 hari" in edits[-1][1]
+check("P16e new user oq:10 dur 3 STAYS dur 3 qty 10 (10 Des 2026)",
+      not any("10 pcs hanya tersedia" in t for _, t in sent)
+      and "Durasi: 3 hari" in edits[-1][1]
       and "Jumlah: 10 pcs" in edits[-1][1]
       and "🔥" not in edits[-1][1],
       "sent=%s edits=%s" % ([t for _, t in sent], edits[-1][1] if edits else ""))
@@ -327,22 +338,24 @@ state_store[str(OLD)] = {"input": "qty_gsuite",
                          "draft": {"product": "regular_1d", "dur": "1", "tipe": "urut"}}
 b.handle_input_state(OLD, "olduser", "10")
 check("P17 manual '10' by returning user allowed (no rejection)",
-      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent))
+      not any("10 pcs hanya tersedia" in t for _, t in sent))
 install_stubs([])
 state_store[str(NEW)] = {"input": "qty_gsuite",
                          "draft": {"product": "regular_1d", "dur": "1", "tipe": "urut"}}
 b.handle_input_state(NEW, "newuser", "10")
 check("P18 manual '10' by new user allowed (no rejection)",
-      not any(t == b.QTY10_ONLY_1D_MSG for _, t in sent))
+      not any("10 pcs hanya tersedia" in t for _, t in sent))
 
-# manual "10" typed on dur 3 -> rejected for ANY user (no 10 on 3/7).
+# manual "10" typed on dur 3 -> ALLOWED for ANY user (10 Des 2026).
 install_stubs([])
 state_store[str(NEW)] = {"input": "qty_gsuite",
                          "draft": {"product": "regular_3d", "dur": "3", "tipe": "urut"}}
 b.handle_input_state(NEW, "newuser", "10")
-check("P18b manual '10' dur 3 by new user rejected (10 hanya 1 Hari)",
-      any(t == b.QTY10_ONLY_1D_MSG for _, t in sent),
-      "sent=%s" % [t for _, t in sent])
+check("P18b manual '10' dur 3 by new user allowed (10 Des 2026)",
+      not any("10 pcs hanya tersedia" in t for _, t in sent)
+      and "Durasi: 3 hari" in edits[-1][1]
+      and "Jumlah: 10 pcs" in edits[-1][1],
+      "sent=%s edits=%s" % ([t for _, t in sent], edits[-1][1] if edits else ""))
 
 # ---------- create_order_and_show_qris: no promo gate ----------
 install_stubs(orders_with("done"))
@@ -434,8 +447,8 @@ btns = buttons_of_last_edit()
 check("P22 Hotmail buttons unchanged for returning user",
       ("✓ 200pcs", "ohq:200") in btns and ("500pcs", "ohq:500") in btns,
       "got %s" % btns)
-check("P22b Hotmail not in QTY10_FORBIDDEN_PRODUCTS",
-      "hotmail" not in b.QTY10_FORBIDDEN_PRODUCTS)
+check("P22b Hotmail min tetap 200 (tidak terpengaruh buka 10 pcs)",
+      b.MIN_HOTMAIL_QTY == 200)
 check("P22c no promo line in Hotmail summary",
       "🔥" not in edits[-1][1])
 
@@ -464,8 +477,8 @@ check("Q4b helper Hotmail returning user: harga list 1270",
       b.sell_price_for_user("hotmail", 200, OLD) == 1270)
 
 # ---------- full create: new user 10 pcs, harga list ----------
-# 1 Hari: list (240/2400/0/2400). 3/7 Hari: TIDAK ADA 10 pcs —
-# create ditolak, tidak ada order, pesan "10 pcs hanya 1 Hari".
+# 1 Hari: list (240/2400/0/2400). 3/7 Hari sejak 10 Des 2026 JUGA
+# bisa: 3 Hari 560/5600/modal 3500, 7 Hari 880/8800/modal 5500.
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "urut"}}
@@ -489,14 +502,19 @@ check("Q5d new user 10pcs 1d: modal UNCHANGED (modal_total 1500)",
 check("Q5e new user 10pcs 1d: payment screen shows list amount",
       any(b.rp(2400) in t or b.rp(exp_pay) in t for _, t in sent),
       "sent=%s" % [t for _, t in sent])
-for pid, dur in (("regular_3d", "3"), ("regular_7d", "7")):
+for pid, dur, sell, modal in (("regular_3d", "3", 560, 350),
+                               ("regular_7d", "7", 880, 550)):
     setup_create([])
     state_store[str(NEW)] = {"draft": {"product": pid, "quantity": 10,
                                        "dur": dur, "tipe": "urut"}}
     b.create_order_and_show_qris(NEW, "newuser")
-    check("Q5f new user 10pcs %s: create DITOLAK, tidak ada order" % pid,
-          created_order(NEW) is None
-          and any(t == b.QTY10_ONLY_1D_MSG for _, t in sent),
+    o = created_order(NEW)
+    check("Q5f new user 10pcs %s: create BERHASIL harga list" % pid,
+          o is not None and o.get("sell_each") == sell
+          and o.get("sell_total") == sell * 10
+          and o.get("modal_each") == modal
+          and o.get("modal_total") == modal * 10
+          and not any("10 pcs hanya tersedia" in t for _, t in sent),
           "got %r" % ((orders_now, sent),))
 
 # ---------- summary shows list totals ----------
