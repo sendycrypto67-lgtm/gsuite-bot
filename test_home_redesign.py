@@ -154,13 +154,15 @@ _kb = b.main_menu_keyboard(NEW)
 check("R9 tanpa katalog, Pre-Order tidak tampil (tidak tebak-tebak)",
       ("⏳ Pre-Order", "preorder_list") not in flat(_kb))
 
-# ---------- 3. sambutan: SATU baris harga ----------
+# ---------- 3. sambutan: harga ringkas ke bawah ----------
 install_stubs(_cat())
 reset_tier()
 text = b.welcome_text(NEW, "newuser", [dict(p) for p in catalog_now])
 _gxp_today = b.rp(b.gxp_sell_price(chat_id=NEW))
-check("R10 sambutan: SATU baris harga ringkas (Regular mulai Rp240, Hotmail Rp1.270, GXP hari ini)",
-      "◈ Harga: Regular mulai <b>Rp240</b>/akun • Hotmail <b>Rp1.270</b>/akun • GXP <b>%s</b>/akun" % _gxp_today in text,
+check("R10 sambutan: harga ringkas ke bawah (Regular mulai Rp240, Hotmail Rp1.270, GSuite Special hari ini)",
+      "◈ Regular mulai <b>Rp240</b>/akun" in text
+      and "◈ Hotmail <b>Rp1.270</b>/akun" in text
+      and "◈ 💳 GSuite Special <b>%s</b>/akun" % _gxp_today in text,
       text[-400:])
 check("R11 sambutan: TIDAK ada lagi daftar harga 5 baris",
       "◈ Regular 1 Hari: <b>Rp240</b>" not in text
