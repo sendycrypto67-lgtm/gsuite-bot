@@ -226,8 +226,11 @@ check("G17 menu order ada tombol GSUITE SPECIAL",
 install_stubs()
 b.load_balance_snapshot = lambda: 116500
 _text = b.welcome_text(CHAT, "tester", [dict(p) for p in CATALOG])
-check("G18 sambutan: SATU baris harga ringkas memuat GXP %s" % _today_price,
-      "GXP" in _text and _today_price in _text
+check("G18 sambutan: harga ringkas ke bawah (Regular mulai, Hotmail, GSuite Special) %s" % _today_price,
+      "◈ Regular mulai <b>Rp240</b>/akun" in _text
+      and "◈ Hotmail <b>Rp1.270</b>/akun" in _text
+      and "◈ 💳 GSuite Special <b>%s</b>/akun" % _today_price in _text
+      and "GXP" not in _text
       and "◈ Regular 1 Hari: <b>" not in _text, _text[:600])
 _order_lines = "\n".join(b.order_price_lines(CHAT))
 check("G18b layar Order: baris harga GXP lengkap %s + Pre-Order" % _today_price,
