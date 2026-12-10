@@ -164,7 +164,7 @@ install_stubs()
 b.handle_message(start_msg("/start web_gxp"))
 _today_price = b.rp(b.gxp_sell_price())
 check("W18 web_gxp masuk layar intro GXP",
-      last_edit_text().startswith("◈ GSUITE X PAYMENT GPY (PRE-ORDER)"),
+      last_edit_text().startswith("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)"),
       last_edit_text()[:200])
 check("W19 web_gxp harga hari ini %s dan minimal 20" % _today_price,
       _today_price in last_edit_text()
