@@ -309,54 +309,55 @@ check("R30 GXP dari layar Order: intro Pre-Order tampil + pilih jumlah",
       and ("20pcs", "ogq:20") in flat(edits[-1][2]),
       repr(edits[-1][1][:300] if edits else edits))
 
-# ---------- 10. tombol TopNod DIPASANG LAGI ----------
-# (Sendy 9 Des 2026 13:23 WIB, akun sudah siap untuk jasa open reff.
-# Tombol kembali paling bawah, merah, URL ke @topnodreff_bot.)
+# ---------- 10. tombol TopNod DIHAPUS ----------
+# (Sendy 11 Des 2026 04:07 WIB: jasa TopNod ditutup total, bot
+# @topnodreff_bot dimatikan. Tombol tidak ada lagi di beranda; Giveaway
+# jadi tombol paling bawah.)
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _rows = _kb["inline_keyboard"]
-check("R31 TopNod dipasang lagi: ADA tombol TopNod, terakhir paling bawah, merah",
-      any(btn.get("text") == "🎡 TopNod" for row in _rows for btn in row)
-      and _rows[-1] == [{"text": "🎡 TopNod",
-                         "url": "https://t.me/topnodreff_bot",
-                         "style": "danger"}],
+check("R31 TopNod dihapus: TIDAK ADA tombol TopNod, Giveaway paling bawah",
+      not any(btn.get("text") == "🎡 TopNod" for row in _rows for btn in row)
+      and not any("topnodreff_bot" in (btn.get("url") or "")
+                  for row in _rows for btn in row)
+      and _rows[-1] == [{"text": "🎁 Giveaway",
+                         "callback_data": "giveaway",
+                         "style": "primary"}],
       repr(_rows))
 install_stubs(_cat(s1=9))
 _kb_po = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
-check("R32 TopNod dipasang lagi: tetap ada walau Pre-Order muncul, tetap paling bawah",
-      any(btn.get("text") == "🎡 TopNod"
-          for row in _kb_po["inline_keyboard"] for btn in row)
+check("R32 TopNod dihapus: tetap tidak ada walau Pre-Order muncul",
+      not any(btn.get("text") == "🎡 TopNod"
+              for row in _kb_po["inline_keyboard"] for btn in row)
       and _kb_po["inline_keyboard"][-1] == [
-          {"text": "🎡 TopNod",
-           "url": "https://t.me/topnodreff_bot", "style": "danger"}],
+          {"text": "🎁 Giveaway", "callback_data": "giveaway",
+           "style": "primary"}],
       repr(_kb_po["inline_keyboard"]))
 _kb2 = b.main_menu_keyboard(NEW)
-check("R33 TopNod dipasang lagi: tetap ada walau tanpa katalog",
-      any(btn.get("text") == "🎡 TopNod"
-          for row in _kb2["inline_keyboard"] for btn in row)
+check("R33 TopNod dihapus: tetap tidak ada walau tanpa katalog",
+      not any(btn.get("text") == "🎡 TopNod"
+              for row in _kb2["inline_keyboard"] for btn in row)
       and _kb2["inline_keyboard"][-1] == [
-          {"text": "🎡 TopNod",
-           "url": "https://t.me/topnodreff_bot", "style": "danger"}],
+          {"text": "🎁 Giveaway", "callback_data": "giveaway",
+           "style": "primary"}],
       repr(_kb2))
 check("R34 inline_keyboard: tombol URL 4 elemen membawa style",
       b.inline_keyboard([[("X", "https://t.me/x", "url", "danger")]]) ==
       {"inline_keyboard": [[{"text": "X", "url": "https://t.me/x",
                              "style": "danger"}]]})
 
-# ---------- 11. tombol Giveaway di atas TopNod ----------
+# ---------- 11. tombol Giveaway paling bawah ----------
 # (Sendy 9 Des 2026 19:37 WIB, disetujui: tombol info giveaway
-# harian di beranda, tepat di atas TopNod, biru, callback.)
+# harian di beranda, biru, callback. Sejak 11 Des 2026 tombol TopNod
+# dihapus, jadi Giveaway jadi tombol paling bawah.)
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _rows = _kb["inline_keyboard"]
-check("R35 Giveaway: ADA tombol, tepat di atas TopNod, biru",
+check("R35 Giveaway: ADA tombol, paling bawah, biru",
       any(btn.get("text") == "🎁 Giveaway" for row in _rows for btn in row)
-      and _rows[-2] == [{"text": "🎁 Giveaway",
+      and _rows[-1] == [{"text": "🎁 Giveaway",
                          "callback_data": "giveaway",
-                         "style": "primary"}]
-      and _rows[-1] == [{"text": "🎡 TopNod",
-                         "url": "https://t.me/topnodreff_bot",
-                         "style": "danger"}],
+                         "style": "primary"}],
       repr(_rows))
 install_stubs(_cat())
 edits.clear()
