@@ -528,13 +528,13 @@ check("J2b daftar: baris 3 & 7 Hari juga ada tulisan Pre-Order",
       and any("Regular 7 Hari" in l and "Pre-Order" in l for l in _lines),
       _txt)
 check("J3 daftar: GXP selalu Pre-Order only (manual supplier)",
-      "GSuite X Payment: Pre-Order only" in _txt
+      "GSuite Special (Support Payment): Pre-Order only" in _txt
       and "dikirim admin supplier" in _txt, _txt)
 check("J4 daftar: tombol Regular 1/3/7 + GXP + Antri + Kembali",
       ("◈ Regular 1 Hari • Pre-Order", "po_list:1") in _btns
       and ("◈ Regular 3 Hari • Pre-Order", "po_list:3") in _btns
       and ("◈ Regular 7 Hari • Pre-Order", "po_list:7") in _btns
-      and ("◈ GSuite X Payment • Pre-Order", "order_gxp") in _btns
+      and ("◈ 💳 GSuite Special • Pre-Order", "order_gxp") in _btns
       and ("⏳ Antri Pre-Order", "po_queue") in _btns
       and ("« Kembali", "menu") in _btns,
       repr(_btns))
@@ -544,7 +544,7 @@ check("J6 daftar: semua tombol Regular ada tulisan Pre-Order",
       all("Pre-Order" in t for t, cb in _btns
           if cb.startswith("po_list:")), repr(_btns))
 check("J5 daftar: tombol GXP hijau (satu-satunya success di daftar)",
-      [t for t, cb in _btns if cb == "order_gxp"] == ["◈ GSuite X Payment • Pre-Order"])
+      [t for t, cb in _btns if cb == "order_gxp"] == ["◈ 💳 GSuite Special • Pre-Order"])
 # Menekan Regular di daftar -> layar order (dengan tombol Pre-Order kalau habis).
 reset_ceiling()
 install_stubs([], stock1d=9)
@@ -564,7 +564,7 @@ b.handle_callback({"id": "q-gxp", "data": "order_gxp",
                    "message": {"message_id": 3, "chat": {"id": NEW}},
                    "from": {"username": "newuser"}})
 check("J7 ketuk GXP di daftar -> layar order GXP (alur lama, bukan PO Regular)",
-      "GSUITE X PAYMENT" in edits[-1][1]
+      "GSUITE SPECIAL" in edits[-1][1]
       and "Pre-Order" in edits[-1][1]
       and not any(cb == "po_bayar" for _, cb in buttons_of_last_edit()),
       repr((edits[-1][1][:200], buttons_of_last_edit())))
@@ -602,15 +602,15 @@ for _row in (edits[-1][2] or {}).get("inline_keyboard") or []:
 check("J9 layar Beli: tombol Pre-Order SUDAH PINDAH (tidak ada lagi), GXP tetap ada",
       ("⏳ Pre-Order", "preorder_list") not in _menu_btns
       and ("⏳ Pre-Order (Regular + GXP)", "preorder_list") not in _menu_btns
-      and ("◈ GSUITE X PAYMENT GPY (PRE-ORDER)", "order_gxp") in _menu_btns,
+      and ("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp") in _menu_btns,
       repr(_menu_btns))
 
 # ---------- K. push GXP TIDAK DIUBAH ----------
 check("K1 STOCK_EMPTY_GXP_LINE persis (tidak diubah)",
       b.STOCK_EMPTY_GXP_LINE == "Kalau tidak mau menunggu restock, "
-      "GSuite X Payment (Pre-Order) masih bisa dipesan, akun dikirim begitu siap.")
+      "GSuite Special (Support Payment) masih bisa dipesan, akun dikirim begitu siap.")
 check("K2 STOCK_EMPTY_GXP_BUTTON persis (tidak diubah)",
-      b.STOCK_EMPTY_GXP_BUTTON == "◈ Lihat GSuite X Payment")
+      b.STOCK_EMPTY_GXP_BUTTON == "◈ Lihat GSuite Special")
 check("K3 menu /start: GXP 999+ (Pre-Order) tebal-miring tetap ada",
       "999+" in b.welcome_text(NEW, "newuser", _cat(9))
       and "Pre-Order" in b.welcome_text(NEW, "newuser", _cat(9)),
