@@ -213,6 +213,9 @@ def reset_run(first_sync=False):
     b._LAST_STOCK_EMPTY_BROADCAST_AT[0] = 0
     b._LAST_RESTOCK_BROADCAST_AT[0] = 0
     b._LAST_RESTOCK_1D_BROADCAST_AT[0] = 0
+    # 11 Des 2026: flag pending restock ikut direset tiap skenario.
+    b._PENDING_RESTOCK_BROADCAST[0] = False
+    b._PENDING_RESTOCK_1D[0] = False
 
 
 ALL_NAMES = ["GSuite Regular", "GSuite Regular 3 Hari",
@@ -527,6 +530,116 @@ b.sync_stock_once()
 time.sleep(0.2)
 check("1d: eff tetap 25 (bukan transisi 0->>=20) -> diam",
       one_d_calls == [], repr(one_d_calls))
+
+# 17. Pending umum (Sendy 11 Des 2026 04:02 WIB): restock 10 Des 2026
+# 23:08 WIB terjadi tapi di-debounce (baru 5 jam 24 mnt sejak broadcast
+# 17:43 WIB) lalu hilang — pengguna tidak dapat kabar sampai pagi.
+# 17a. Transisi saat debounce belum lewat: tidak kirim, tapi pending True.
+reset_run()
+b._LAST_RESTOCK_BROADCAST_AT[0] = time.time()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
+b.sync_stock_once()
+check("pending: restock saat debounce -> tidak kirim tapi pending True",
+      ready_calls == [] and b._PENDING_RESTOCK_BROADCAST[0] is True,
+      repr((ready_calls, b._PENDING_RESTOCK_BROADCAST[0])))
+check("pending: flag tersimpan ke file state",
+      b._load_restock_broadcast_state().get("pending_general") is True,
+      repr(b._load_restock_broadcast_state()))
+# 17b. Putaran berikut tanpa transisi, debounce belum lewat: tetap diam.
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+check("pending: stok tetap ready, debounce belum lewat -> tetap diam",
+      ready_calls == [] and b._PENDING_RESTOCK_BROADCAST[0] is True,
+      repr(ready_calls))
+# 17c. Debounce lewat, stok masih ready, tanpa transisi baru: TERKIRIM.
+b._LAST_RESTOCK_BROADCAST_AT[0] = time.time() - 21601
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+time.sleep(0.2)
+check("pending: debounce lewat + stok ready -> broadcast terkirim",
+      ready_calls == [REGULAR_NAMES]
+      and b._PENDING_RESTOCK_BROADCAST[0] is False,
+      repr((ready_calls, b._PENDING_RESTOCK_BROADCAST[0])))
+# 17d. Sesudah terkirim, putaran berikut diam (tidak spam tiap 3 menit).
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+check("pending: sesudah terkirim, putaran berikut diam",
+      ready_calls == [REGULAR_NAMES], repr(ready_calls))
+
+# 18. Tanpa masa habis sama sekali, tidak ada broadcast walau debounce
+# sudah lewat berjam-jam (pending False = tidak ada kabar yang tertunda).
+reset_run()
+b._LAST_RESTOCK_BROADCAST_AT[0] = time.time() - 999999
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+check("pending: stok ready terus tanpa pernah habis -> tetap diam",
+      ready_calls == [] and b._PENDING_RESTOCK_BROADCAST[0] is False,
+      repr(ready_calls))
+
+# 19. Transisi restock di first sync sesudah restart: tidak kirim
+# langsung (aturan 29 Nov 2026), tapi pending True; putaran berikut
+# (bukan first sync lagi) langsung terkirim begitu debounce lewat.
+reset_run(first_sync=True)
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
+b.sync_stock_once()
+check("pending: first sync tidak kirim tapi pending True",
+      ready_calls == [] and b._PENDING_RESTOCK_BROADCAST[0] is True,
+      repr((ready_calls, b._PENDING_RESTOCK_BROADCAST[0])))
+b._FIRST_SYNC = False
+ready_calls.clear()
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+time.sleep(0.2)
+check("pending: putaran kedua sesudah restart -> terkirim",
+      ready_calls == [REGULAR_NAMES]
+      and b._PENDING_RESTOCK_BROADCAST[0] is False,
+      repr(ready_calls))
+
+# 20. Pending khusus 1 Hari (10 Des 2026 17:04 WIB: transisi 1 Hari
+# di-debounce lalu hilang).
+# 20a. Transisi 0->25 saat debounce belum lewat: tidak kirim, pending True.
+reset_run()
+b._LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("pending-1d: transisi saat debounce -> tidak kirim tapi pending True",
+      one_d_calls == [] and b._PENDING_RESTOCK_1D[0] is True,
+      repr((one_d_calls, b._PENDING_RESTOCK_1D[0])))
+# 20b. Debounce lewat, 1 Hari masih >= 20, tanpa transisi baru: TERKIRIM.
+b._LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time() - 21601
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+store["regular_1d"] = snap_entry("regular_1d", "Regular 1 Hari", 25, 500)
+set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
+                                "regular_7d": 0, "hotmail": 0})
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+b.sync_stock_once()
+time.sleep(0.2)
+check("pending-1d: debounce lewat + 1 Hari masih melimpah -> terkirim",
+      one_d_calls == [1] and b._PENDING_RESTOCK_1D[0] is False,
+      repr((one_d_calls, b._PENDING_RESTOCK_1D[0])))
+# 20c. Broadcast umum yang jalan ikut membersihkan pending 1 Hari
+# (pengguna sudah dikabari 1 Hari ready lewat broadcast umum).
+reset_run()
+b._PENDING_RESTOCK_1D[0] = True
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products(ALL_OK)
+b.sync_stock_once()
+time.sleep(0.2)
+check("pending-1d: broadcast umum jalan -> pending 1 Hari ikut bersih",
+      ready_calls == [REGULAR_NAMES] and one_d_calls == []
+      and b._PENDING_RESTOCK_1D[0] is False,
+      repr((ready_calls, one_d_calls, b._PENDING_RESTOCK_1D[0])))
 
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
