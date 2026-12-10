@@ -227,9 +227,10 @@ PRODUCTS_URL = MM_BASE + "/products"
 
 # ---------- SELL PRICES (DECIDED BY SENDY 6 DEC 2026, RAISED 9 DEC
 # 2026: profit AT LEAST Rp50.000 per Rp100.000 modal) ----------
-# Formula: a Rp100.000 deposit incurs all fees (MM topup 6% + Rp1.000)
-# so it costs Rp108.200; profit per Rp100.000 modal = (100000 // modal)
-# accounts x sell price - Rp108.200 (accounts rounded down). The 7%
+# Formula: a Rp100.000 deposit incurs all fees (MM topup via Karuhun,
+# sekitar Rp1.000 — topup Rp100.000 bayar Rp101.001, Sendy 10 Des 2026)
+# so it costs Rp101.001; profit per Rp100.000 modal = (100000 // modal)
+# accounts x sell price - Rp101.001 (accounts rounded down). The 7%
 # topup fee that used to be charged to the buyer on top of the sell
 # price is ALREADY INSIDE the prices below. The live modal price is
 # read from GET /products but NEVER shown to buyers.
@@ -238,12 +239,12 @@ PRODUCTS_URL = MM_BASE + "/products"
 # 7% fee) was REMOVED the same day; old orders keep their frozen
 # price_tier="old" + price and are never repriced.
 SELL_PRICE_PER_ACCOUNT = {
-    "regular_1d": 240,      # jual 240/akun (modal 150, biaya 162, untung 78)
-    "regular_3d": 560,      # jual 560/akun (modal 350, biaya 379, untung 181)
-    "regular_7d": 880,      # jual 880/akun (modal 550, biaya 595, untung 285)
+    "regular_1d": 240,      # jual 240/akun (modal 150, biaya 152, untung 88)
+    "regular_3d": 560,      # jual 560/akun (modal 350, biaya 354, untung 206)
+    "regular_7d": 880,      # jual 880/akun (modal 550, biaya 556, untung 324)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
-    "hotmail": 1270,        # jual 1270/akun (modal 800, biaya 866, untung 404)
-    "gxp_gpy": 1590,        # jual 1590/akun FLAT (modal 1000, biaya 1082, untung 508)
+    "hotmail": 1270,        # jual 1270/akun (modal 800, biaya 808, untung 462)
+    "gxp_gpy": 1590,        # jual 1590/akun FLAT (modal 1000, biaya 1010, untung 580)
 }
 # Modal per account (Rp) from the MM catalog — used ONLY to compute the
 # wallet reserve (worst-case modal equivalent). Order billing uses the
@@ -14222,7 +14223,7 @@ def _fulfill_paid_order_inner(order_id, source):
                 send_message(ADMIN_CHAT_ID,
                              "Topup MM dulu ya: saldo reseller %s, order %s butuh %s. "
                              "Order sudah dikredit ke dompet pembeli. "
-                             "Topup di portal (min Rp10.000, biaya 6%% + Rp1.000) supaya order berikutnya bisa jalan." % (
+                             "Topup di portal (min Rp10.000, biaya sekitar Rp1.000) supaya order berikutnya bisa jalan." % (
                                  rp(_bal_avail), order_id, rp(need)))
                 fade_order_admin_msgs(order)
                 return
@@ -14402,7 +14403,7 @@ def _fulfill_paid_order_inner(order_id, source):
             send_message(ADMIN_CHAT_ID,
                          "Topup MM dulu ya: saldo reseller kurang saat buat order %s. "
                          "Order sudah dikredit ke dompet pembeli. "
-                         "Topup di portal (min Rp10.000, biaya 6%% + Rp1.000) supaya order berikutnya bisa jalan." % order_id)
+                         "Topup di portal (min Rp10.000, biaya sekitar Rp1.000) supaya order berikutnya bisa jalan." % order_id)
             fade_order_admin_msgs(order)
             return
         if is_preorder and order.get("trx_id"):
