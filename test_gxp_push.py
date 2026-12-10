@@ -66,9 +66,9 @@ check("menu: beranda 6 tombol callback (Order, Saldo, Langganan, Info, Akun Saya
                                      "sub:list", "info", "account",
                                      "giveaway"],
       repr(_rows))
-check("menu: tombol TopNod dipasang lagi paling bawah, merah (Sendy 9 Des 2026 13:23 WIB)",
-      any(text == "🎡 TopNod" for text, _, _ in _flat)
-      and _rows[-1] == [("🎡 TopNod", None, "danger")],
+check("menu: tombol TopNod DIHAPUS (Sendy 11 Des 2026 04:07 WIB: jasa ditutup total)",
+      not any(text == "🎡 TopNod" for text, _, _ in _flat)
+      and _rows[-1] == [("🎁 Giveaway", "giveaway", "primary")],
       repr(_rows))
 check("menu: baris pertama Order hijau",
       _rows[0] == [("◈ Order", "order", "success")], repr(_rows[0]))
