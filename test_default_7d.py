@@ -11,12 +11,12 @@ Spec (approved preview):
    their explicit duration; reorder keeps the old order's duration.
    (Nama file dipertahankan test_default_7d.py walau defaultnya kini
    1 Hari, supaya riwayat push tetap nyambung.)
-2. When qty 10 is selected, the duration row shows ONLY 1 Hari
-   (3/7 Hari buttons hidden). At qty 20+, all three buttons return.
-3. Tapping 10pcs while on 7 Hari (or 3 Hari) moves the duration to
-   1 Hari with qty still 10 (promo for new users) — NOT rejected.
-   The 10pcs button stays visible on 3/7 Hari for new users, labelled
-   "🔥 10 PROMO". Returning users never see the 10 button.
+2. Duration row ALWAYS shows all three buttons (aturan lama 4 Des
+   2026 — qty 10 hanya tampil 1 Hari — DICABUT 10 Des 2026: 10 pcs
+   dibuka semua durasi untuk semua pengguna).
+3. Tapping 10pcs while on 7 Hari (or 3 Hari) STAYS on that duration
+   with qty 10 — NOT rejected, NOT moved to 1 Hari. The 10pcs button
+   is visible on all durations for all users, plain label "10pcs".
 4. Promo line text (Sendy 08:18 WIB): "🔥 10 pcs/1 hari PROMO khusus
    pengguna baru, hanya bisa dibeli 1 kali!" — and it is shown ONLY
    when the promo really applies (Regular 1 Hari + qty 10 + new
@@ -174,10 +174,10 @@ check("D2 qty 10: tanpa baris promo, harga list Rp240 / Rp2.400",
 check("D2b qty 10: tombol 10 label jumlah biasa (bukan PROMO)",
       ("✓ 10pcs", "oq:10") in buttons_of_last_edit(),
       repr(buttons_of_last_edit()))
-check("D2c qty 10: duration row shows ONLY 1 Hari",
+check("D2c qty 10: duration row shows ALL THREE (10 Des 2026)",
       ("✓ 1 Hari", "odur:1") in buttons_of_last_edit()
-      and ("3 Hari", "odur:3") not in buttons_of_last_edit()
-      and ("7 Hari", "odur:7") not in buttons_of_last_edit(),
+      and ("3 Hari", "odur:3") in buttons_of_last_edit()
+      and ("7 Hari", "odur:7") in buttons_of_last_edit(),
       repr(buttons_of_last_edit()))
 
 # ---------- 3. qty 20 dur 1: full duration row, no promo line ----------
@@ -195,7 +195,7 @@ check("D3c qty 20 dur 1: baris hemat 💡 SUDAH HILANG (dihapus 5 Des 2026)",
       "💡 7 Hari" not in edits[-1][1],
       repr(edits[-1][1]))
 
-# ---------- 4. tap oq:10 from dur 7 / dur 3 -> moves to dur 1 ----------
+# ---------- 4. tap oq:10 from dur 7 / dur 3 -> STAYS (10 Des 2026) ----------
 for _dur, _prod in (("7", "regular_7d"), ("3", "regular_3d")):
     install_stubs()
     state_store[str(NEW)] = {"draft": {"product": _prod, "quantity": 20,
@@ -203,15 +203,15 @@ for _dur, _prod in (("7", "regular_7d"), ("3", "regular_3d")):
     b.handle_callback({"id": "q1", "data": "oq:10",
                        "message": {"message_id": 5, "chat": {"id": NEW}},
                        "from": {"username": "newuser"}})
-    check("D4 oq:10 from dur %s moves to 1 Hari qty 10 (no rejection)" % _dur,
+    check("D4 oq:10 from dur %s STAYS dur %s qty 10 (no rejection)" % (_dur, _dur),
           sent == []
-          and "Durasi: 1 hari" in edits[-1][1]
+          and ("Durasi: %s hari" % _dur) in edits[-1][1]
           and "Jumlah: 10 pcs" in edits[-1][1]
           and "🔥" not in edits[-1][1],
           "sent=%s edits=%s" % ([t for _, t, _ in sent],
                                  edits[-1][1] if edits else ""))
-    check("D4b oq:10 from dur %s: draft updated to dur 1 qty 10" % _dur,
-          (state_store.get(str(NEW)) or {}).get("draft", {}).get("dur") == "1"
+    check("D4b oq:10 from dur %s: draft stays dur %s qty 10" % (_dur, _dur),
+          (state_store.get(str(NEW)) or {}).get("draft", {}).get("dur") == _dur
           and (state_store.get(str(NEW)) or {}).get("draft", {}).get("quantity") == 10,
           str(state_store.get(str(NEW))))
 
