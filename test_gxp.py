@@ -155,12 +155,12 @@ check("GXP flat: Senin 7 Des 2026 -> Rp1.590",
       b.gxp_sell_price(_MON) == 1590)
 check("GXP flat: tidak ada lagi gxp_promo_day",
       not hasattr(b, "gxp_promo_day"))
-check("GXP flat: baris harga Sabtu = list polos + satu ⭐ di awal",
+check("GXP flat: baris harga Sabtu = list polos + 💳 di awal",
       b.gxp_price_line(_SAT) ==
-      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.590</b> (Pre-Order)")
-check("GXP flat: baris harga Senin = list polos + satu ⭐ di awal",
+      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp1.590</b> (Pre-Order)")
+check("GXP flat: baris harga Senin = list polos + 💳 di awal",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷 ⭐ GSuite X Payment GPY: <b>Rp1.590</b> (Pre-Order)")
+      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp1.590</b> (Pre-Order)")
 check("GXP flat: sell_price_for_user GXP = 1590",
       b.sell_price_for_user("gxp_gpy", 20, CHAT) == 1590
       and b.sell_price_for_user("gxp_gpy", 20, CHAT) == b.gxp_sell_price())
@@ -196,7 +196,7 @@ install_stubs()
 _today_price = b.rp(b.gxp_sell_price())
 b.show_gxp_intro(CHAT)
 check("G12 intro GXP: pre-order, harga hari ini %s, min 20" % _today_price,
-      "PRE-ORDER" in last_edit_text()
+      "Pre-Order" in last_edit_text()
       and _today_price in last_edit_text()
       and "Minimal order: 20 akun" in last_edit_text(), last_edit_text()[:300])
 check("G13 intro GXP: tombol jumlah 20/50/100/200/500",
@@ -206,7 +206,7 @@ install_stubs()
 b.show_gxp_order(CHAT, qty=50)
 _today_total = b.rp(b.gxp_sell_price() * 50)
 check("G14 ringkasan GXP 50 pcs: harga %s, total %s" % (_today_price, _today_total),
-      "GSuite X Payment GPY (Pre-Order)" in last_edit_text()
+      "GSuite Special (Support Payment) — Pre-Order" in last_edit_text()
       and ("Harga Satuan: %s" % _today_price) in last_edit_text()
       and ("Total Produk: %s" % _today_total) in last_edit_text(), last_edit_text()[:400])
 check("G15 ringkasan GXP: peringatan pre-order (bukan 1-4 menit)",
@@ -220,7 +220,7 @@ check("G16 ringkasan GXP: tombol 50 terpilih + draft gxp_gpy",
 # ---------- menu order + sambutan ----------
 install_stubs()
 b.show_order_menu(CHAT)
-check("G17 menu order ada tombol GSUITE X PAYMENT GPY",
+check("G17 menu order ada tombol GSUITE SPECIAL",
       "order_gxp" in last_edit_kb())
 
 install_stubs()
@@ -231,7 +231,7 @@ check("G18 sambutan: SATU baris harga ringkas memuat GXP %s" % _today_price,
       and "◈ Regular 1 Hari: <b>" not in _text, _text[:600])
 _order_lines = "\n".join(b.order_price_lines(CHAT))
 check("G18b layar Order: baris harga GXP lengkap %s + Pre-Order" % _today_price,
-      "GSuite X Payment GPY" in _order_lines and _today_price in _order_lines
+      "GSuite Special (Support Payment)" in _order_lines and _today_price in _order_lines
       and "Pre-Order" in _order_lines, _order_lines[:600])
 check("G19 sambutan: caption masih di bawah batas Telegram 1024",
       len(_text) <= 1024, "len=%d" % len(_text))
@@ -398,7 +398,7 @@ b.find_order = lambda orders, oid: _ro
 b._refund_balance_order = lambda o, amount, reason: True
 b._refund_balance_order_terminal(_ro, "pre-order dibatalkan supplier (po_cancelled)")
 check("G33 refund PO batal: pesan pre-order dibatalkan, BUKAN stok habis",
-      any("pre-order GSuite X Payment kamu dibatalkan" in t for t in buyer_texts())
+      any("pre-order GSuite Special (Support Payment) kamu dibatalkan" in t for t in buyer_texts())
       and not any("stok supplier lagi habis" in t for t in buyer_texts()),
       str(buyer_texts()))
 install_stubs()
