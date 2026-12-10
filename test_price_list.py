@@ -87,10 +87,11 @@ check("P8 baris harga GXP PALING ATAS di layar Order, di atas Regular 1 Hari",
 _today_price = b.rp(b.gxp_sell_price())
 check("P9 baris harga GXP di layar Order memuat harga hari ini %s + Pre-Order" % _today_price,
       _today_price in _order_text and "Pre-Order" in _order_text, _order_text[-600:])
-check("P9b /start hanya SATU baris harga ringkas (Regular mulai + Hotmail + GXP)",
-      "◈ Harga: Regular mulai <b>Rp240</b>/akun" in text
-      and "Hotmail <b>Rp1.270</b>/akun" in text
-      and _today_price in text, text[-400:])
+check("P9b /start harga ringkas ke bawah (Regular mulai + Hotmail + GSuite Special)",
+      "◈ Regular mulai <b>Rp240</b>/akun" in text
+      and "◈ Hotmail <b>Rp1.270</b>/akun" in text
+      and "◈ 💳 GSuite Special <b>%s</b>/akun" % _today_price in text
+      and "GXP" not in text, text[-400:])
 check("P10 baris lembut GXP di bawah Harga DIHAPUS (pindah: /start ringkas)",
       "✦ GSuite X Payment (Pre-Order) bisa dipesan kapan saja, "
       "akun dikirim begitu siap." not in text)
@@ -109,7 +110,7 @@ check("P14 sambutan ringkas: tanpa Username/ID/Total Transaksi/Statistik",
 check("P15 label stok Regular: Regular 1 HARI, bukan GSUITE REGULAR 1 HARI",
       "◈ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
 check("P16 baris stok GXP: 💳 di awal kalimat, 999+ tebal, Pre-Order tebal-miring",
-      "◈ 💳 GSuite Special (Support Payment): <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅" in text, text)
+      "◈ 💳 GSuite Special: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅" in text, text)
 check("P17 Saldo Saya tetap di bawah Halo",
       text.splitlines()[0].startswith("Halo ")
       and text.splitlines()[1].startswith("◈ Saldo Saya:"), text[:200])
