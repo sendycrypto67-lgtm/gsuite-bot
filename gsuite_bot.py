@@ -312,28 +312,19 @@ DEFAULT_GXP_QTY = 20
 MIN_GXP_QTY = 20
 
 # ---------- JUMLAH 10 PCS, HARGA LIST NORMAL (promo dihapus 9 Des 2026) ----------
-# Jumlah 10 pcs (Regular 1 Hari, harga list NORMAL Rp240/akun untuk
-# SEMUA pengguna). Promo 10 pcs DIHAPUS 9 Des 2026 atas kata Sendy
+# Jumlah 10 pcs (harga list NORMAL untuk SEMUA pengguna, SEMUA durasi
+# Regular 1/3/7 Hari). Promo 10 pcs DIHAPUS 9 Des 2026 atas kata Sendy
 # (hapus semua jalur di bawah Rp50.000 untung per Rp100.000 modal):
 # harga promo Rp230/Rp190, label "🔥 10 PROMO", gerbang pengguna baru,
-# dan pengecualian @modularbase tanpa batas semuanya dihapus. Qty 10
-# tetap bisa dipesan (MIN_GSUITE_QTY tetap 10, 10 tetap di
-# GSUITE_QUANTITIES), termasuk Pre-Order dan langganan — hanya saja
-# dengan harga normal, bukan promo.
+# dan pengecualian @modularbase tanpa batas semuanya dihapus.
+# DIBUKA 10 Des 2026 23:15 WIB atas kata Sendy ("buka 10 pcs buat
+# semua durasi", semua orang butuh 10 pcs): larangan lama 4 Des 2026
+# (10 pcs HANYA 1 Hari, 3/7 Hari minimal 20) DICABUT TOTAL. Qty 10
+# kini bisa dipesan di 1/3/7 Hari dengan harga list normal
+# (240/560/880 per akun), termasuk Pre-Order dan langganan.
 # Hotmail tidak terpengaruh (min 200, alur terpisah). YouTube B juga
 # tidak terpengaruh (produk dijeda permanen).
 QTY10 = 10
-# 10 pcs HANYA untuk Regular 1 Hari (Sendy, 4 Des 2026 01:53 WIB:
-# "fitur beli 10 khusus pengguna baru hanya untuk beli 10 pcs 1 hari.
-# 3 dan 7 hari tidak bisa"). Aturan ini BUKAN promo — tetap jalan
-# setelah promo dihapus: durasi 3/7 Hari jumlah terkecilnya 20.
-# Durasi yang TIDAK PUNYA jumlah 10 pcs sama sekali (Sendy 4 Des 2026
-# 01:55 WIB: "Tidak ada 10pcs untuk 3 dan 7 hari"): jumlah terkecil
-# untuk 3/7 Hari adalah 20, untuk semua pengguna.
-QTY10_FORBIDDEN_DURS = ("3", "7")
-QTY10_FORBIDDEN_PRODUCTS = ("regular_3d", "regular_7d")
-QTY10_ONLY_1D_MSG = ("10 pcs hanya tersedia untuk 1 Hari. "
-                     "Silakan pilih 20 ke atas.")
 
 
 # ---------- 2 FITUR (Sendy, 7 Des 2026 06:41 WIB) ----------
@@ -8478,10 +8469,9 @@ def buyer_stats(chat_id):
 def gsuite_quantities_for_user(chat_id, dur):
     """Daftar jumlah GSuite yang ditampilkan ke pengguna ini.
     Qty 10 tampil untuk SEMUA pengguna sejak 9 Des 2026 (promo 10 pcs
-    dihapus, qty 10 kini harga list normal Rp240). Sejak 4 Des 2026
-    08:18 WIB tombol 10 tetap tampil di SEMUA durasi Regular —
-    mengetuknya di 3/7 Hari memindahkan durasi ke 1 Hari, bukan
-    memesan 10 pcs di 3/7 Hari. YouTube B (dur 35) tidak berubah."""
+    dihapus, qty 10 kini harga list normal). Sejak 10 Des 2026 tombol
+    10 di SEMUA durasi Regular memesan 10 pcs di durasi itu (aturan
+    lama pindah ke 1 Hari dicabut). YouTube B (dur 35) tidak berubah."""
     return list(GSUITE_QUANTITIES)
 
 
@@ -11880,13 +11870,6 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # supaya alurnya persis seperti sebelum fitur ini.
     if dur == "35" and tipe == "otomatis":
         tipe = "urut"
-    # 10 pcs hanya ada di 1 Hari (Sendy, 4 Des 2026): draft berisi 10
-    # di durasi 3/7 PINDAH ke 1 Hari dengan jumlah tetap 10, bukan
-    # diam-diam diubah ke 20 (diubah 4 Des 2026 08:18). Qty 10 kini
-    # harga list normal untuk semua pengguna (promo 10 pcs dihapus
-    # 9 Des 2026).
-    if qty == QTY10 and dur in QTY10_FORBIDDEN_DURS:
-        dur = "1"
     # Pre-Order Regular (Sendy, 6 Des 2026) + Tipe Otomatis: kalau
     # pilihan pembeli habis — stok katalog kurang dari jumlah, ATAU
     # KEDUA tipe kurang (satu tipe kurang saja PINDAH ke satunya,
@@ -11938,18 +11921,15 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     qrow = []
     for q in gsuite_quantities_for_user(chat_id, dur):
         # Tombol 10 label jumlah biasa (promo 10 pcs dihapus 9 Des
-        # 2026): mengetuknya di 3/7 Hari pindah ke 1 Hari, bukan
-        # memesan 10 pcs di 3/7 Hari. YouTube B (dur 35) sama.
+        # 2026; 10 pcs dibuka semua durasi 10 Des 2026): mengetuknya
+        # di 3/7 Hari memesan 10 pcs di durasi itu.
         label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
         qrow.append((label, "oq:%s" % q,
                      "success" if q == qty else "primary"))
-    # Baris durasi (Sendy 4 Des 2026 08:18 WIB): kalau jumlah yang
-    # terpilih 10 pcs, hanya 1 Hari yang tampil — 10 pcs tidak ada
-    # di 3/7 Hari. Jumlah 20 ke atas: ketiga tombol muncul lagi.
-    if qty == QTY10 and dur == "1":
-        dur_row = [("✓ 1 Hari", "odur:1", "success")]
-    else:
-        dur_row = [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1",
+    # Baris durasi: ketiga tombol selalu tampil (10 pcs dibuka semua
+    # durasi 10 Des 2026; aturan lama hanya 1 Hari tampil saat qty 10
+    # dicabut).
+    dur_row = [("✓ 1 Hari" if dur == "1" else "1 Hari", "odur:1",
                     "success" if dur == "1" else "primary"),
                    ("✓ 3 Hari" if dur == "3" else "3 Hari", "odur:3",
                     "success" if dur == "3" else "primary"),
@@ -13292,17 +13272,6 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         send_message(chat_id, "Minimal pembelian %s adalah %s akun (kamu minta %s).\n"
                      "Pilih jumlah %s atau lebih." % (
                          product.get("name"), min_qty, quantity, min_qty))
-        return
-    # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): pertahanan
-    # terakhir. Kalau ada yang lolos sampai sini (mis. keyboard lama),
-    # tolak dan tampilkan lagi layar jumlah dengan 20, JANGAN buat
-    # order.
-    if (product_id in QTY10_FORBIDDEN_PRODUCTS
-            and quantity == QTY10):
-        send_message(chat_id, QTY10_ONLY_1D_MSG)
-        show_gsuite_order(chat_id, qty=20,
-                          dur=draft.get("dur") or "7",
-                          tipe=draft.get("tipe") or "otomatis")
         return
     if is_paused(product_id):
         send_message(chat_id, "⏸ %s sedang dijeda oleh admin, belum bisa dibeli.\n"
@@ -14881,17 +14850,6 @@ def handle_input_state(chat_id, username, text):
                          "Ketik jumlah %s atau kurang, atau /start untuk kembali." % (
                              MAX_ORDER_QTY, qty, MAX_ORDER_QTY))
             return True
-        # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026): 10 yang
-        # diketik manual di durasi 3/7 ditolak juga, bukan diam-diam
-        # diubah.
-        if (not is_hotmail and qty == QTY10
-                and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS):
-            send_message(chat_id, QTY10_ONLY_1D_MSG)
-            clear_state(chat_id)
-            show_gsuite_order(chat_id, qty=20,
-                              dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "otomatis")
-            return True
         clear_state(chat_id)
         if is_hotmail:
             show_hotmail_order(chat_id, qty=qty)
@@ -15505,13 +15463,6 @@ def handle_callback(query):
         if qty > MAX_ORDER_QTY:
             send_message(chat_id, "❌ Maksimal pembelian adalah %s akun." % MAX_ORDER_QTY)
             show_gsuite_order(chat_id, qty=MAX_ORDER_QTY, dur=draft.get("dur") or "7",
-                              tipe=draft.get("tipe") or "otomatis", message=msg)
-            return
-        # 10 pcs TIDAK ADA untuk 3/7 Hari (Sendy 4 Des 2026 08:18 WIB):
-        # tombol 10 yang diketuk saat durasi 3/7 memindahkan durasi
-        # ke 1 Hari dengan jumlah tetap 10, bukan ditolak.
-        if qty == QTY10 and (draft.get("dur") or "7") in QTY10_FORBIDDEN_DURS:
-            show_gsuite_order(chat_id, qty=QTY10, dur="1",
                               tipe=draft.get("tipe") or "otomatis", message=msg)
             return
         if qty == draft.get("quantity"):
