@@ -5970,6 +5970,19 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
 # 12:15 WIB: "Maksimal per 6 jam saja").
 RESTOCK_BROADCAST_DEBOUNCE = 21600
 _LAST_RESTOCK_BROADCAST_AT = [0]
+# 11 Des 2026: restock yang ketahan debounce JANGAN hilang. Sebelumnya
+# broadcast umum HANYA menyala pada putaran sync yang melihat transisi
+# eff 0 -> >0 — kalau transisi itu jatuh di dalam jendela debounce 6 jam,
+# pesannya dibuang dan tidak pernah dikirim ulang: stok yang sudah ready
+# terus tidak menghasilkan transisi baru lagi. Bukti 10 Des 2026 23:08 WIB:
+# restock terjadi tapi di-debounce (baru 5 jam 24 mnt sejak broadcast
+# 17:43 WIB), sesudahnya stok ready terus tapi tidak ada broadcast lagi
+# sampai pagi — pengguna tidak dapat kabar STOK READY. Karena itu ada
+# flag pending: True berarti "stok sempat tidak ready sejak broadcast
+# terakhir". Begitu stok ready lagi DAN debounce sudah lewat, broadcast
+# tetap terkirim walau transisinya sudah lewat. Disimpan ke file supaya
+# tahan restart, sama seperti timer debounce.
+_PENDING_RESTOCK_BROADCAST = [False]
 # Broadcast khusus Regular 1 Hari saat stok melimpah (Sendy 9 Des 2026
 # 07:28 WIB: "kebanyakan pada beli 1 hari"). Ambang melimpah 20 = patokan
 # "di bawah 20 berarti zonk" milik Sendy. Debounce sendiri 6 jam, timer
@@ -5977,6 +5990,10 @@ _LAST_RESTOCK_BROADCAST_AT = [0]
 RESTOCK_1D_ABUNDANT_MIN = 20
 RESTOCK_1D_BROADCAST_DEBOUNCE = 21600
 _LAST_RESTOCK_1D_BROADCAST_AT = [0]
+# Pending khusus 1 Hari, logika sama seperti pending umum: True berarti
+# stok 1 Hari sempat 0 sejak broadcast khusus terakhir. Bukti 10 Des 2026
+# 17:04 WIB: transisi 1 Hari di-debounce lalu hilang begitu saja.
+_PENDING_RESTOCK_1D = [False]
 # State debounce broadcast restock disimpan ke file (perawatan
 # 10 Des 2026 00:00 WIB): timer sebelumnya hanya di memori ([0]) dan
 # reset ke 0 tiap restart bot — 9 Des 2026 broadcast restock terkirim
@@ -5998,6 +6015,8 @@ def _save_restock_broadcast_state():
     _save_json(RESTOCK_BROADCAST_STATE_FILE, {
         "general": _LAST_RESTOCK_BROADCAST_AT[0],
         "one_day": _LAST_RESTOCK_1D_BROADCAST_AT[0],
+        "pending_general": bool(_PENDING_RESTOCK_BROADCAST[0]),
+        "pending_1d": bool(_PENDING_RESTOCK_1D[0]),
     })
 
 
@@ -6009,6 +6028,10 @@ def _init_restock_broadcast_timers():
             _timer[0] = int(st.get(_key) or 0)
         except (TypeError, ValueError):
             _timer[0] = 0
+    # File state lama (sebelum 11 Des 2026) tidak punya flag pending:
+    # default False supaya tidak ada broadcast dadakan dari state lama.
+    _PENDING_RESTOCK_BROADCAST[0] = bool(st.get("pending_general"))
+    _PENDING_RESTOCK_1D[0] = bool(st.get("pending_1d"))
 
 
 _init_restock_broadcast_timers()
@@ -6194,10 +6217,48 @@ def _sync_stock_once_inner(_first):
     # 6 Des 2026 12:10 WIB): restock satu-satu = diam saja. Syarat: ada
     # transisi restock di putaran ini (restocked) DAN sesudah putaran ini
     # ketiga Regular eff_stock-nya > 0. Hotmail kosong tidak menghalangi.
+    # 11 Des 2026: ditambah jalur pending — kalau transisi restock jatuh
+    # di dalam jendela debounce, kabarnya tidak hilang melainkan dikirim
+    # begitu debounce lewat dan stok masih ready (lihat _PENDING_...).
     _all_buyable = all(
         ((snap.get(pid) or {}).get("eff_stock") or 0) > 0
         for pid in _BROADCAST_READY_PRODUCTS)
+
+    def _fire_general_broadcast():
+        _now = time.time()
+        _LAST_RESTOCK_BROADCAST_AT[0] = _now
+        _PENDING_RESTOCK_BROADCAST[0] = False
+        # Broadcast umum sudah mengabari 1 Hari ready, jadi kabar khusus
+        # 1 Hari yang tertunda tidak perlu dikirim dobel sesudah ini.
+        _PENDING_RESTOCK_1D[0] = False
+        _save_restock_broadcast_state()
+        all_names = [
+            STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
+            for pid in _BROADCAST_READY_PRODUCTS if pid in snap]
+        # Audit mendalam kedua 7 Des 2026, S-F: broadcast ke
+        # ~200 pengguna di thread sendiri (0,05 detik/pesan =
+        # ~10 detik + retry 429) — dulu di dalam putaran sync,
+        # putaran berikut tertahan dan sapuan restock tertunda.
+        threading.Thread(target=broadcast_stock_ready,
+                         args=(products, all_names), daemon=True,
+                         name="restock-broadcast").start()
+        return True
+
     _general_fired = False
+    # Stok sempat tidak ready sejak broadcast terakhir: tandai pending
+    # supaya kabar restock tidak hilang walau transisinya nanti ketahan
+    # debounce atau terlewat karena restart.
+    if not _all_buyable and not _PENDING_RESTOCK_BROADCAST[0]:
+        _PENDING_RESTOCK_BROADCAST[0] = True
+        _save_restock_broadcast_state()
+    # Transisi restock yang terlihat di first sync sesudah restart: jangan
+    # broadcast langsung (aturan 29 Nov 2026), tapi tandai pending supaya
+    # putaran berikut tetap mengabari — kalau tidak, restock yang terjadi
+    # tepat saat bot restart hilang begitu saja seperti kasus debounce.
+    if (restocked and _all_buyable and _first
+            and not _PENDING_RESTOCK_BROADCAST[0]):
+        _PENDING_RESTOCK_BROADCAST[0] = True
+        _save_restock_broadcast_state()
     if restocked and _all_buyable and not _first:
         # Debounce broadcast restock (audit 2 Des 2026, S1): maks 1x per
         # 6 jam (Sendy 6 Des 2026 12:15 WIB). Stok MM berfluktuasi
@@ -6208,22 +6269,26 @@ def _sync_stock_once_inner(_first):
         # pengaman yang disetujui remediasi.
         _now = time.time()
         if _now - _LAST_RESTOCK_BROADCAST_AT[0] >= RESTOCK_BROADCAST_DEBOUNCE:
-            _LAST_RESTOCK_BROADCAST_AT[0] = _now
-            _save_restock_broadcast_state()
-            all_names = [
-                STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
-                for pid in _BROADCAST_READY_PRODUCTS if pid in snap]
-            # Audit mendalam kedua 7 Des 2026, S-F: broadcast ke
-            # ~200 pengguna di thread sendiri (0,05 detik/pesan =
-            # ~10 detik + retry 429) — dulu di dalam putaran sync,
-            # putaran berikut tertahan dan sapuan restock tertunda.
-            threading.Thread(target=broadcast_stock_ready,
-                             args=(products, all_names), daemon=True,
-                             name="restock-broadcast").start()
-            _general_fired = True
+            _general_fired = _fire_general_broadcast()
         else:
             log("restock broadcast di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_BROADCAST_AT[0]))
+            # Restock yang ketahan debounce dicatat sebagai pending,
+            # bukan dibuang (10 Des 2026 23:08 WIB: restock di-debounce
+            # lalu hilang, pengguna tidak dapat kabar sampai pagi).
+            if not _PENDING_RESTOCK_BROADCAST[0]:
+                _PENDING_RESTOCK_BROADCAST[0] = True
+                _save_restock_broadcast_state()
+    # Kabar restock yang tertunda: stok sudah ready lagi dan debounce
+    # sudah lewat, tapi putaran ini tidak melihat transisi baru — dulu
+    # kondisi ini diam selamanya. Tetap maks 1x per 6 jam dan tidak di
+    # first sync, supaya restart tidak memicu broadcast dadakan.
+    if (not _general_fired and _all_buyable
+            and _PENDING_RESTOCK_BROADCAST[0] and not _first
+            and time.time() - _LAST_RESTOCK_BROADCAST_AT[0]
+            >= RESTOCK_BROADCAST_DEBOUNCE):
+        _general_fired = _fire_general_broadcast()
+        log("restock broadcast tertunda terkirim")
     # Broadcast khusus Regular 1 Hari saat stok melimpah (Sendy 9 Des 2026
     # 07:28 WIB: kebanyakan pembeli beli 1 Hari). Hanya pada transisi
     # stok efektif 0 -> >= 20 dalam putaran ini, hanya kalau broadcast
@@ -6231,17 +6296,46 @@ def _sync_stock_once_inner(_first):
     # debounce sendiri 6 jam, dan tidak di first sync.
     _old_1d = (prev.get("regular_1d") or {}).get("eff_stock") or 0
     _new_1d = (snap.get("regular_1d") or {}).get("eff_stock") or 0
+    # 1 Hari sempat 0 sejak broadcast khusus terakhir: tandai pending.
+    if _new_1d == 0 and not _PENDING_RESTOCK_1D[0]:
+        _PENDING_RESTOCK_1D[0] = True
+        _save_restock_broadcast_state()
+    # Transisi melimpah yang terlihat di first sync: sama seperti umum,
+    # jangan kirim langsung, tapi tandai pending untuk putaran berikut.
+    if (_old_1d == 0 and _new_1d >= RESTOCK_1D_ABUNDANT_MIN and _first
+            and not _PENDING_RESTOCK_1D[0]):
+        _PENDING_RESTOCK_1D[0] = True
+        _save_restock_broadcast_state()
     if (_old_1d == 0 and _new_1d >= RESTOCK_1D_ABUNDANT_MIN
             and not _first and not _general_fired):
         _now = time.time()
         if _now - _LAST_RESTOCK_1D_BROADCAST_AT[0] >= RESTOCK_1D_BROADCAST_DEBOUNCE:
             _LAST_RESTOCK_1D_BROADCAST_AT[0] = _now
+            _PENDING_RESTOCK_1D[0] = False
             _save_restock_broadcast_state()
             threading.Thread(target=broadcast_restock_1d, daemon=True,
                              name="restock-1d-broadcast").start()
         else:
             log("broadcast khusus 1 Hari di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_1D_BROADCAST_AT[0]))
+            # Sama seperti broadcast umum: yang ketahan debounce dicatat
+            # pending, bukan dibuang (10 Des 2026 17:04 WIB).
+            if not _PENDING_RESTOCK_1D[0]:
+                _PENDING_RESTOCK_1D[0] = True
+                _save_restock_broadcast_state()
+    elif (_new_1d >= RESTOCK_1D_ABUNDANT_MIN
+            and _PENDING_RESTOCK_1D[0] and not _first and not _general_fired
+            and time.time() - _LAST_RESTOCK_1D_BROADCAST_AT[0]
+            >= RESTOCK_1D_BROADCAST_DEBOUNCE):
+        # Kabar khusus 1 Hari yang tertunda: stok 1 Hari masih melimpah
+        # dan debounce sudah lewat, tapi putaran ini tidak melihat
+        # transisi baru.
+        _LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time()
+        _PENDING_RESTOCK_1D[0] = False
+        _save_restock_broadcast_state()
+        threading.Thread(target=broadcast_restock_1d, daemon=True,
+                         name="restock-1d-broadcast").start()
+        log("broadcast khusus 1 Hari tertunda terkirim")
     if restocked_pids:
         # Sapuan order gagal saat restock (Sendy 2 Des 2026 23:09:
         # tidak ada retry lagi): order gagal berbayar langsung
