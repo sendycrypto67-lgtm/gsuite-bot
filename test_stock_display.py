@@ -98,7 +98,7 @@ check("menu: paused 1 Hari shows Dijeda, 3 Hari still shows number",
       "◈ Regular 1 HARI: ⏸ Dijeda" in text
       and "◈ Regular 3 HARI: <b>18</b> ✅" in text, text)
 check("menu: Hotmail is the very bottom stock line, below GXP",
-      text.index("◈ Hotmail:") > text.index("GSuite X Payment"), text)
+      text.index("◈ Hotmail:") > text.index("GSuite Special (Support Payment)"), text)
 b.is_paused = lambda pid: False
 
 # ---------- show_stock ----------
