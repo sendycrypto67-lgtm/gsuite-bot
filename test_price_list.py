@@ -45,7 +45,7 @@ def _fake_products():
         return {"id": pid, "stock": stock, "available": available}
     return [p("regular_1d", 3000), p("regular_3d", 1000),
             p("regular_7d", 600), p("youtube_b_35d", 0, False),
-            p("hotmail", 275), p("gxp_gpy", 0, True)]
+            p("hotmail", 275), p("gxp_gpy", 161, True)]
 
 
 b.bot_stats = lambda: (0, 0, 0, 0)
@@ -109,8 +109,14 @@ check("P14 sambutan ringkas: tanpa Username/ID/Total Transaksi/Statistik",
       and "BELI GSUITE PREMIUM" not in text, text)
 check("P15 label stok Regular: Regular 1 HARI, bukan GSUITE REGULAR 1 HARI",
       "◈ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
-check("P16 baris stok GXP: 💳 di awal kalimat, 999+ tebal, Pre-Order tebal-miring",
-      "◈ 💳 GSuite Special: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅" in text, text)
+check("P16 baris stok GXP: 💳 di awal, stok sesuai saldo (161), bukan 999+",
+      "◈ 💳 GSuite Special: <b>161</b> ( <b><i>Pre-Order</i></b>) ✅" in text
+      and "999+" not in text, text)
+_gxp_habis = _fake_products()
+_gxp_habis[-1]["stock"] = 0
+check("P16b stok GXP di bawah min 20 tampil Habis",
+      "◈ 💳 GSuite Special: ❌ Habis" in b.welcome_text(12345, "testuser", _gxp_habis),
+      b.welcome_text(12345, "testuser", _gxp_habis))
 check("P17 Saldo Saya tetap di bawah Halo",
       text.splitlines()[0].startswith("Halo ")
       and text.splitlines()[1].startswith("◈ Saldo Saya:"), text[:200])
