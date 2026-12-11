@@ -280,7 +280,7 @@ check("U26 _stock_empty_has_regular: Regular yes, Hotmail no, empty no",
 _bcast = []
 
 
-def _fake_broadcast(text, reply_markup=None):
+def _fake_broadcast(text, reply_markup=None, **kw):
     _bcast.append((text, reply_markup))
     return (1, 0)
 
