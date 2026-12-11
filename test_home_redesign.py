@@ -117,15 +117,17 @@ def reset_tier():
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 6 tombol callback (Order, Saldo, Langganan, Info, Akun Saya, Giveaway)",
+check("R1 beranda: tepat 7 tombol callback (Order, Saldo, Langganan, Info, Akun Saya, Setting Akun, Giveaway)",
       [cb_ for _, cb_ in _btns if cb_] == ["order", "saldo", "sub:list",
-                                    "info", "account", "giveaway"],
+                                    "info", "account", "settings",
+                                    "giveaway"],
       repr(_btns))
 check("R2 beranda: TIDAK ada tombol GXP di beranda",
       not any(cb_ == "order_gxp" for _, cb_ in _btns), repr(_btns))
-check("R3 beranda: History/Testimoni/Settings/Refresh/S&K TIDAK di beranda",
-      not any(cb_ in ("riwayat", "testimoni", "settings", "stock", "sk")
-              for _, cb_ in _btns), repr(_btns))
+check("R3 beranda: History/Testimoni/Refresh/S&K TIDAK di beranda; Setting Akun ADA di bawah Akun Saya",
+      not any(cb_ in ("riwayat", "testimoni", "stock", "sk")
+              for _, cb_ in _btns)
+      and ("⚙️ Setting Akun", "settings") in _btns, repr(_btns))
 check("R4 beranda: Pre-Order TIDAK tampil kalau semua Regular ada stok",
       not any(cb_ == "preorder_list" for _, cb_ in _btns), repr(_btns))
 
@@ -229,11 +231,10 @@ b.send_photo_cached = _real_send_photo
 install_stubs(_cat())
 edits.clear()
 b.show_account(NEW)
-check("R19 Akun Saya: judul + 4 item (History, Testimoni, Settings, Refresh Stok)",
+check("R19 Akun Saya: judul + 3 item (History, Testimoni, Refresh Stok); Settings sudah pindah ke beranda",
       "👤 Akun Saya" in edits[-1][1]
       and flat(edits[-1][2]) == [("◈ History", "riwayat"),
                                  ("⭐ Testimoni", "testimoni"),
-                                 ("◈ Settings", "settings"),
                                  ("↻ Refresh Stok", "stock"),
                                  ("« Kembali", "menu")],
       repr(flat(edits[-1][2])))
@@ -259,9 +260,9 @@ check("R22 Langganan dari beranda: tampil + tombol Kembali ke beranda",
       repr(flat(edits[-1][2]) if edits else edits))
 edits.clear()
 cb("settings")
-check("R23 Settings dari Akun Saya: tampil + tombol Kembali ke Akun Saya",
+check("R23 Setting Akun dari beranda: tampil + tombol Kembali ke beranda",
       edits and "Pengaturan Akun" in edits[-1][1]
-      and ("« Kembali", "account") in flat(edits[-1][2]),
+      and ("« Kembali", "menu") in flat(edits[-1][2]),
       repr(flat(edits[-1][2]) if edits else edits))
 edits.clear()
 cb("stock")
