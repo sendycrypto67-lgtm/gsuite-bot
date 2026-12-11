@@ -301,6 +301,36 @@ def build_announcement_text(winner_name, draw_id, participant_count,
     return "\n".join(lines)
 
 
+def build_announcement_text_en(winner_name, draw_id, participant_count,
+                               trx_id=None, draw_date=None):
+    """Versi Inggris pengumuman pemenang (mode bahasa EN, 11 Des
+    2026). Isi dan bukti sama persis dengan versi Indonesia;
+    aturan undian tidak berubah sama sekali."""
+    name = winner_name or "today's winner"
+    lines = [
+        "🎁 Daily Giveaway Winner! 🎉",
+        "",
+        "Congratulations to %s! 🥳" % name,
+        "They won %d free GSuite Regular 1 Day accounts. "
+        "The prize accounts have been sent to the winner via bot chat. 📩" % PRIZE_QTY,
+        "",
+        "🧾 Draw Proof:",
+        "🆔 Draw ID: %s" % draw_id,
+        "👥 Participants: %d people" % participant_count,
+    ]
+    if trx_id:
+        lines.append("🧾 Prize Order No.: %s" % trx_id)
+    if draw_date:
+        lines.append("🕖 Draw Time: %s" % draw_date)
+    lines += [
+        "",
+        "Thank you to everyone who ordered today. "
+        "The next draw is tomorrow at 20:00 WIB. The more often you "
+        "order, the bigger your chance to win. Good luck! 🍀",
+    ]
+    return "\n".join(lines)
+
+
 # ---------------- kirim hadiah ----------------
 def deliver_prize(winner_chat_id, accounts, draw_id, password):
     """Kirim akun hadiah ke pemenang via send_message. Balik True
@@ -418,7 +448,31 @@ def fetch_users_fresh():
         return json.load(f), "backup-monitor"
 
 
-def broadcast_announcement(text, users=None, sender=None):
+def fetch_prefs_fresh():
+    """prefs.json terbaru dari VPS via scp (untuk bahasa penerima
+    pengumuman, mode EN 11 Des 2026); fallback ke prefs lokal.
+    Balik dict prefs ({} kalau gagal semua = semua Indonesia)."""
+    tmp = "/tmp/prefs_fresh_giveaway.json"
+    try:
+        r = subprocess.run(
+            ["scp", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes",
+             "-o", "ConnectTimeout=15",
+             "-o", "UserKnownHostsFile=/home/hatch/.ssh/known_hosts",
+             "-P", "20200", VPS + ":/root/gsuite-bot/prefs.json", tmp],
+            capture_output=True, text=True, timeout=60)
+        if r.returncode == 0:
+            with open(tmp, encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    try:
+        return b.load_prefs() or {}
+    except Exception:
+        return {}
+
+
+def broadcast_announcement(text, users=None, sender=None, en_text=None,
+                           prefs=None):
     """Kirim pengumuman ke semua pengguna via Bot API langsung
     (tanpa polling, jadi tidak bentrok dengan bot VPS).
     users/sender bisa di-inject untuk tes. Balik (ok, gagal)."""
@@ -439,10 +493,14 @@ def broadcast_announcement(text, users=None, sender=None):
             with urllib.request.urlopen(req, timeout=20) as resp:
                 return json.loads(resp.read()).get("ok")
         sender = _real_sender
+    if en_text and prefs is None:
+        prefs = fetch_prefs_fresh()
     ok = fail = 0
     for cid in list(users.keys()):
         try:
-            if sender(int(cid), text):
+            _lang = ((prefs or {}).get(str(cid)) or {}).get("lang")
+            _text = en_text if (en_text and _lang == "en") else text
+            if sender(int(cid), _text):
                 ok += 1
             else:
                 fail += 1
@@ -452,10 +510,15 @@ def broadcast_announcement(text, users=None, sender=None):
     return ok, fail
 
 
-def announce_winner(text):
-    """Umumkan pemenang: broadcast ke semua pengguna + post ke
-    channel kalau helper-nya tersedia. Balik (ok, gagal)."""
-    ok, fail = broadcast_announcement(text)
+def announce_winner(text, en_text=None):
+    """Umumkan pemenang: broadcast ke semua pengguna (per bahasa
+    penerima kalau en_text dikasih) + post ke channel kalau
+    helper-nya tersedia. Channel tetap bahasa Indonesia.
+    Balik (ok, gagal)."""
+    if en_text:
+        ok, fail = broadcast_announcement(text, en_text=en_text)
+    else:
+        ok, fail = broadcast_announcement(text)
     if post_to_channel is not None:
         try:
             post_to_channel(text)
@@ -618,11 +681,16 @@ def _deliver_and_announce(record):
     dipanggil (pemenang hanya diumumkan setelah hadiah terkirim).
     """
     winner = record.get("winner_chat_id")
+    _name = _winner_display_name(winner)
     text = build_announcement_text(
-        _winner_display_name(winner), record.get("draw_id"),
+        _name, record.get("draw_id"),
         record.get("participants") or 0,
         trx_id=record.get("trx_id"), draw_date=record.get("date"))
-    return announce_winner(text)
+    en_text = build_announcement_text_en(
+        _name, record.get("draw_id"),
+        record.get("participants") or 0,
+        trx_id=record.get("trx_id"), draw_date=record.get("date"))
+    return announce_winner(text, en_text=en_text)
 
 
 def retry_pending(now=None):
