@@ -108,6 +108,7 @@ import http.client
 import json
 import os
 import queue
+import re
 import secrets
 import socket
 import ssl
@@ -1079,6 +1080,9 @@ def tg_call(method, params=None, timeout=30):
 
 
 def send_message(chat_id, text, reply_markup=None, parse_mode=None):
+    # Mode bahasa EN: terjemahkan teks+ tombol untuk penerima EN;
+    # pengguna ID no-op persis (lihat _outgoing).
+    text, reply_markup = _outgoing(chat_id, text, reply_markup)
     params = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if reply_markup:
         params["reply_markup"] = reply_markup
@@ -1091,6 +1095,7 @@ def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption
     """Kirim file lewat multipart/form-data (stdlib saja, tanpa requests).
     message_effect_id (Bot API 7.4+): efek layar penuh (misal confetti)
     — hanya berlaku untuk pesan BARU, bukan edit."""
+    caption, reply_markup = _outgoing(chat_id, caption, reply_markup)
     import mimetypes
     import uuid
     boundary = uuid.uuid4().hex
@@ -1190,6 +1195,7 @@ def send_photo_cached(chat_id, path, caption=None, reply_markup=None, parse_mode
     message_effect_id (Bot API 7.4+): efek layar penuh (misal confetti)
     — hanya berlaku untuk pesan BARU; kalau efek tidak valid, coba lagi
     tanpa efek supaya foto tetap terkirim."""
+    caption, reply_markup = _outgoing(chat_id, caption, reply_markup)
     cache = _load_photo_file_ids()
     key = os.path.basename(path)
     fid = cache.get(key)
@@ -1324,23 +1330,28 @@ def main_menu_keyboard(chat_id=None, products=None):
     # punya katalog, mis. show_menu; tanpa products, tombol itu
     # tidak tampil). Warna tombol (Bot API 9.4+): aksi utama hijau
     # (success), sisanya biru (primary), persis pola supplier.
+    # Label ikut bahasa pengguna (mode EN, Sendy 11 Des 2026);
+    # callback data lama tidak berubah.
     rows = [
-        [("◈ Order", "order", "success")],
+        [(t(chat_id, "menu_order"), "order", "success")],
     ]
     if _regular_out_of_stock(products):
-        rows.append([("⏳ Pre-Order", "preorder_list", "success")])
+        rows.append([(t(chat_id, "menu_preorder"), "preorder_list", "success")])
     rows += [
-        [("💰 Saldo Saya", "saldo", "primary")],
-        [("🔁 Langganan", "sub:list", "primary"),
-         ("◈ Info", "info", "primary")],
-        [("👤 Akun Saya", "account", "primary")],
+        [(t(chat_id, "menu_balance"), "saldo", "primary")],
+        [(t(chat_id, "menu_subscription"), "sub:list", "primary"),
+         (t(chat_id, "menu_info"), "info", "primary")],
+        # Akun Saya dibagi dua dengan Bahasa / Language di kanan
+        # (Sendy 11 Des 2026 20:08 WIB, preview disetujui).
+        [(t(chat_id, "menu_account"), "account", "primary"),
+         (t(chat_id, "menu_language"), "language", "primary")],
         # Setting Akun pindah dari menu Akun Saya ke beranda,
         # tepat di bawah Akun Saya (Sendy 11 Des 2026 15:37 WIB).
-        [("⚙️ Setting Akun", "settings", "primary")],
+        [(t(chat_id, "menu_settings"), "settings", "primary")],
     ]
     # Tombol Giveaway (Sendy 9 Des 2026 19:37 WIB): layar info
     # giveaway harian, paling bawah, biru.
-    rows.append([("🎁 Giveaway", "giveaway", "primary")])
+    rows.append([(t(chat_id, "menu_giveaway"), "giveaway", "primary")])
     # Tombol TopNod DIHAPUS (Sendy 11 Des 2026 04:07 WIB: jasa TopNod
     # ditutup total, bot @topnodreff_bot dimatikan). Jangan pasang lagi
     # kecuali Sendy yang mengangkat.
@@ -1350,6 +1361,7 @@ def main_menu_keyboard(chat_id=None, products=None):
 def edit_message(chat_id, message_id, text, reply_markup=None, parse_mode=None):
     """Edit pesan yang sudah dikirim (untuk layar toggle ringkasan dan S&K).
     Mengembalikan hasil tg_call; kalau gagal (misal teks sama), abaikan."""
+    text, reply_markup = _outgoing(chat_id, text, reply_markup)
     body = {"chat_id": chat_id, "message_id": message_id, "text": text}
     if reply_markup:
         body["reply_markup"] = reply_markup
@@ -1368,6 +1380,7 @@ def delete_message(chat_id, message_id):
 
 def edit_message_caption(chat_id, message_id, caption, reply_markup=None, parse_mode=None):
     """Edit caption foto (dipakai untuk memudarkan QRIS kalau hapus gagal)."""
+    caption, reply_markup = _outgoing(chat_id, caption, reply_markup)
     body = {"chat_id": chat_id, "message_id": message_id, "caption": caption}
     if reply_markup:
         body["reply_markup"] = reply_markup
@@ -6527,16 +6540,53 @@ def format_stock_ready_broadcast(products, ready_names=None, now=None):
     return "\n".join(lines)
 
 
-def broadcast_message(text, reply_markup=None):
+# Varian Inggris broadcast (mode EN, Sendy 11 Des 2026): template ID
+# ada 365/30, tidak diterjemahkan satu-satu; penerima EN menerima
+# versi Inggris setara bergaya sama, dirotasi per hari.
+STOCK_READY_TEMPLATES_EN = [
+    "🔥 GSUITE STOCK IS BACK! 🔥\n\n✨ {produk} is available again!\n✅ Accounts are created automatically within minutes\n✅ Pay with QRIS\n\n👉 Type /start and order now 🚀",
+    "🎉 Great news! {produk} stock is ready again 🎉\n\n⚡ Fast automatic process, accounts delivered right here.\n👉 Type /start to order before it runs out!",
+    "✨ {produk} is back in stock! ✨\n\n🔥 Usually sells out fast, don't miss it.\n👉 Type /start and grab yours now 🚀",
+]
+STOCK_EMPTY_TEMPLATES_EN = [
+    "❌ OUT OF STOCK\n\n{produk} stock is currently out, orders are not available yet.\n\nThe bot will let you know once stock is ready. Thank you! 🙏",
+]
+MORNING_TEMPLATES_EN = [
+    "🌅 Good morning! ☀️\n\nOur bot is ready to serve you today. GSuite Regular, GSuite Special, and Hotmail accounts are available, processed automatically within minutes ⚡\n\n👉 Type /start to order. Have a great day! 😊",
+    "☀️ Good morning! ✨\n\nStart your day with fresh GSuite accounts from our bot, fast and automatic 🚀\n\n👉 Type /start to see today's stock.",
+    "🌞 Morning! 🎉\n\nNeed GSuite accounts today? Our bot is open and ready, order anytime and accounts are delivered automatically ⚡\n\n👉 Type /start to order.",
+]
+RESTOCK_1D_ABUNDANT_TEXT_EN = (
+    "⚡🎉 GSuite 1 Day RESTOCKED IN ABUNDANCE! 🎉⚡\n\n"
+    "✨ 1 Day stock is back in large quantity!\n"
+    "🔥 Our best seller, usually sells out fast!\n"
+    "⏰ First come, first served!\n\n"
+    "✅ Accounts are created automatically within minutes\n"
+    "✅ Pay with QRIS\n\n"
+    "👉 Type /start and order now 🚀🎊")
+
+
+def _en_stock_names(names):
+    """Nama produk untuk broadcast EN: pakai gabungan ID lalu
+    terjemahkan frasanya (Regular 1 Hari -> Regular 1 Day, dan -> and)."""
+    joined = _join_stock_names(names)
+    return translate_text_en(joined.replace(" dan ", " and "))
+
+
+def broadcast_message(text, reply_markup=None, en_text=None):
     """Kirim pesan ke semua pengguna di users.json. Jeda antar pesan
     supaya tidak kena rate limit; gagal ke satu user tidak menghentikan
     yang lain. Kembalikan (sukses, gagal). reply_markup opsional:
-    dipakai broadcast stok habis untuk tombol GXP."""
+    dipakai broadcast stok habis untuk tombol GXP. en_text: versi
+    Inggris untuk penerima berbahasa EN (mode bahasa, 11 Des 2026);
+    tanpa en_text, penerima EN menerima teks yang sama diterjemahkan
+    per frasa di jalur kirim."""
     users = load_users()
     ok = fail = 0
     for cid in list(users.keys()):
         try:
-            res = send_message(int(cid), text, reply_markup=reply_markup)
+            _text = en_text if (en_text and user_lang(int(cid)) == "en") else text
+            res = send_message(int(cid), _text, reply_markup=reply_markup)
         except Exception as e:
             log("broadcast ke %s error %s" % (cid, e))
             res = {"ok": False}
@@ -6567,13 +6617,18 @@ def broadcast_stock_ready(products, ready_names=None):
     Channel TIDAK ikut dipost lagi (Sendy 8 Des 2026 19:12 WIB:
     channel hanya untuk pengumuman pemenang giveaway)."""
     text = format_stock_ready_broadcast(products, ready_names)
-    return broadcast_message(text)
+    _joined_en = _en_stock_names(ready_names)
+    _tpl_en = STOCK_READY_TEMPLATES_EN[
+        _stock_template_day_index() % len(STOCK_READY_TEMPLATES_EN)]
+    en_text = _tpl_en.replace("{produk}", _joined_en or "GSuite Regular")
+    return broadcast_message(text, en_text=en_text)
 
 
 def broadcast_restock_1d():
     """Broadcast khusus Regular 1 Hari saat stok melimpah (Sendy 9 Des 2026
     07:28 WIB). Teks disetujui persis; channel tidak ikut dipost."""
-    return broadcast_message(RESTOCK_1D_ABUNDANT_TEXT)
+    return broadcast_message(RESTOCK_1D_ABUNDANT_TEXT,
+                             en_text=RESTOCK_1D_ABUNDANT_TEXT_EN)
 
 
 # Upsell GXP saat stok Regular habis (Sendy 4 Des 2026): baris + tombol
@@ -6633,7 +6688,13 @@ def broadcast_stock_empty(empty_names):
         kb = inline_keyboard([
             [(STOCK_EMPTY_GXP_BUTTON, "order_gxp", "success")],
         ])
-    return broadcast_message(text, reply_markup=kb)
+    _en = STOCK_EMPTY_TEMPLATES_EN[0].replace(
+        "{produk}", _en_stock_names(empty_names))
+    if _stock_empty_has_regular(empty_names):
+        _en += ("\n\nIf you don't want to wait for restock, GSuite "
+                "Special (Support Payment) can still be ordered, "
+                "accounts are delivered once ready.")
+    return broadcast_message(text, reply_markup=kb, en_text=_en)
 
 
 def stock_sync_loop():
@@ -6951,7 +7012,8 @@ def send_morning_broadcast(now=None):
     except Exception:
         idx = 0
     text = morning_template_for_index(idx)
-    ok, fail = broadcast_message(text)
+    ok, fail = broadcast_message(
+        text, en_text=MORNING_TEMPLATES_EN[idx % len(MORNING_TEMPLATES_EN)])
     state["next_index"] = (idx + 1) % len(MORNING_TEMPLATES)
     state["last_sent_date"] = today
     _save_morning_state(state)
@@ -8056,7 +8118,8 @@ def paid_waiting_resume_loop():
 
 
 DEFAULT_PREFS = {"workspace": "regular_1d",
-                 "domain": "otomatis", "password": "", "tipe": "otomatis"}
+                 "domain": "otomatis", "password": "", "tipe": "otomatis",
+                 "lang": "id"}
 
 
 def load_prefs():
@@ -8282,6 +8345,940 @@ def save_pref(chat_id, key, value):
         prefs[str(chat_id)] = p
         save_prefs(prefs)
         return p
+
+
+# ---------------- Mode bahasa Inggris (Sendy 11 Des 2026 20:08 WIB) ----------------
+# Pilihan bahasa per pengguna disimpan di prefs.json kunci "lang"
+# ("id" default untuk semua pengguna lama/baru, "en" kalau dipilih).
+# Default ID berperilaku PERSIS seperti bot sebelum fitur ini.
+# Arsitektur dua lapis, sengaja minim sentuhan ke logika:
+# 1) STRINGS + t(chat_id, kunci) untuk layar inti (beranda, menu,
+#    layar Bahasa). Kunci hilang di EN jatuh ke ID, tidak crash,
+#    tidak menampilkan kunci mentah.
+# 2) PHRASES_EN: jaring pengaman frasa Indonesia -> Inggris yang
+#    diterapkan di jalur kirim (send_message/edit/caption/markup/
+#    jawaban callback) HANYA untuk penerima berbahasa EN. Teks ke
+#    admin dan channel TIDAK pernah diterjemahkan. Dengan begitu
+#    semua teks pembeli (order, bayar, notifikasi, broadcast per
+#    penerima) ikut bahasa tanpa mengubah logika pembayaran dsb.
+# Callback data lama tidak berubah; hanya callback baru:
+# "language", "lang:id", "lang:en".
+
+STRINGS = {
+    "id": {
+        "menu_order": "◈ Order",
+        "menu_preorder": "⏳ Pre-Order",
+        "menu_balance": "💰 Saldo Saya",
+        "menu_subscription": "🔁 Langganan",
+        "menu_info": "◈ Info",
+        "menu_account": "👤 Akun Saya",
+        "menu_language": "🌐 Bahasa / Language",
+        "menu_settings": "⚙️ Setting Akun",
+        "menu_giveaway": "🎁 Giveaway",
+        "back": "« Kembali",
+        "lang_title": "🌐 Pilih Bahasa / Choose Language",
+        "lang_body": "Pilih bahasa tampilan bot. Pilihanmu tersimpan dan bisa diganti kapan saja.\n\nChoose the bot display language. Your choice is saved and can be changed anytime.",
+        "lang_id_btn": "🇮🇩 Bahasa Indonesia",
+        "lang_en_btn": "🇬🇧 English",
+        "welcome_hello": "Halo {name} ✦",
+        "welcome_balance": "◈ Saldo Saya: <b>{balance}</b>",
+        "welcome_stock_head": "<blockquote>✦ Stok ❞</blockquote>",
+        "welcome_price_head": "<blockquote>✦ Harga ❞</blockquote>",
+        "welcome_regular_from": "◈ Regular mulai <b>{price}</b>/akun",
+        "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/akun",
+        "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/akun",
+        "stock_regular_1d": "Regular 1 HARI",
+        "stock_regular_3d": "Regular 3 HARI",
+        "stock_regular_7d": "Regular 7 HARI",
+        "stock_out": "❌ Habis",
+        "stock_paused": "⏸ Dijeda",
+        "stock_po_suffix": " (bisa Pre-Order)",
+        "you": "Kamu",
+    },
+    "en": {
+        "menu_order": "◈ Order",
+        "menu_preorder": "⏳ Pre-Order",
+        "menu_balance": "💰 My Balance",
+        "menu_subscription": "🔁 Subscription",
+        "menu_info": "◈ Info",
+        "menu_account": "👤 My Account",
+        "menu_language": "🌐 Language",
+        "menu_settings": "⚙️ Account Settings",
+        "menu_giveaway": "🎁 Giveaway",
+        "back": "« Back",
+        "lang_title": "🌐 Pilih Bahasa / Choose Language",
+        "lang_body": "Pilih bahasa tampilan bot. Pilihanmu tersimpan dan bisa diganti kapan saja.\n\nChoose the bot display language. Your choice is saved and can be changed anytime.",
+        "lang_id_btn": "🇮🇩 Bahasa Indonesia",
+        "lang_en_btn": "🇬🇧 English",
+        "welcome_hello": "Hello {name} ✦",
+        "welcome_balance": "◈ My Balance: <b>{balance}</b>",
+        "welcome_stock_head": "<blockquote>✦ Stock ❞</blockquote>",
+        "welcome_price_head": "<blockquote>✦ Prices ❞</blockquote>",
+        "welcome_regular_from": "◈ Regular from <b>{price}</b>/account",
+        "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/account",
+        "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/account",
+        "stock_regular_1d": "Regular 1 DAY",
+        "stock_regular_3d": "Regular 3 DAYS",
+        "stock_regular_7d": "Regular 7 DAYS",
+        "stock_out": "❌ Out of stock",
+        "stock_paused": "⏸ Paused",
+        "stock_po_suffix": " (Pre-Order available)",
+        "you": "You",
+    },
+}
+
+_LANG_CACHE = {"path": None, "mtime": None, "map": {}}
+
+
+def _lang_map():
+    """Peta chat_id(str) -> lang dari prefs.json, di-cache per mtime
+    supaya jalur kirim tidak membaca file tiap pesan. Gagal baca =
+    peta kosong (semua ID), tidak pernah melempar."""
+    try:
+        path = PREFS_FILE
+        mtime = os.path.getmtime(path)
+    except Exception:
+        return {}
+    if _LANG_CACHE["path"] == path and _LANG_CACHE["mtime"] == mtime:
+        return _LANG_CACHE["map"]
+    try:
+        prefs = load_prefs() or {}
+        lang_map = {}
+        for cid, p in prefs.items():
+            if isinstance(p, dict) and p.get("lang") == "en":
+                lang_map[str(cid)] = "en"
+    except Exception:
+        lang_map = {}
+    _LANG_CACHE.update({"path": path, "mtime": mtime, "map": lang_map})
+    return lang_map
+
+
+def user_lang(chat_id):
+    """Bahasa pengguna: "en" hanya kalau tersimpan eksplisit di
+    prefs, selain itu "id". Chat grup/channel/admin selalu "id"
+    (teks admin dan channel tetap Indonesia)."""
+    try:
+        cid = int(chat_id)
+    except Exception:
+        return "id"
+    if cid <= 0:
+        return "id"
+    if ADMIN_CHAT_ID and cid == ADMIN_CHAT_ID:
+        return "id"
+    return _lang_map().get(str(cid), "id")
+
+
+def t(chat_id, key, **fmt):
+    """Ambil string UI sesuai bahasa pengguna. Kunci hilang di EN
+    jatuh ke ID; kunci tidak dikenal sama sekali balik apa adanya
+    (tidak crash). Placeholder {nama} identik ID/EN."""
+    lang = user_lang(chat_id)
+    s = STRINGS.get(lang, {}).get(key)
+    if s is None:
+        s = STRINGS["id"].get(key, key)
+    if fmt:
+        try:
+            return s.format(**fmt)
+        except Exception:
+            return s
+    return s
+
+
+# Frasa Indonesia -> Inggris untuk jaring pengaman jalur kirim.
+# Urutan penerapan: frasa terpanjang dulu (diurutkan saat dipakai).
+# JANGAN masukkan frasa yang bisa menabrak nama produk/email/akun
+# (mis. kata tunggal umum yang muncul di alamat email pembeli).
+PHRASES_EN = {
+    'Akun dikirim begitu admin supplier mengirimnya, bisa makan waktu (bukan 1-4 menit seperti order biasa). Bot akan kabari kamu begitu akun sudah terkirim, jangan buat pesanan baru.': "Accounts are delivered once the supplier admin sends them, this can take time (not 1-4 minutes like a normal order). The bot will notify you once the accounts are delivered, please don't create a new order.",
+    '<i>PRE-ORDER: bayar dulu, akun dikirim begitu admin supplier mengirimnya. Bisa makan waktu, bukan 1-4 menit. Kalau dibatalkan admin, uang balik penuh ke dompet kamu.</i>': '<i>PRE-ORDER: pay first, accounts are delivered once the supplier admin sends them. This can take time, not 1-4 minutes. If cancelled by the admin, your money is refunded in full to your wallet.</i>',
+    'Saldo dipakai untuk bayar order (pilih "Bayar pakai Saldo"\ndi layar pilih bayar) dan menerima refund otomatis kalau\norder yang dibayar pakai saldo gagal di supplier.': 'Your balance is used to pay for orders (choose "Pay with Balance"\non the payment screen) and to receive automatic refunds if\nan order paid with balance fails at the supplier.',
+    '⚠️ QRIS Otomatis sedang tidak bisa dipakai. QRIS Manual dijeda setiap hari jam 07:00–15:00 WIB, aktif lagi jam 15:00 WIB. Silakan coba lagi nanti atau batalkan.': '⚠️ Automatic QRIS cannot be used right now. Manual QRIS is paused daily 07:00–15:00 WIB and resumes at 15:00 WIB. Please try again later or cancel.',
+    'Bot order ulang otomatis saat jatuh tempo, dengan email baru, dan bayar dari saldo. Saldo kurang -> siklus dilewati, dicoba lagi siklus berikutnya.': 'The bot reorders automatically when due, with a new email, paid from your balance. Insufficient balance -> the cycle is skipped and retried next cycle.',
+    'Stok sedang habis, pesananmu otomatis jadi Pre-Order. Begitu stok ready, akun langsung dikirim. Batalkan kapan saja, uang kembali penuh ke dompet.': 'Stock is currently out, your order automatically becomes a Pre-Order. Once stock is ready, the accounts are delivered right away. Cancel anytime for a full refund to your wallet.',
+    '• Akun tidak boleh dipakai untuk spam, penipuan, atau pelanggaran lain. Kalau disalahgunakan, akun bisa dibekukan atau dihapus tanpa ganti rugi.': '• Accounts must not be used for spam, fraud, or other violations. If misused, the account may be frozen or deleted without compensation.',
+    'Sekali atur, bot order ulang otomatis tiap masa aktif habis, dengan email baru. Bayar dari saldo kamu, tidak perlu order manual lagi.': 'Set it once and the bot automatically reorders every time the active period ends, with a new email. Paid from your balance, no manual ordering needed.',
+    '• ❌ Tidak bisa dipakai untuk mengaitkan pembayaran (misal GoPay, Google Pay) — batasan Google Workspace, bukan kerusakan akun': '• ❌ Cannot be used to link payments (e.g. GoPay, Google Pay) — a Google Workspace limitation, not an account defect',
+    '🪙 Crypto — USDT / USDC\nBayar dari dompet crypto (BNB, Polygon, Arbitrum, Base), akun langsung dibuat otomatis setelah bayar.': '🪙 Crypto — USDT / USDC\nPay from your crypto wallet (BNB, Polygon, Arbitrum, Base), accounts are created automatically after payment.',
+    'Pre-Order berlaku untuk semua durasi (1, 3, dan 7 Hari) yang sedang habis. Yang masih ada stok bisa dibeli langsung.': 'Pre-Order applies to all durations (1, 3, and 7 Days) that are out of stock. Those still in stock can be bought directly.',
+    '⚠️ QRIS Otomatis sedang tidak bisa dipakai. QRIS Manual sudah tidak tersedia. Silakan coba lagi nanti atau batalkan.': '⚠️ Automatic QRIS cannot be used right now. Manual QRIS is no longer available. Please try again later or cancel.',
+    'Kalau tidak mau menunggu restock, GSuite Special (Support Payment) masih bisa dipesan, akun dikirim begitu siap.': "If you don't want to wait for restock, GSuite Special (Support Payment) can still be ordered, accounts are delivered once ready.",
+    'Pilih produk. Bot akan order ulang otomatis tiap habis masa aktif, dengan email baru, dan bayar dari saldo kamu.': 'Choose a product. The bot will automatically reorder each time the active period ends, with a new email, paid from your balance.',
+    'Biar akun cepat dikirim, mau pindah ke Otomatis? Bot pilihkan domain lain yang stoknya cukup. Kalau tetap mau': 'So the accounts can be delivered faster, would you like to switch to Automatic? The bot will pick another domain with enough stock. If you still want',
+    'gagal diproses supplier, bot sedang mengecek statusnya. Kalau terbukti gagal, uangnya masuk ke dompet kamu.': 'failed to be processed by the supplier, the bot is checking its status. If it is confirmed failed, your money goes into your wallet.',
+    'QRIS Manual dijeda setiap hari jam 07:00–15:00 WIB, aktif lagi jam 15:00 WIB. Silakan pakai QRIS Otomatis.': 'Manual QRIS is paused daily 07:00–15:00 WIB and resumes at 15:00 WIB. Please use Automatic QRIS.',
+    'Siap, domain diganti ke Otomatis. Bot coba lagi sebentar lagi, akun dikirim begitu dapat dari domain lain.': 'Done, the domain is switched to Automatic. The bot will try again shortly, accounts are delivered once obtained from another domain.',
+    'Silakan kirim screenshot bukti bayar di chat ini. Admin akan konfirmasi, baru bot buatkan akun otomatis.': 'Please send a screenshot of your payment proof in this chat. The admin will confirm, then the bot creates your accounts automatically.',
+    '✅ Testimoni kamu sudah terkirim dan menunggu persetujuan admin. Terima kasih sudah berbagi pengalaman!': '✅ Your testimonial has been sent and is waiting for admin approval. Thank you for sharing your experience!',
+    'Domain dipakai untuk akun GSuite yang dibuat. Kalau pilih\nOtomatis, supplier yang pilihkan domainnya.': 'The domain is used for the GSuite accounts created. If you choose\nAutomatic, the supplier picks the domain for you.',
+    'dibayar pakai saldo. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru.': "was paid with balance. The bot is creating your accounts with the supplier, please wait 1-4 minutes and don't create a new order.",
+    'dikonfirmasi admin. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru.': "was confirmed by the admin. The bot is creating your accounts with the supplier, please wait 1-4 minutes and don't create a new order.",
+    '• Admin tidak bertanggung jawab atas kerugian akibat akun suspend, banned, atau direset oleh Google': '• The admin is not responsible for losses due to accounts being suspended, banned, or reset by Google',
+    'Bonus diberikan otomatis setelah order selesai (jumlahnya tertera di struk setelah order selesai).': 'Bonus accounts are given automatically after the order completes (the amount is shown on the receipt).',
+    'Pesan dulu, akun dikirim begitu stok kembali. Uang kembali penuh ke dompet kalau kamu batalkan.': 'Order now, accounts are delivered once stock returns. Full refund to your wallet if you cancel.',
+    '• Admin tidak bertanggung jawab atas kehilangan saldo, data, file, atau informasi di dalam akun': '• The admin is not responsible for loss of balance, data, files, or information in the accounts',
+    '◈ 💳 GSuite Special (Support Payment): Pre-Order only — akun dikirim admin supplier begitu siap': '◈ 💳 GSuite Special (Support Payment): Pre-Order only — accounts are delivered by the supplier admin once ready',
+    '⚠️ Crypto untuk jaringan itu sedang tidak bisa dipakai. Silakan pilih jaringan lain atau QRIS.': '⚠️ Crypto on that network cannot be used right now. Please choose another network or QRIS.',
+    'Akun GSuite adalah akun Google sementara yang bisa kamu pakai buat berbagai kebutuhan harian.': 'GSuite accounts are temporary Google accounts you can use for various daily needs.',
+    '✅ Selesaikan minimal 1 order di jendela undian (jam 20:00 kemarin sampai jam 20:00 hari ini).': '✅ Complete at least 1 order in the draw window (20:00 yesterday to 20:00 today, WIB).',
+    'Bisa dipakai order lagi: order seperti biasa, lalu pilih 💰 Bayar pakai Saldo di layar bayar.': 'You can use it to order again: order as usual, then choose 💰 Pay with Balance on the payment screen.',
+    'terdeteksi. Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru.': "detected. The bot is creating your accounts with the supplier, please wait 1-4 minutes and don't create a new order.",
+    '📋 Syarat dan ketentuan berlaku. Giveaway bisa dihentikan kapan saja atas keputusan admin. 🙏': '📋 Terms and conditions apply. The giveaway may be stopped at any time by the admin. 🙏',
+    '🏆 Pemenang dapat 10 akun GSuite Regular 1 Hari gratis, dikirim otomatis lewat chat bot. 📩': '🏆 The winner gets 10 free GSuite Regular 1 Day accounts, delivered automatically via this bot chat. 📩',
+    'Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar, tanpa kirim bukti.': 'The bot checks payment automatically, accounts are created right after payment, no proof needed.',
+    '• Admin tidak bertanggung jawab atas tindakan ilegal yang dilakukan menggunakan akun ini': '• The admin is not responsible for illegal actions done using these accounts',
+    'Cara pakai: login dengan email & password di atas. Gmail tidak bisa kirim/terima email.': 'How to use: log in with the email & password above. Gmail cannot send/receive email.',
+    '⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan pakai QRIS Manual, atau batalkan.': '⚠️ Automatic QRIS cannot be used right now. Please use Manual QRIS, or cancel.',
+    '📢 Pemenang diumumkan lewat broadcast di bot ini dan di channel @bahangarapan_channel.': '📢 The winner is announced via broadcast in this bot and on the @bahangarapan_channel channel.',
+    '◈ Google Drive 15GB dan layanan Google lainnya (Gmail tidak bisa kirim/terima email)': '◈ Google Drive 15GB and other Google services (Gmail cannot send/receive email)',
+    'tetap diproses, saldo supplier sedang kurang. Admin akan topup, kamu akan dikabari.': 'is still being processed, the supplier balance is currently insufficient. The admin will top up and you will be notified.',
+    '◈ Akun Regular aktif sesuai paket yang dipilih (1 / 3 / 7 hari, tergantung domain).': '◈ Regular accounts stay active according to the chosen package (1 / 3 / 7 days, depending on domain).',
+    'Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat.': 'Cheaper, send a screenshot of your payment proof, the admin confirms first, then the accounts are created.',
+    'Pilih Workspace untuk mengatur domain dan password sesuai paket yang akan dipesan.': 'Choose a Workspace to set the domain and password for the package you will order.',
+    '⚠️ QRIS Otomatis sedang tidak bisa dipakai. Silakan coba lagi nanti atau batalkan.': '⚠️ Automatic QRIS cannot be used right now. Please try again later or cancel.',
+    '🎲 Setiap pembeli mendapatkan kesempatan undian otomatis, hasilnya diacak oleh bot.': '🎲 Every buyer gets an automatic draw entry, randomized by the bot.',
+    'Bukti bayar harus berupa FOTO/screenshot transfer, teks saja tidak bisa dipakai.': 'Payment proof must be a PHOTO/screenshot of the transfer, text alone cannot be used.',
+    'Bukti bayar pesanan %s sudah diterima admin, pesanan tidak bisa dibatalkan lagi.': 'Payment proof for order %s has been received by the admin, the order can no longer be cancelled.',
+    'Pilih nominal top up di bawah, scan QRIS-nya, saldo masuk\notomatis begitu bayar.': 'Choose a top-up amount below, scan the QRIS code, and your\nbalance is credited automatically once paid.',
+    '⏸ QRIS Otomatis dijeda sementara, belum bisa dipakai. Silakan pakai QRIS Manual.': '⏸ Automatic QRIS is temporarily paused and cannot be used yet. Please use Manual QRIS.',
+    'di bawah minimal deposit jaringan crypto. Naikkan jumlah akun atau pakai QRIS.': 'below the crypto network minimum deposit. Increase the number of accounts or use QRIS.',
+    '◈ Bisa buat uji coba aplikasi (tidak bisa mengaitkan pembayaran seperti GoPay)': '◈ Can be used for app trials (cannot link payments such as GoPay)',
+    'Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti.': 'Pay once, accounts are created automatically after payment, no proof needed.',
+    'Oke, pre-order kamu tetap antre. Begitu stok kembali, akun langsung dikirim.': 'Okay, your pre-order stays in queue. Once stock returns, the accounts are delivered right away.',
+    'dicek otomatis oleh bot, tidak perlu kirim bukti. Tunggu sampai akun dibuat.': 'is checked automatically by the bot, no need to send proof. Please wait until the accounts are created.',
+    'dibatalkan admin (order macet direset). Kamu bisa order lagi lewat /start.': 'was cancelled by the admin (stuck order reset). You can order again via /start.',
+    '📢 @bahangarapan_channel — info promo, stok ready, giveaway, dan testimoni.': '📢 @bahangarapan_channel — promos, stock updates, giveaways, and testimonials.',
+    'Bayar dengan nominal yang TEPAT seperti di bawah (termasuk kode uniknya).': 'Pay the EXACT amount shown below (including the unique code).',
+    'Password minimal 8 karakter dan tanpa spasi. Ketik lagi, atau tekan Acak.': 'Password must be at least 8 characters with no spaces. Type again, or tap Random.',
+    'bisa dipakai order lagi. Permintaan batal kamu sudah diteruskan ke admin.': 'and can be used to order again. Your cancellation request has been forwarded to the admin.',
+    'Stok %s sedang habis. Silakan Pre-Order, akun dikirim begitu stok ready.': 'Stock for %s is currently out. Please Pre-Order, accounts are delivered once stock is ready.',
+    'Pre-order ini tidak bisa dibatalkan sekarang, coba lagi sebentar lagi.': 'This pre-order cannot be cancelled right now, please try again shortly.',
+    'terdeteksi. Bot sedang buatkan pre-order ke supplier, tunggu sebentar.': 'detected. The bot is creating your pre-order with the supplier, please wait a moment.',
+    'Bot mengecek pembayaran otomatis, akun langsung dibuat setelah bayar.': 'The bot checks payment automatically, accounts are created right after payment.',
+    'Testimoninya kosong. Ketik testimoni kamu, atau /start untuk kembali.': 'Your testimonial is empty. Type your testimonial, or /start to go back.',
+    'sudah giliran, bot sedang buatkan akun ke supplier. Tunggu sebentar.': 'is up next, the bot is creating the accounts with the supplier. Please wait a moment.',
+    'Tekan Cek Status kalau sudah bayar, atau Batalkan kalau tidak jadi.': 'Tap Check Status once you have paid, or Cancel if you changed your mind.',
+    '⚠️ QRIS top up dibuat tapi gambarnya tidak bisa dikirim. Coba lagi.': '⚠️ The top-up QRIS was created but its image could not be sent. Please try again.',
+    'Daftar domain tidak bisa dimuat, hanya Otomatis yang bisa dipakai.': 'The domain list could not be loaded, only Automatic can be used.',
+    'Ketik password baru di chat ini (minimal 8 karakter, tanpa spasi).': 'Type a new password in this chat (minimum 8 characters, no spaces).',
+    'Contoh: Akun langsung aktif, harga bersahabat, admin fast respon.': 'Example: Accounts activated instantly, friendly prices, fast admin response.',
+    'Kirim coin di jaringan yang dipilih. Salah jaringan, dana hilang.': 'Send the coin on the chosen network. Wrong network, funds are lost.',
+    'Pilih dulu cara bayarnya di atas: QRIS Otomatis atau QRIS Manual.': 'Choose your payment method above first: Automatic QRIS or Manual QRIS.',
+    '⚠️ QRIS top up sedang tidak bisa dibuat. Coba lagi sebentar lagi.': '⚠️ The top-up QRIS cannot be created right now. Please try again shortly.',
+    'Kamu masih punya top up yang belum dibayar. Bayar dulu QRIS-nya,': 'You still have an unpaid top-up. Pay its QRIS first,',
+    'Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.': 'The supplier balance cannot be checked right now. Please try again shortly.',
+    'kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya': 'you have exceeded the purchase limit, please reduce your order quantity',
+    'sedang habis. Silakan Pre-Order, akun dikirim begitu stok ready.': 'is currently out of stock. Please Pre-Order, accounts are delivered once stock is ready.',
+    '◈ Pre-Order: bayar dulu, akun dikirim admin supplier begitu siap': '◈ Pre-Order: pay first, accounts are delivered by the supplier admin once ready',
+    'Kalau pre-order dibatalkan admin, uangmu balik penuh ke dompet.': 'If the pre-order is cancelled by the admin, your money is refunded in full to your wallet.',
+    'maaf banget ya, pre-order GSuite Special (Support Payment) kamu': 'we are very sorry, your GSuite Special (Support Payment) pre-order',
+    '• Segala penyalahgunaan akun sepenuhnya tanggung jawab pengguna': "• Any misuse of the accounts is fully the user's responsibility",
+    'Begitu stok kembali, akun langsung dibuat dan dikirim ke sini.': 'Once stock returns, the accounts are created right away and delivered here.',
+    'Pesanan itu tidak bisa diulangi. Silakan order baru dari menu.': 'That order cannot be repeated. Please place a new order from the menu.',
+    'QRIS Manual sudah tidak tersedia. Silakan pakai QRIS Otomatis.': 'Manual QRIS is no longer available. Please use Automatic QRIS.',
+    'Scan kode QRIS, lalu kirim screenshot bukti bayar di chat ini.': 'Scan the QRIS code, then send a screenshot of your payment proof in this chat.',
+    '✅ Order ulang otomatis tiap 1/3/7 hari, email baru tiap siklus': '✅ Automatic reorder every 1/3/7 days, new email each cycle',
+    'Bot mengecek stok setiap beberapa menit. Begitu stok kembali,': 'The bot checks stock every few minutes. Once stock returns,',
+    'Kalau tidak mau menunggu, kamu bisa batalkan dan uang kembali': "If you don't want to wait, you can cancel and get a full",
+    '<i>* Fee payment akan ditampilkan di langkah berikutnya.</i>': '<i>* The payment fee will be shown in the next step.</i>',
+    'Akun di atas aktif 1 hari. Simpan baik-baik, jangan disebar.': 'The accounts above are active for 1 day. Keep them safe, do not share them.',
+    'Pre-order ini sudah selesai, tidak perlu ganti domain lagi.': 'This pre-order is already completed, no need to change domain.',
+    'gagal diproses supplier. Uangnya akan masuk ke dompet kamu,': 'failed to be processed by the supplier. Your money will go into your wallet,',
+    '✦ Layanan sementara (harian), praktis, langsung siap pakai.': '✦ Temporary (daily) service, practical, ready to use right away.',
+    'Atau tekan Acak supaya password dibuat acak oleh supplier.': 'Or tap Random so the password is generated randomly by the supplier.',
+    'Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.': 'The catalog cannot be loaded right now. Please try again shortly.',
+    'Segera bayar sesuai nominal yang tampil, atau ketik /batal': 'Please pay the amount shown right away, or type /batal',
+    'Tekan tombol di bawah untuk buat QRIS baru, atau batalkan.': 'Tap the button below to create a new QRIS code, or cancel.',
+    'sedang habis. Akunnya sama saja dan bisa langsung dipakai.': 'accounts are currently out of stock. The accounts are just the same and ready to use.',
+    '• ❌ Refresh token / API / client_id rusak tidak bergaransi': '• ❌ Broken refresh token / API / client_id is not covered by warranty',
+    '⏸ Saldo kurang, siklus dilewati dan dicoba lagi berikutnya': '⏸ Insufficient balance: the cycle is skipped and retried next cycle',
+    'Menunggu konfirmasi admin. Jangan buat pesanan baru dulu.': "Waiting for admin confirmation. Please don't create a new order yet.",
+    'dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi.': "has been cancelled. Its QRIS code has been deleted, please don't transfer anymore.",
+    'sudah diterima admin, pesanan tidak bisa dibatalkan lagi.': 'has been received by the admin, the order can no longer be cancelled.',
+    '⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.': '⏸ This product is paused by the admin and cannot be bought yet.',
+    'Pilih dulu cara bayarnya, atau /batal untuk membatalkan.': 'Choose your payment method first, or /batal to cancel.',
+    'Pre-Order: bayar dulu, akun dikirim begitu stok kembali.': 'Pre-Order: pay first, accounts are delivered once stock returns.',
+    '• ❌ Gmail tidak bisa dipakai (dimatikan oleh organisasi)': '• ❌ Gmail cannot be used (disabled by the organization)',
+    '! TIDAK ADA GARANSI untuk semua paket GSuite & YouTube.': '! NO WARRANTY for all GSuite & YouTube packages.',
+    '⏰ Setiap hari jam 20:00 WIB, bot mengundi 1 pemenang. 🎉': '⏰ Every day at 20:00 WIB (GMT+7), the bot draws 1 winner. 🎉',
+    'Admin akan konfirmasi, baru bot buatkan akun otomatis.': 'The admin will confirm, then the bot creates your accounts automatically.',
+    'Pesananmu tetap antre, bot kabari begitu akun dikirim.': 'Your order stays in queue, the bot will notify you once the accounts are delivered.',
+    'Stok belum cukup untuk minimal order, coba lagi nanti.': 'Stock is not enough for the minimum order yet, please try again later.',
+    'untuk bayar pakai saldo. Top up dulu, atau bayar QRIS.': 'to pay with balance. Top up first, or pay with QRIS.',
+    '⚠️ Salah jaringan, dana hilang dan tidak bisa kembali.': '⚠️ Wrong network, funds are lost and cannot be recovered.',
+    'Saldo masuk otomatis begitu bayar, tanpa kirim bukti.': 'Your balance is credited automatically once paid, no proof needed.',
+    'maaf banget ya order kamu sempat tertunda karena stok': "we are very sorry your order was delayed because the supplier's",
+    'Belum bisa mengecek status, coba lagi sebentar lagi.': 'Cannot check the status yet, please try again shortly.',
+    'Kirim screenshot bukti bayar yang baru untuk pesanan': 'Send a new payment proof screenshot for order',
+    'Testimoni kamu dicek admin dulu sebelum diterbitkan.': 'Your testimonial is checked by the admin before publishing.',
+    'sudah kembali ke dompet kamu. Saldo dompet sekarang:': 'has been returned to your wallet. Current wallet balance:',
+    '<i>Otomatis: bot pakai tipe yang stoknya ready.</i>': '<i>Automatic: the bot uses whichever type is in stock.</i>',
+    'Pesanan ini sudah tidak bisa dipilih cara bayarnya.': 'A payment method can no longer be chosen for this order.',
+    'Pesanan ini sudah tidak menunggu pembayaran crypto.': 'This order is no longer waiting for crypto payment.',
+    'Scan kode QRIS di bawah ini. QRIS berlaku 15 menit.': 'Scan the QRIS code below. The QRIS code is valid for 15 minutes.',
+    'Akun kamu sudah terkirim, semoga lancar pakainya 😊': 'Your accounts have been delivered, hope they work smoothly 😊',
+    'Pre-order ini sudah tidak bisa dibatalkan (status:': 'This pre-order can no longer be cancelled (status:',
+    'Top up sedang tidak bisa dipakai. Coba lagi nanti.': 'Top-up cannot be used right now. Please try again later.',
+    '• Minimal order 200 akun, makin banyak makin murah': '• Minimum order 200 accounts, the more the cheaper',
+    '✦ Pilih workspace dulu, lalu set domain & password': '✦ Choose a workspace first, then set domain & password',
+    'Kirim bukti bayar, atau /batal untuk membatalkan.': 'Send your payment proof, or /batal to cancel.',
+    'Stok sedang habis, pesanan ini jadi Pre-Order dan': 'Stock is currently out, this order becomes a Pre-Order and',
+    'Uang kembali penuh ke dompet kalau kamu batalkan.': 'Full refund to your wallet if you cancel.',
+    '• Layanan ini bersifat as-is tanpa jaminan apapun': '• This service is provided as-is without any guarantee',
+    '🪙 Pembayaran crypto belum bisa untuk pesanan ini.': '🪙 Crypto payment is not available for this order yet.',
+    'Invoice crypto ini sudah kedaluwarsa/dibatalkan.': 'This crypto invoice has expired/been cancelled.',
+    'Scan kode QRIS di bawah ini. QRIS berlaku 1 jam.': 'Scan the QRIS code below. The QRIS code is valid for 1 hour.',
+    'pesananmu tetap antre sampai domain itu restock.': 'your order stays in queue until that domain is restocked.',
+    'siklus sebelumnya masih Pre-Order menunggu stok.': 'the previous cycle is still a Pre-Order waiting for stock.',
+    '• Format: email:password:refresh_token:client_id': '• Format: email:password:refresh_token:client_id',
+    '• Limit: 20 akun/hari per user (reset 00:00 WIB)': '• Limit: 20 accounts/day per user (resets 00:00 WIB)',
+    '◈ Login dengan email & password yang dikirim bot': '◈ Log in with the email & password sent by the bot',
+    'Ketik jumlah akun yang mau dibeli (angka saja).': 'Type the number of accounts you want to buy (numbers only).',
+    'Ketik testimoni kamu tentang toko ini (maksimal': 'Type your testimonial about this store (maximum',
+    'Coba lagi sebentar lagi, jangan transfer dulu.': 'Please try again shortly, do not transfer yet.',
+    'Pesanan ini sudah tidak bisa dibuat QRIS baru.': 'A new QRIS code can no longer be created for this order.',
+    '2 Cek berkala sejam sekali di salah satu akun': '2 Check one of the accounts every hour',
+    'PRE-ORDER: akun belum ada, bot antrekan dulu.': "PRE-ORDER: the accounts don't exist yet, the bot queues your order first.",
+    'Riwayat pesanan, testimoni, dan refresh stok.': 'Order history, testimonials, and stock refresh.',
+    '(jumlah pasti tampil setelah invoice dibuat)': '(the exact amount is shown after the invoice is created)',
+    '3 Kalau sudah bisa, akun lain akan mengikuti': '3 Once it works, the other accounts will follow',
+    'Langganan itu tidak ditemukan / sudah batal.': 'That subscription was not found / already cancelled.',
+    'Order lagi dengan produk + jumlah yang sama:': 'Order again with the same product + quantity:',
+    'sedang dijeda oleh admin, belum bisa dibeli.': 'is paused by the admin and cannot be bought yet.',
+    '├ Garansi: hanya kalau akun tidak bisa login': '├ Warranty: only if the account cannot log in',
+    '◈ Garansi: hanya kalau akun tidak bisa login': '◈ Warranty: only if the account cannot log in',
+    'Ketik /batal untuk membatalkan pesanan ini.': 'Type /batal to cancel this order.',
+    'Tekan tombol di bawah kalau sudah transfer.': 'Tap the button below once you have transferred.',
+    'akan dipenuhi otomatis begitu stok kembali.': 'will be fulfilled automatically once stock returns.',
+    '◈ Akun aktif sesuai masa paket (1/3/7 hari)': '◈ Accounts stay active according to the package period (1/3/7 days)',
+    'Ketik /batal untuk membatalkan top up ini.': 'Type /batal to cancel this top-up.',
+    'Pembayaran diterima, akun sedang dibuat...': 'Payment received, accounts are being created...',
+    'yang kamu pilih sedang habis untuk pesanan': 'that you chose is out of stock for this',
+    '◈ Cocok buat daftar aplikasi & login cepat': '◈ Great for app sign-ups & quick logins',
+    '🔥 Yang paling laris, biasanya cepat habis!': '🔥 Our best seller, usually sells out fast!',
+    'Daftar akun kosong dari supplier. Pesanan': 'The account list from the supplier is empty. Order',
+    'akun langsung dibuat dan dikirim ke sini.': 'the accounts are created right away and delivered here.',
+    '✅ Akun jadi otomatis dalam hitungan menit': '✅ Accounts are created automatically within minutes',
+    '✓ Dengan membeli = setuju dengan S&K ini.': '✓ By buying = you agree to these Terms.',
+    'Belum ada pembayaran masuk untuk pesanan': 'No payment has been received yet for order',
+    'Bukti bayar ini sudah dipakai di pesanan': 'This payment proof has already been used for order',
+    'Ketik /start untuk lihat menu dan order.': 'Type /start to see the menu and order.',
+    'Password dipakai untuk akun yang dibuat.': 'The password is used for the accounts created.',
+    'QRIS Otomatis sedang tidak bisa dipakai.': 'Automatic QRIS cannot be used right now.',
+    '💰 Bayar dari saldo, harga normal berlaku': '💰 Paid from balance, normal price applies',
+    'Tekan Batalkan kalau tidak jadi top up.': "Tap Cancel if you don't want to top up.",
+    'atau kurang, atau /start untuk kembali.': 'or less, or /start to go back.',
+    '• Akun dikirim otomatis dalam file .txt': '• Accounts are delivered automatically in a .txt file',
+    '🎁 Selamat! Kamu Menang Giveaway Harian!': '🎁 Congratulations! You Won the Daily Giveaway!',
+    '<i>Tekan Bayar untuk membuat QRIS.</i>': '<i>Tap Pay to create the QRIS code.</i>',
+    'Kamu sudah punya langganan aktif untuk': 'You already have an active subscription for',
+    'Saldo supplier sedang tidak bisa dicek': 'The supplier balance cannot be checked right now',
+    'Tekan Batalkan kalau tidak jadi bayar.': "Tap Cancel if you don't want to pay.",
+    'atau lebih, atau /start untuk kembali.': 'or more, or /start to go back.',
+    'sedang maintenance, tidak bisa dibeli.': 'is under maintenance and cannot be bought.',
+    '• Bisa untuk sign-up berbagai platform': '• Can be used to sign up on various platforms',
+    '├ ◈ Bonus: otomatis (tertera di struk)': '├ ◈ Bonus: automatic (shown on the receipt)',
+    'Belum ada testimoni yang diterbitkan.': 'No testimonials published yet.',
+    'Jadilah yang pertama kirim testimoni!': 'Be the first to send a testimonial!',
+    '◈ Gmail tidak bisa kirim/terima email': '◈ Gmail cannot send/receive email',
+    '◈ HOTMAIL/OUTLOOK: TIDAK ADA GARANSI.': '◈ HOTMAIL/OUTLOOK: NO WARRANTY.',
+    '⚡🎉 GSuite 1 Hari RESTOCK MELIMPAH! 🎉⚡': '⚡🎉 GSuite 1 Day RESTOCKED IN ABUNDANCE! 🎉⚡',
+    'Coba lagi nanti atau cek paket lain.': 'Please try again later or check another package.',
+    'DISCLAIMER & BATASAN TANGGUNG JAWAB:': 'DISCLAIMER & LIMITATION OF LIABILITY:',
+    'Ini preview, pilihan tidak dihitung.': 'This is a preview, choices are not counted.',
+    'Pesanan itu tidak bisa diorder lagi.': 'That order cannot be reordered.',
+    'Saat ini dijeda, belum bisa dipakai.': 'Currently paused, cannot be used yet.',
+    '• Cocok untuk monetisasi & streaming': '• Suitable for monetization & streaming',
+    '✅ — bisa dibeli langsung / Pre-Order': '✅ — buy directly / Pre-Order',
+    '4 Biasanya 3-5 jam, maksimal 24 jam': '4 Usually 3-5 hours, maximum 24 hours',
+    'Buat order berikutnya, coba 7 Hari:': 'For your next order, try 7 Days:',
+    'Terima kasih sudah sabar menunggu 🙏': 'Thank you for waiting patiently 🙏',
+    'atau tunggu kedaluwarsa (15 menit).': 'or wait for it to expire (15 minutes).',
+    'kredit toko. Saldo dompet sekarang:': 'store credit. Current wallet balance:',
+    '• Semua member bisa order YouTube B': '• All members can order YouTube B',
+    '✨ Stok 1 Hari sudah kembali banyak!': '✨ 1 Day stock is back in large quantity!',
+    '👉 Ketik /start dan order sekarang 🚀': '👉 Type /start and order now 🚀',
+    '<blockquote>✦ Harga ❞</blockquote>': '<blockquote>✦ Prices ❞</blockquote>',
+    'Mohon maaf, akun yang dikirim tipe': 'Sorry, the delivered accounts are the',
+    'Pilih paket dulu dari Beli Gsuite.': 'Choose a package first from Buy Gsuite.',
+    'akun GSuite Regular 1 Hari GRATIS.': 'free GSuite Regular 1 Day accounts.',
+    'per hari. Beli 1 Hari 7 kali habis': 'per day. Buying 1 Day 7 times costs',
+    'sesuai jumlah di atas, di jaringan': 'in the amount above, on the',
+    'sudah masuk ke dompet kamu sebagai': 'has been credited to your wallet as',
+    '• Segera login setelah akun dibuat': '• Log in right after the account is created',
+    '✅ Top up berhasil! Saldo bertambah': '✅ Top-up successful! Your balance increased by',
+    'Dicoba lagi di siklus berikutnya.': 'It will be retried next cycle.',
+    'Kamu tidak punya antrian di sini.': 'You have no queue entry here.',
+    'Persingkat dulu, lalu kirim lagi.': 'Please shorten it, then send again.',
+    'Simpan baik-baik, jangan disebar.': 'Keep them safe, do not share them.',
+    'dibayar otomatis dari saldo kamu.': 'paid automatically from your balance.',
+    '• YouTube A: akses tidak tersedia': '• YouTube A: access not available',
+    '! Monitoring belum dikonfigurasi': '! Monitoring not configured yet',
+    'GSuite X Payment GPY (Pre-Order)': 'GSuite Special (Support Payment) (Pre-Order)',
+    'Oke, langganan kamu tetap jalan.': 'Okay, your subscription keeps running.',
+    'Produk itu tidak bisa dilanggan.': 'That product cannot be subscribed to.',
+    'pre-order kamu sudah dibatalkan.': 'your pre-order has been cancelled.',
+    'tidak bisa diorder lagi (status:': 'cannot be reordered (status:',
+    '• Google Drive 15GB bisa dipakai': '• Google Drive 15GB works',
+    '• Masalah lain dari pihak Google': "• Other issues from Google's side",
+    '(langsung diproses, tanpa QRIS)': '(processed instantly, no QRIS)',
+    'Akun aktif 1 hari sejak dibuat.': 'The accounts are active for 1 day from creation.',
+    'Buat pesanan baru lewat /start.': 'Please create a new order via /start.',
+    'Tagihan siklus ini berubah dari': "This cycle's charge changed from",
+    'kamu masih punya pesanan aktif.': 'you still have an active order.',
+    'produk tidak tersedia / dijeda.': 'the product is unavailable / paused.',
+    'tidak bisa diproses siklus ini.': 'it cannot be processed this cycle.',
+    '• Akun kena verifikasi nomor HP': '• Accounts hit by phone number verification',
+    '⏳ PRE-ORDER (MENUNGGU SUPPLIER)': '⏳ PRE-ORDER (WAITING FOR SUPPLIER)',
+    '⏳ Pre-order (menunggu supplier)': '⏳ Pre-order (waiting for supplier)',
+    'Akun yang jadi tetap terkirim.': 'The accounts that were created are still delivered.',
+    'Batalkan dulu kalau mau ganti.': 'Cancel it first if you want to change.',
+    'Kamu sudah masuk daftar tunggu': 'You are already on the waiting list for',
+    'Kirim foto bukti bayar pesanan': 'Send the payment proof photo for order',
+    'Pembayaran crypto belum aktif.': 'Crypto payment is not active yet.',
+    'Pilih salah satu di bawah ini.': 'Choose one of the options below.',
+    'atau /batal untuk membatalkan.': 'or /batal to cancel.',
+    'ke saldo kamu. Saldo sekarang:': 'to your balance. Current balance:',
+    'sedang HABIS. Coba lagi nanti.': 'is OUT OF STOCK. Please try again later.',
+    '◈ Data fresh (baru di-refresh)': '◈ Fresh data (just refreshed)',
+    '🔄 Beli Lagi (pesanan terakhir)': '🔄 Buy Again (last order)',
+    'Minimal 200 akun, contoh: 250': 'Minimum 200 accounts, example: 250',
+    'Nominal top up yang tersedia:': 'Available top-up amounts:',
+    'QRIS dicek manual oleh admin.': 'QRIS is checked manually by the admin.',
+    'Yakin batalkan pre-order ini?': 'Are you sure you want to cancel this pre-order?',
+    'kembali penuh ke dompet kamu.': 'will be refunded in full to your wallet.',
+    'sudah kedaluwarsa (15 menit).': 'has expired (15 minutes).',
+    'tinggal sekitar 5 menit lagi.': 'has about 5 minutes left.',
+    '• Akun kena "Oops" di YouTube': '• Accounts hit by "Oops" on YouTube',
+    '• Simpan password dengan aman': '• Keep your password safe',
+    'Langganan tidak bisa dibuat.': 'The subscription could not be created.',
+    'Pesanan itu tidak ditemukan.': 'That order was not found.',
+    'Pilih antrian yang mau dicek': 'Choose the queue you want to check',
+    'Pre-order ini sudah selesai.': 'This pre-order is already completed.',
+    'Testimoninya terlalu panjang': 'Your testimonial is too long',
+    'sudah kembali ke saldo kamu.': 'has been returned to your balance.',
+    '◈ BONUS AKUN REGULAR 1 HARI:': '◈ REGULAR 1 DAY BONUS ACCOUNTS:',
+    '◈ Info Stok Google Workspace': '◈ Google Workspace Stock Info',
+    '✅ Pre-order kamu sudah jadi!': '✅ Your pre-order is ready!',
+    '❌ Bisa dibatalkan kapan saja': '❌ Cancel anytime',
+    '💳 Pembayaran QRIS (otomatis)': '💳 QRIS Payment (automatic)',
+    '1 LOGIN SEMUA AKUN! (WAJIB)': '1 LOG IN TO ALL ACCOUNTS! (REQUIRED)',
+    'Jumlah harus angka. Contoh:': 'Quantity must be a number. Example:',
+    'Minimal 10 akun, contoh: 25': 'Minimum 10 accounts, example: 25',
+    'akun gagal dibuat supplier,': 'accounts failed to be created by the supplier,',
+    'akun sudah dipesan otomatis': 'accounts have been ordered automatically',
+    'dan dibayar dari saldo kamu': 'and paid from your balance',
+    'saat ini habis, kurang dari': 'is currently out of stock, less than',
+    '◈ Akun YouTube kena "Oops":': '◈ YouTube account hit by "Oops":',
+    '◈ Info Akun GSuite Regular:': '◈ GSuite Regular Account Info:',
+    '❌ Maksimal pembelian adalah': '❌ The maximum purchase is',
+    'Belum ada akun untuk order': 'No accounts yet for order',
+    'Belum ada langganan aktif.': 'No active subscription yet.',
+    'Pesanan ini bukan milikmu.': 'This order does not belong to you.',
+    'Tidak ada antrian di sini.': 'No queue here.',
+    'dibatalkan admin supplier.': 'was cancelled by the supplier admin.',
+    'sudah kedaluwarsa (1 jam).': 'has expired (1 hour).',
+    '• Country/Region: Pakistan': '• Country/Region: Pakistan',
+    '• Gunakan sesuai kebutuhan': '• Use as needed',
+    '✏️ Jumlah Manual (Hotmail)': '✏️ Manual Quantity (Hotmail)',
+    '✏️ Jumlah Manual (Regular)': '✏️ Manual Quantity (Regular)',
+    '✕ Tidak Ada Garansi Untuk:': '✕ No Warranty For:',
+    '❌ Minimal pembelian adalah': '❌ The minimum purchase is',
+    '🌐 Domain Regular tersedia:': '🌐 Available Regular domains:',
+    'Maaf, bukti bayar pesanan': 'Sorry, the payment proof for order',
+    'Pembayaran crypto pesanan': 'Crypto payment for order',
+    'maaf banget ya, pre-order': 'we are very sorry, your',
+    'tidak bisa dicek sekarang': 'cannot be checked right now',
+    '• YouTube B: semua member': '• YouTube B: all members',
+    '⏰ Akun kamu hampir habis!': '⏰ Your accounts are about to expire!',
+    '⏰ Pengingat: QRIS pesanan': '⏰ Reminder: the QRIS code for order',
+    '⏰ Siapa cepat, dia dapat!': '⏰ First come, first served!',
+    '⏳ Antrian PO GSuite X Pay': '⏳ GSuite X Pay PO Queue',
+    '⏳ MENUNGGU BAYAR (CRYPTO)': '⏳ WAITING FOR PAYMENT (CRYPTO)',
+    '⏳ Menunggu bayar (Crypto)': '⏳ Waiting for payment (Crypto)',
+    '◈ Minimal order: 200 akun': '◈ Minimum order: 200 accounts',
+    '◈ Paket YouTube (30 Hari)': '◈ YouTube Package (30 Days)',
+    '⚠️ Stok %s saat ini habis': '⚠️ Stock %s is currently out',
+    '🔔 Kabari saya kalau ready': '🔔 Notify me when ready',
+    'Kamu masih punya pesanan': 'You still have an order',
+    'Pilih jumlah per siklus.': 'Choose the quantity per cycle.',
+    'Tidak ada pesanan aktif.': 'No active order.',
+    'Tunggu konfirmasi admin.': 'Please wait for admin confirmation.',
+    'Yakin batalkan langganan': 'Are you sure you want to cancel the subscription',
+    'bot kabari begitu ready.': 'the bot will notify you once it is ready.',
+    'order tidak bisa dibuat.': 'the order could not be created.',
+    '◈ Hotmail/Outlook: mulai': '◈ Hotmail/Outlook: from',
+    '◈ Minimal order: 20 akun': '◈ Minimum order: 20 accounts',
+    '◈ Stok tersedia: ❌ Habis': '◈ Available stock: ❌ Out of stock',
+    '✦ Tentang Layanan GSuite': '✦ About the GSuite Service',
+    '(harga / tier berubah).': '(price / tier changed).',
+    'Pembayaran QRIS pesanan': 'QRIS payment for order',
+    'Silakan order sekarang,': 'Please order now,',
+    'Voting tidak ditemukan.': 'Vote not found.',
+    'buat seminggu, jatuhnya': 'for a week, which comes to',
+    'dibatalkan/kedaluwarsa.': 'was cancelled/expired.',
+    'ready, bot kabari kamu.': 'is ready, the bot will notify you.',
+    '⏳ MENUNGGU BAYAR (QRIS)': '⏳ WAITING FOR PAYMENT (QRIS)',
+    '⏳ Menunggu bayar (QRIS)': '⏳ Waiting for payment (QRIS)',
+    '◈ Info HOTMAIL/OUTLOOK:': '◈ HOTMAIL/OUTLOOK Info:',
+    '◈ Jumlah Lain (min 200)': '◈ Other Quantity (min 200)',
+    '🔒 Voting sudah ditutup.': '🔒 Voting is closed.',
+    '🪙 Pilih Jaringan Crypto': '🪙 Choose Crypto Network',
+    'Garansi & Akun YouTube': 'Warranty & YouTube Accounts',
+    'Hasil sementara (total': 'Interim results (total',
+    'gagal dibuat supplier.': 'pre-order failed to be created by the supplier.',
+    '◈ Lihat GSuite Special': '◈ View GSuite Special',
+    '◈ Tanpa verifikasi OTP': '◈ No OTP verification',
+    '🔥 STOK GSUITE READY! 🔥': '🔥 GSUITE STOCK IS BACK! 🔥',
+    'Antri PO GSuite X Pay': 'GSuite X Pay PO Queue',
+    'GSuite Regular 1 Hari': 'GSuite Regular 1 Day',
+    'GSuite Regular 3 Hari': 'GSuite Regular 3 Days',
+    'GSuite Regular 7 Hari': 'GSuite Regular 7 Days',
+    'Hanya admin yang bisa': 'Only the admin can',
+    'Langganan dibatalkan.': 'Subscription cancelled.',
+    'Total pesanan sekitar': 'Your order total is around',
+    '• Akun suspend/banned': '• Suspended/banned accounts',
+    '⏳ MENUNGGU KONFIRMASI': '⏳ WAITING FOR CONFIRMATION',
+    '⏳ Menunggu konfirmasi': '⏳ Waiting for confirmation',
+    '◈ 10 pesanan terakhir': '◈ Last 10 orders',
+    '⚡ Pakai QRIS Otomatis': '⚡ Use Automatic QRIS',
+    '🪙 Pilih jaringan lain': '🪙 Choose another network',
+    'Akun menyusul begitu': 'The accounts will follow once',
+    'Belum ada transaksi.': 'No transactions yet.',
+    'GSuite X Payment GPY': 'GSuite Special (Support Payment)',
+    'Konfirmasi Langganan': 'Subscription Confirmation',
+    'Pilihan tidak valid.': 'Invalid choice.',
+    'Regular (1/3/7 Hari)': 'Regular (1/3/7 Days)',
+    'Saldo kamu sekarang:': 'Your current balance:',
+    'dilewati siklus ini:': 'was skipped this cycle:',
+    'lanjut ke pembayaran': 'continue to payment',
+    'supplier lagi habis.': 'stock ran out.',
+    '⏳ Pre-Order Diterima': '⏳ Pre-Order Received',
+    '◈ Info Akun YouTube:': '◈ YouTube Account Info:',
+    '✅ Aktifkan Langganan': '✅ Activate Subscription',
+    '✅ Kamu akan dikabari': '✅ You will be notified',
+    '✕ Crypto kedaluwarsa': '✕ Crypto expired',
+    '✕ Gagal (stok habis)': '✕ Failed (out of stock)',
+    '❌ Batalkan Pre-Order': '❌ Cancel Pre-Order',
+    '❌ CRYPTO KEDALUWARSA': '❌ CRYPTO EXPIRED',
+    '❌ GAGAL (STOK HABIS)': '❌ FAILED (OUT OF STOCK)',
+    'Aktif sampai (WIB):': 'Active until (WIB):',
+    'Bukti bayar pesanan': 'Payment proof for order',
+    'Daftar akun pesanan': 'Account list for order',
+    'Jumlah tidak valid.': 'Invalid quantity.',
+    'Saldo kamu sekarang': 'Your current balance is',
+    'YouTube B (35 Hari)': 'YouTube B (35 Days)',
+    'yang belum selesai.': 'that is not finished yet.',
+    '⏳ Antrian PO GSuite': '⏳ GSuite PO Queue',
+    '◈ Ringkasan Pesanan': '◈ Order Summary',
+    '⚠️ GAGAL KIRIM AKUN': '⚠️ ACCOUNT DELIVERY FAILED',
+    '⚠️ Gagal kirim akun': '⚠️ Account delivery failed',
+    '❌ Habis — Pre-Order': '❌ Out of stock — Pre-Order',
+    '⭐ Testimoni Pembeli': '⭐ Buyer Testimonials',
+    '💰 Total Bayar (Rp):': '💰 Total to Pay (Rp):',
+    '💳 Pakai QRIS Manual': '💳 Use Manual QRIS',
+    '🔄 Ganti ke Otomatis': '🔄 Switch to Automatic',
+    '🪙 Pembayaran Crypto': '🪙 Crypto Payment',
+    'Akun di atas aktif': 'The accounts above are active for',
+    'Hasil akhir (total': 'Final results (total',
+    'Langganan Otomatis': 'Automatic Subscription',
+    'Pilih jumlah akun:': 'Choose the number of accounts:',
+    'SYARAT & KETENTUAN': 'TERMS & CONDITIONS',
+    'Siap, tetap tunggu': 'Okay, keep waiting for',
+    'Syarat & Ketentuan': 'Terms & Conditions',
+    'Tidak, tetap antre': 'No, keep queuing',
+    'Tidak, tetap jalan': 'No, keep it running',
+    'diterima supplier.': 'received by the supplier.',
+    'karakter, maksimal': 'characters, maximum',
+    'ke alamat di atas.': 'to the address above.',
+    '↩️ REFUND KE SALDO': '↩️ REFUNDED TO BALANCE',
+    '↩️ Refund ke saldo': '↩️ Refunded to balance',
+    '⏳ PILIH PEMBAYARAN': '⏳ CHOOSE PAYMENT',
+    '⏳ Pilih pembayaran': '⏳ Choose payment',
+    '├ Total Transaksi:': '├ Total Transactions:',
+    '◈ Kuota YouTube B:': '◈ YouTube B quota:',
+    '◈ Total Transaksi:': '◈ Total Transactions:',
+    '◈ Workspace aktif:': '◈ Active workspace:',
+    '✅ Langganan aktif:': '✅ Subscription active:',
+    '✅ Saya Sudah Bayar': '✅ I Have Paid',
+    '✏️ Tulis Testimoni': '✏️ Write a Testimonial',
+    '✕ QRIS kedaluwarsa': '✕ QRIS expired',
+    '✦ Pilih Cara Bayar': '✦ Choose Payment Method',
+    '❌ QRIS KEDALUWARSA': '❌ QRIS EXPIRED',
+    '👁 Lihat Email Saja': '👁 View Emails Only',
+    '📦 Regular 1 Hari —': '📦 Regular 1 Day —',
+    '🔁 Langganan jalan:': '🔁 Subscription ran:',
+    'Bayar pakai Saldo': 'Pay with Balance',
+    'Harga per siklus:': 'Price per cycle:',
+    'Minimal pembelian': 'The minimum purchase for',
+    'Saldo yang masuk:': 'Balance credited:',
+    'Siap, begitu stok': 'Okay, once stock for',
+    'Tips & Disclaimer': 'Tips & Disclaimer',
+    'kalau tidak jadi.': 'if you changed your mind.',
+    'saldo kamu kurang': 'your balance is insufficient',
+    'stok cepat habis.': 'stock runs out fast.',
+    'untuk produk ini.': 'for this product.',
+    '⏳ Antri Pre-Order': '⏳ Pre-Order Queue',
+    '✦ Pengaturan Akun': '✦ Account Settings',
+    '✦ QRIS Otomatis —': '✦ Automatic QRIS —',
+    '⭐ Tulis Testimoni': '⭐ Write a Testimonial',
+    '🎁 Giveaway Harian': '🎁 Daily Giveaway',
+    '💳 Pembayaran QRIS': '💳 QRIS Payment',
+    'Buka link bayar:': 'Open payment link:',
+    'Domain saat ini:': 'Current domain:',
+    'Jumlah langganan': 'Subscription quantity must be',
+    'PO GSuite X Pay:': 'GSuite X Pay PO:',
+    'Perkiraan total:': 'Estimated total:',
+    'Regular (1 Hari)': 'Regular (1 Day)',
+    'Regular (3 Hari)': 'Regular (3 Days)',
+    'Regular (7 Hari)': 'Regular (7 Days)',
+    'dibuat supplier.': 'they are created by the supplier.',
+    'domain pilihanmu': 'your chosen domain',
+    'penuh ke dompet.': 'refund to your wallet.',
+    'tidak ditemukan.': 'was not found.',
+    '⏳ MENUNGGU BAYAR': '⏳ WAITING FOR PAYMENT',
+    '⏳ MENUNGGU SALDO': '⏳ WAITING FOR BALANCE',
+    '⏳ Menunggu bayar': '⏳ Waiting for payment',
+    '⏳ Menunggu saldo': '⏳ Waiting for balance',
+    '◈ Durasi: 1 hari': '◈ Duration: 1 day',
+    '◈ Stok tersedia:': '◈ Available stock:',
+    '🔄 Buat QRIS Baru': '🔄 Create New QRIS',
+    'Acak (otomatis)': 'Random (automatic)',
+    'Antri PO GSuite': 'GSuite PO Queue',
+    'Pembayaran QRIS': 'QRIS payment',
+    'Pengaturan Akun': 'Account Settings',
+    'Posisi antrean:': 'Queue position:',
+    'Riwayat Pesanan': 'Order History',
+    'Saldo sekarang:': 'Current balance:',
+    'Top up berhasil': 'Top-up successful',
+    'hotmail terjual': 'hotmail sold',
+    'stok (gabungan)': 'stock (combined)',
+    '◈ QRIS Manual —': '◈ Manual QRIS —',
+    '⚡ QRIS Otomatis': '⚡ Automatic QRIS',
+    '✅ Order Selesai': '✅ Order Completed',
+    '✅ Pilihan kamu:': '✅ Your choice:',
+    '✦ Harga Satuan:': '✦ Unit Price:',
+    '✦ Stok Melimpah': '✦ Plenty in Stock',
+    '✦ Total Produk:': '✦ Product Total:',
+    '📋 Salin Nominal': '📋 Copy Amount',
+    '📧 Email pesanan': '📧 Emails for order',
+    'Buat Langganan': 'Create Subscription',
+    'Interval: tiap': 'Interval: every',
+    'Regular 1 Hari': 'Regular 1 Day',
+    'Regular 3 Hari': 'Regular 3 Days',
+    'Regular 7 Hari': 'Regular 7 Days',
+    'Siklus pertama': 'First cycle',
+    'Total dibayar:': 'Total paid:',
+    '⏱ ── DURASI ──': '⏱ ── DURATION ──',
+    '⏳ Tetap tunggu': '⏳ Keep waiting for',
+    '◈ Order 1 Hari': '◈ Order 1 Day',
+    '◈ Order 3 Hari': '◈ Order 3 Days',
+    '◈ Order 7 Hari': '◈ Order 7 Days',
+    '🌐 Pilih Domain': '🌐 Choose Domain',
+    '💳 Top Up Saldo': '💳 Balance Top-Up',
+    '📦 ── JUMLAH ──': '📦 ── QUANTITY ──',
+    '🔐 Set Password': '🔐 Set Password',
+    '🛒 Akun dibeli:': '🛒 Accounts purchased:',
+    '(tiap 1 hari)': '(every 1 day)',
+    '(tiap 3 hari)': '(every 3 days)',
+    '(tiap 7 hari)': '(every 7 days)',
+    'Aktif sampai:': 'Active until:',
+    'Bonus & Kuota': 'Bonus & Quota',
+    'sudah kembali': 'has been returned',
+    '⏳ Pre-Order •': '⏳ Pre-Order •',
+    '⏳ Sisa waktu:': '⏳ Time remaining:',
+    '◈ Jumlah Lain': '◈ Other Quantity',
+    '💰 Saldo kamu:': '💰 Your balance:',
+    '💳 QRIS Manual': '💳 Manual QRIS',
+    'Batas bayar:': 'Payment deadline:',
+    'Ketik jumlah': 'Type a quantity of',
+    'Pilih jumlah': 'Choose a quantity of',
+    'QRIS pesanan': 'The QRIS code for order',
+    'Refresh Stok': 'Refresh Stock',
+    'Saldo kurang': 'Your balance is short by',
+    'Setting Akun': 'Account Settings',
+    'Top Up Saldo': 'Top Up Balance',
+    'Ya, Batalkan': 'Yes, Cancel',
+    'Ya, batalkan': 'Yes, cancel',
+    'membuat QRIS': 'create the QRIS code',
+    'sudah ready!': 'is ready!',
+    '✅ Bayar QRIS': '✅ Pay with QRIS',
+    '✕ Dibatalkan': '✕ Cancelled',
+    '✦ Cara Pakai': '✦ How to Use',
+    '✨ Cara ikut:': '✨ How to join:',
+    '❌ DIBATALKAN': '❌ CANCELLED',
+    '🔀 ── TIPE ──': '🔀 ── TYPE ──',
+    '🔄 Order Lagi': '🔄 Order Again',
+    '🔍 Cek Status': '🔍 Check Status',
+    '🛒 Order Lagi': '🛒 Order Again',
+    '(kamu ketik': '(you typed',
+    '(kamu minta': '(you asked for',
+    'Antrian ke-': 'Queue position ',
+    'ID Pesanan:': 'Order ID:',
+    'Info Produk': 'Product Info',
+    'Saldo kamu:': 'Your balance:',
+    'Saldo masuk': 'Balance credited',
+    'Sudah diset': 'Set',
+    'Total Bayar': 'Total to Pay',
+    'akun dibuat': 'accounts created',
+    'atau lebih.': 'or more.',
+    'dibatalkan.': 'has been cancelled.',
+    'karena akun': 'type because',
+    'kurang dari': 'less than',
+    '└ Password:': '└ Password:',
+    '✅ Pre-Order': '✅ Pre-Order',
+    '✦ Info Akun': '✦ Account Info',
+    '✦ Kelebihan': '✦ Advantages',
+    '✦ Statistik': '✦ Statistics',
+    '🔁 Langganan': '🔁 Subscription',
+    '🔄 Beli Lagi': '🔄 Buy Again',
+    '(min. 200)': '(min. 200)',
+    '(otomatis)': '(automatic)',
+    '<< Kembali': '<< Back',
+    'ANTRIAN PO': 'PO QUEUE',
+    'Akun kamu:': 'Your accounts:',
+    'ID undian:': 'Draw ID:',
+    'Kamu dapat': 'You get',
+    'PO GSuite:': 'GSuite PO:',
+    'Pembayaran': 'Payment',
+    'Saldo Saya': 'My Balance',
+    'Teks QRIS:': 'QRIS text:',
+    'Tidak Jadi': 'Never Mind',
+    'berikutnya': 'next',
+    'jadi hemat': 'so you save',
+    'karakter).': 'characters).',
+    '⏳ DIPROSES': '⏳ PROCESSING',
+    '⏳ Diproses': '⏳ Processing',
+    '◈ Tanggal:': '◈ Date:',
+    '✓ Otomatis': '✓ Automatic',
+    '❌ Batalkan': '❌ Cancel',
+    '⬅️ Kembali': '⬅️ Back',
+    '(tersedia': '(available:',
+    'Akun Saya': 'My Account',
+    'Berurutan': 'Sequential',
+    'Coba Lagi': 'Try Again',
+    'Jaringan:': 'Network:',
+    'Langganan': 'Subscription',
+    'Pre-order': 'Pre-order',
+    'Ringkasan': 'Summary',
+    'Saat ini:': 'Current:',
+    'September': 'September',
+    'Tersedia:': 'Available:',
+    'Testimoni': 'Testimonials',
+    'akun tiap': 'accounts every',
+    'baru saja': 'just now',
+    'diterima.': 'received.',
+    'pemilih):': 'voters):',
+    '« Kembali': '« Back',
+    '├ Domain:': '├ Domain:',
+    '├ Durasi:': '├ Duration:',
+    '├ Format:': '├ Format:',
+    '├ Jumlah:': '├ Quantity:',
+    '◈ Format:': '◈ Format:',
+    '✅ SELESAI': '✅ COMPLETED',
+    '✓ Selesai': '✓ Completed',
+    '✕ Ditolak': '✕ Rejected',
+    '✦ Bayar •': '✦ Pay •',
+    '❌ DITOLAK': '❌ REJECTED',
+    '(Halaman': '(Page',
+    '(dijeda)': '(paused)',
+    'Batalkan': 'Cancel',
+    'Desember': 'December',
+    'Februari': 'February',
+    'November': 'November',
+    'Otomatis': 'Automatic',
+    'Pesanan:': 'Order:',
+    'akun ini': 'account order',
+    'di sana)': 'there)',
+    'ditolak.': 'was rejected.',
+    'menunggu': 'waiting',
+    'saat ini': 'currently',
+    '┌ Paket:': '┌ Package:',
+    '├ Saldo:': '├ Balance:',
+    '✦ Harga:': '✦ Price:',
+    '🎁 Bonus:': '🎁 Bonus:',
+    '🗳 Voting': '🗳 Vote',
+    '14 Hari': '14 Days',
+    '30 Hari': '30 Days',
+    '35 Hari': '35 Days',
+    'Agustus': 'August',
+    'Alamat:': 'Address:',
+    'Dibuat:': 'Created:',
+    'Januari': 'January',
+    'Jumlah:': 'Quantity:',
+    'Kembali': 'Back',
+    'Oktober': 'October',
+    'Pembeli': 'Buyer',
+    'Pesanan': 'Order',
+    'Produk:': 'Product:',
+    'Selesai': 'Done',
+    'Top up:': 'Top-up:',
+    'antrian': 'in queue',
+    'menjadi': 'to',
+    '├ Tipe:': '├ Type:',
+    '◈ Tips:': '◈ Tips:',
+    '⚠️ Stok': '⚠️ Stock',
+    '✕ Gagal': '✕ Failed',
+    '✦ Bayar': '✦ Pay',
+    '❌ GAGAL': '❌ FAILED',
+    '💵 mulai': '💵 from',
+    '(hemat': '(save',
+    '1 Hari': '1 Day',
+    '3 Hari': '3 Days',
+    '7 Hari': '7 Days',
+    'Dijeda': 'Paused',
+    'Hasil:': 'Result:',
+    'Lanjut': 'Continue',
+    'Minggu': 'Sunday',
+    'Profil': 'Profile',
+    'Selasa': 'Tuesday',
+    'adalah': 'is',
+    '✓ Urut': '✓ Sequential',
+    '🎲 Acak': '🎲 Random',
+    '🔔 Stok': '🔔 Stock for',
+    '(stok': '(stock',
+    'April': 'April',
+    'Batal': 'Cancel',
+    'Bayar': 'Pay',
+    'Habis': 'Out of stock',
+    'Jumat': 'Friday',
+    'Kamis': 'Thursday',
+    'Kirim': 'Send',
+    'Maret': 'March',
+    'Nama:': 'Name:',
+    'Order': 'Order',
+    'Pass:': 'Password:',
+    'Sabtu': 'Saturday',
+    'Senin': 'Monday',
+    'Tekan': 'Tap',
+    'Tipe:': 'Type:',
+    'Tutup': 'Close',
+    'aktif': 'active',
+    'butuh': 'needs',
+    'menit': 'minutes',
+    'untuk': 'to',
+    'Acak': 'Random',
+    'Akun': 'Account',
+    'Hari': 'Day',
+    'Juli': 'July',
+    'Juni': 'June',
+    'Rabu': 'Wednesday',
+    'Uang': 'Your',
+    'Urut': 'Sequential',
+    'akun': 'accounts',
+    'dari': 'of',
+    'hari': 'days',
+    'kamu': 'your',
+    'tiap': 'every',
+    'Hai': 'Hi',
+    'Mei': 'May',
+    'jam': 'hours',
+    'mnt': 'min',
+    '/akun': '/account',
+    '1 hari': '1 day',
+    '3 hari': '3 days',
+    '7 hari': '7 days',
+    '35 hari': '35 days',
+    '❌ Pesanan': '❌ Order',
+    'QRIS di atas sudah TIDAK BERLAKU, jangan transfer.': "The QRIS code above is NO LONGER VALID, please don't transfer.",
+    'Pembayaran pesanan': 'Payment for order',
+    'sudah masuk, akun sedang dibuat. Pesanan tidak bisa dibatalkan lagi.': 'has been received, the accounts are being created. The order can no longer be cancelled.',
+    'tidak bisa dicek sekarang, coba batalkan lagi sebentar lagi.': 'cannot be checked right now, please try cancelling again shortly.',
+    '📦 Katalog & Harga': '📦 Catalog & Prices',
+    'Cara order: /start, tekan Order, pilih jumlah dan durasi,': 'How to order: /start, tap Order, choose quantity and duration,',
+    'bayar QRIS, kirim foto bukti bayar, admin konfirmasi,': 'pay with QRIS, send a photo of your payment proof, the admin confirms,',
+    'bot otomatis buatkan akun dan kirim ke kamu.': 'and the bot automatically creates the accounts and sends them to you.',
+    'TERSEDIA stok': 'IN STOCK',
+    'HABIS stok': 'OUT OF STOCK',
+    'Harga': 'Price',
+    'Total pesanan ini tidak bisa dihitung. Coba lagi atau pakai QRIS.': 'This order total cannot be calculated. Please try again or use QRIS.',
+    'Pesanan ini sudah tidak bisa dibayar pakai saldo. Saldo sudah dikembalikan.': 'This order can no longer be paid with balance. Your balance has been returned.',
+    'terpotong untuk pesanan': 'was deducted for order',
+    'Bot sedang buatkan akun ke supplier, tunggu 1-4 menit, jangan buat pesanan baru.': "The bot is creating your accounts with the supplier, please wait 1-4 minutes and don't create a new order.",
+    'Saldo kamu tidak cukup (saldo': 'Your balance is insufficient (balance',
+    'Top up dulu, atau bayar pakai QRIS seperti biasa.': 'Top up first, or pay with QRIS as usual.',
+    'QRIS top up': 'The top-up QRIS code',
+    'sudah kedaluwarsa (15 menit). Saldo tidak bertambah. Silakan top up lagi.': 'has expired (15 minutes). Your balance was not increased. Please top up again.',
+    'Saldo yang masuk:': 'Balance credited:',
+}
+
+
+_PROTECT_RE = re.compile(
+    r"(<pre>.*?</pre>|<code>.*?</code>|"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    r"https?://\S+|t\.me/\S+|@[A-Za-z0-9_]{3,})", re.S)
+
+
+def _translate_segment_en(seg):
+    for id_phrase in sorted(PHRASES_EN, key=len, reverse=True):
+        if id_phrase not in seg:
+            continue
+        # Batas kata di sisi alfanumerik supaya frasa pendek tidak
+        # menabrak kata lain / potongan email / username.
+        pre = r"(?<![A-Za-z0-9_])" if id_phrase[0].isalnum() else ""
+        post = r"(?![A-Za-z0-9_])" if id_phrase[-1].isalnum() else ""
+        seg = re.sub(pre + re.escape(id_phrase) + post,
+                     PHRASES_EN[id_phrase].replace("\\", "\\\\"),
+                     seg)
+    return seg
+
+
+def translate_text_en(text):
+    """Terjemahkan teks pembeli Indonesia -> Inggris per frasa.
+    Email, URL, @username, dan blok <pre>/<code> (daftar akun,
+    nominal salin) TIDAK disentuh. Teks yang sudah Inggris tidak
+    mengandung frasa ID, jadi aman dilewatkan. Bukan string ->
+    balik apa adanya."""
+    if not isinstance(text, str) or not text:
+        return text
+    parts = _PROTECT_RE.split(text)
+    return "".join(p if i % 2 else _translate_segment_en(p)
+                   for i, p in enumerate(parts))
+
+
+def _translate_markup_en(markup):
+    """Salin markup dan terjemahkan teks tombolnya (callback_data
+    dan copy_text TIDAK disentuh)."""
+    if not isinstance(markup, dict):
+        return markup
+    rows = markup.get("inline_keyboard")
+    if not isinstance(rows, list):
+        return markup
+    new_rows = []
+    for row in rows:
+        new_row = []
+        for btn in row or []:
+            if isinstance(btn, dict) and isinstance(btn.get("text"), str):
+                btn = dict(btn)
+                btn["text"] = translate_text_en(btn["text"])
+            new_row.append(btn)
+        new_rows.append(new_row)
+    out = dict(markup)
+    out["inline_keyboard"] = new_rows
+    return out
+
+
+def _outgoing(chat_id, text, markup=None):
+    """Terapkan bahasa penerima pada teks + markup keluar. Untuk
+    pengguna ID (default) ini no-op persis: objek yang sama balik."""
+    if user_lang(chat_id) != "en":
+        return text, markup
+    return translate_text_en(text), _translate_markup_en(markup)
+
+
+def show_language(chat_id, message=None):
+    """Layar pilihan bahasa (Sendy 11 Des 2026): judul dwibahasa,
+    centang pada bahasa aktif, kembali ke beranda."""
+    lang = user_lang(chat_id)
+    text = t(chat_id, "lang_title") + "\n\n" + t(chat_id, "lang_body")
+    rows = [
+        [(t(chat_id, "lang_id_btn") + (" ✅" if lang == "id" else ""),
+          "lang:id", "primary")],
+        [(t(chat_id, "lang_en_btn") + (" ✅" if lang == "en" else ""),
+          "lang:en", "primary")],
+        [(t(chat_id, "back"), "menu", "primary")],
+    ]
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+
 
 
 def load_states():
@@ -9045,7 +10042,7 @@ def bot_stats():
 
 # ---------------- Layar utama dan menu ----------------
 
-def _stock_line(label, product, min_qty):
+def _stock_line(label, product, min_qty, chat_id=None):
     """Satu baris stok per produk di menu sambutan (Sendy 4 Des 2026):
     jangan digabung, tiap produk tampil dengan stok aslinya. Kalau stok
     efektif di bawah minimum order, produk itu tidak bisa dibeli —
@@ -9056,14 +10053,15 @@ def _stock_line(label, product, min_qty):
     dan tersedia (bukan maintenance/dijeda), supaya pembeli tahu ada
     jalan lain. _stock_line hanya dipakai baris Regular di /start."""
     if product is None:
-        return "◈ %s: ❌ Habis" % label
+        return "◈ %s: %s" % (label, t(chat_id, "stock_out"))
     if is_paused(product.get("id")):
-        return "◈ %s: ⏸ Dijeda" % label
+        return "◈ %s: %s" % (label, t(chat_id, "stock_paused"))
     stock = product.get("stock") or 0
     if not product.get("available") or stock < min_qty:
         if product.get("available"):
-            return "◈ %s: ❌ Habis%s" % (label, PO_MENU_SUFFIX)
-        return "◈ %s: ❌ Habis" % label
+            return "◈ %s: %s%s" % (label, t(chat_id, "stock_out"),
+                                   t(chat_id, "stock_po_suffix"))
+        return "◈ %s: %s" % (label, t(chat_id, "stock_out"))
     return "◈ %s: <b>%s</b> ✅" % (label, fmt_n(stock))
 
 
@@ -9121,19 +10119,24 @@ def welcome_text(chat_id, username, products):
     hot = find_product(products, "hotmail")
     gxp = find_product(products, "gxp_gpy")
     first = html.escape((load_users().get(str(chat_id)) or {}).get("first_name") \
-        or username or "Kamu")
-    lines = ["Halo %s ✦" % first,
-             "◈ Saldo Saya: <b>%s</b>" % rp(get_user_balance(chat_id)),
+        or username or t(chat_id, "you"))
+    lines = [t(chat_id, "welcome_hello", name=first),
+             t(chat_id, "welcome_balance",
+               balance=rp(get_user_balance(chat_id))),
              "",
-             "<blockquote>✦ Stok ❞</blockquote>"]
+             t(chat_id, "welcome_stock_head")]
     if reg1 or reg3 or reg7:
-        # Label Regular (Sendy 5 Des 2026): "Regular 1 HARI" dst.
-        lines.append(_stock_line("Regular 1 HARI", reg1, MIN_GSUITE_QTY))
-        lines.append(_stock_line("Regular 3 HARI", reg3, MIN_GSUITE_QTY))
-        lines.append(_stock_line("Regular 7 HARI", reg7, MIN_GSUITE_QTY))
+        # Label Regular (Sendy 5 Des 2026): "Regular 1 HARI" dst;
+        # mode EN: Regular 1 DAY / 3 DAYS / 7 DAYS.
+        lines.append(_stock_line(t(chat_id, "stock_regular_1d"), reg1,
+                                 MIN_GSUITE_QTY, chat_id))
+        lines.append(_stock_line(t(chat_id, "stock_regular_3d"), reg3,
+                                 MIN_GSUITE_QTY, chat_id))
+        lines.append(_stock_line(t(chat_id, "stock_regular_7d"), reg7,
+                                 MIN_GSUITE_QTY, chat_id))
     if gxp:
         if is_paused("gxp_gpy"):
-            lines.append("◈ 💳 GSuite Special: ⏸ Dijeda")
+            lines.append("◈ 💳 GSuite Special: %s" % t(chat_id, "stock_paused"))
         elif not gxp.get("available"):
             lines.append("◈ 💳 GSuite Special: ⏸ <i>Maintenance</i>")
         else:
@@ -9143,14 +10146,14 @@ def welcome_text(chat_id, username, products):
             # Di bawah minimum order 20 = tidak bisa dibeli = Habis.
             gxp_stock = gxp.get("stock") or 0
             if gxp_stock < MIN_GXP_QTY:
-                lines.append("◈ 💳 GSuite Special: ❌ Habis")
+                lines.append("◈ 💳 GSuite Special: %s" % t(chat_id, "stock_out"))
             else:
                 lines.append("◈ 💳 GSuite Special: <b>%s</b> ( <b><i>Pre-Order</i></b>) ✅"
                              % fmt_n(gxp_stock))
     # Hotmail PALING BAWAH (Sendy 5 Des 2026), di bawah GXP.
     if hot:
         if is_paused("hotmail"):
-            lines.append("◈ Hotmail: ⏸ Dijeda")
+            lines.append("◈ Hotmail: %s" % t(chat_id, "stock_paused"))
         elif not hot.get("available"):
             lines.append("◈ Hotmail: ⏸ <i>Maintenance</i>")
         else:
@@ -9158,11 +10161,11 @@ def welcome_text(chat_id, username, products):
             # di bawah minimum order tidak bisa dibeli — tampil Habis.
             hot_stock = hot.get("stock") or 0
             if hot_stock < MIN_HOTMAIL_QTY:
-                lines.append("◈ Hotmail: ❌ Habis")
+                lines.append("◈ Hotmail: %s" % t(chat_id, "stock_out"))
             else:
                 lines.append("◈ Hotmail: <b>%s</b> ✅" % fmt_n(hot_stock))
     else:
-        lines.append("◈ Hotmail: ❌ Habis")
+        lines.append("◈ Hotmail: %s" % t(chat_id, "stock_out"))
     # Prices are flat for all users (Sendy 9 Des 2026): 240/560/880/
     # 1270, GXP 1590. Perapihan beranda (Sendy 7 Des 2026 22:00 WIB):
     # di beranda tinggal SATU baris ringkas — Regular mulai (harga
@@ -9171,10 +10174,10 @@ def welcome_text(chat_id, username, products):
     _p1 = tier_sell_price("regular_1d")
     _ph = tier_sell_price("hotmail")
     lines += ["",
-              "<blockquote>✦ Harga ❞</blockquote>",
-              "◈ Regular mulai <b>%s</b>/akun" % rp(_p1),
-              "◈ Hotmail <b>%s</b>/akun" % rp(_ph),
-              "◈ 💳 GSuite Special <b>%s</b>/akun" % rp(gxp_sell_price())]
+              t(chat_id, "welcome_price_head"),
+              t(chat_id, "welcome_regular_from", price=rp(_p1)),
+              t(chat_id, "welcome_hotmail_price", price=rp(_ph)),
+              t(chat_id, "welcome_gxp_price", price=rp(gxp_sell_price()))]
     return "\n".join(lines)
 
 
@@ -11903,6 +12906,9 @@ def _answer_callback_once(text=None, show_alert=False):
         return False
     payload = {"callback_query_id": qid}
     if text is not None:
+        _cid = getattr(_CURRENT_CALLBACK_QUERY, "chat_id", None)
+        if _cid and user_lang(_cid) == "en":
+            text = translate_text_en(text)
         payload["text"] = text
     if show_alert:
         payload["show_alert"] = True
@@ -15292,6 +16298,7 @@ def handle_callback(query):
     # query di thread ini, supaya gerbang bayar bisa menjawabnya
     # dengan popup alert kalau produk maintenance.
     _set_current_callback_query_id(query.get("id"))
+    _CURRENT_CALLBACK_QUERY.chat_id = chat_id
     _reset_callback_answered()
     # Cabang bayar yang bisa kena gerbang maintenance JANGAN dijawab
     # polos di sini: Telegram hanya menerima SATU jawaban per
@@ -15326,6 +16333,15 @@ def handle_callback(query):
     if data == "account":
         # Menu Akun Saya (perapihan beranda, Sendy 7 Des 2026 22:00 WIB).
         show_account(chat_id, message=msg)
+        return
+    if data == "language":
+        # Layar pilihan bahasa (Sendy 11 Des 2026 20:08 WIB).
+        show_language(chat_id, message=msg)
+        return
+    if data in ("lang:id", "lang:en"):
+        save_pref(chat_id, "lang", data.split(":", 1)[1])
+        _LANG_CACHE["mtime"] = None
+        show_menu(chat_id, username, message=msg)
         return
     # ---- Testimoni Pembeli (Sendy, 7 Des 2026) ----
     if data == "testimoni":
