@@ -117,10 +117,10 @@ def reset_tier():
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 7 tombol callback (Order, Saldo, Langganan, Info, Akun Saya, Setting Akun, Giveaway)",
+check("R1 beranda: tepat 8 tombol callback (Order, Saldo, Langganan, Info, Akun Saya, Bahasa, Setting Akun, Giveaway)",
       [cb_ for _, cb_ in _btns if cb_] == ["order", "saldo", "sub:list",
-                                    "info", "account", "settings",
-                                    "giveaway"],
+                                    "info", "account", "language",
+                                    "settings", "giveaway"],
       repr(_btns))
 check("R2 beranda: TIDAK ada tombol GXP di beranda",
       not any(cb_ == "order_gxp" for _, cb_ in _btns), repr(_btns))
