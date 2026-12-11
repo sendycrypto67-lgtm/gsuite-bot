@@ -106,9 +106,16 @@ def cb(data, cid):
 # ---------- 1. default ID, pilih EN tersimpan + tahan muat ulang ----------
 check("L1 default bahasa Indonesia untuk pengguna baru/lama",
       b.user_lang(ID_USER) == "id" and b.user_lang(999999) == "id")
-check("L2 admin dan channel selalu ID",
-      b.user_lang(b.ADMIN_CHAT_ID or -1) == "id"
-      and b.user_lang(-1005769320316) == "id")
+check("L2 channel selalu ID, admin default ID tapi bisa ganti EN (Sendy 11 Des 2026)",
+      b.user_lang(-1005769320316) == "id"
+      and b.user_lang(b.ADMIN_CHAT_ID or 424242) == "id")
+_admin_id = b.ADMIN_CHAT_ID or 424242
+b.save_pref(_admin_id, "lang", "en")
+b._LANG_CACHE.update({"path": None, "mtime": None, "map": {}})
+check("L2b admin pilih EN benar-benar pindah Inggris, tidak mental",
+      b.user_lang(_admin_id) == "en")
+b.save_pref(_admin_id, "lang", "id")
+b._LANG_CACHE.update({"path": None, "mtime": None, "map": {}})
 b.save_pref(EN_USER, "lang", "en")
 b._LANG_CACHE.update({"path": None, "mtime": None, "map": {}})
 check("L3 pilihan EN tersimpan di prefs dan terbaca sesudah cache kosong (tahan restart)",
