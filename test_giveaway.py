@@ -177,7 +177,7 @@ def fake_send_message(cid, text, reply_markup=None, parse_mode=None):
     return {"ok": True}
 
 
-def fake_announce(text):
+def fake_announce(text, **kw):
     announce_calls.append(text)
     return 3, 0
 
