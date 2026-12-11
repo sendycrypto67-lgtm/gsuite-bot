@@ -7302,6 +7302,15 @@ _TEMPORARY_FAILURE_MARKERS = ("http_5", "http_429", "provision_incomplete",
                           "connection", "catalog_unreadable")
 # Kode error sementara yang sudah diperingatkan sekali (T5, anti-spam).
 _UNKNOWN_FAILURE_CODES = set()
+# Penolakan terminal yang SUDAH dikenal (analisa harian 12 Des 2026):
+# out_of_stock/product_unavailable ditangani jalur PO/kredit,
+# insufficient_balance/invalid_api_key/saldo kurang ditangani jalur
+# kredit/admin. Tanpa daftar ini log menulis "kode error tidak
+# dikenali" untuk error yang sebenarnya sudah dikenal (5x pada
+# 11 Des 2026), menyesatkan saat membaca log.
+_KNOWN_TERMINAL_MARKERS = ("out_of_stock", "product_unavailable",
+                           "insufficient_balance", "invalid_api_key",
+                           "saldo reseller kurang")
 
 
 def _is_temporary_failure(order):
@@ -7321,6 +7330,9 @@ def _is_temporary_failure(order):
     import re as _re
     if _re.search(r"\b(?:http_)?(?:429|5\d\d)\b", err):
         return True
+    for m in _KNOWN_TERMINAL_MARKERS:
+        if m in err:
+            return False
     if err not in _UNKNOWN_FAILURE_CODES:
         _UNKNOWN_FAILURE_CODES.add(err)
         log("kode error tidak dikenali (dianggap gagal terminal): %r" % err)
