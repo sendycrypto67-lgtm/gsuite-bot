@@ -1334,6 +1334,9 @@ def main_menu_keyboard(chat_id=None, products=None):
         [("🔁 Langganan", "sub:list", "primary"),
          ("◈ Info", "info", "primary")],
         [("👤 Akun Saya", "account", "primary")],
+        # Setting Akun pindah dari menu Akun Saya ke beranda,
+        # tepat di bawah Akun Saya (Sendy 11 Des 2026 15:37 WIB).
+        [("⚙️ Setting Akun", "settings", "primary")],
     ]
     # Tombol Giveaway (Sendy 9 Des 2026 19:37 WIB): layar info
     # giveaway harian, paling bawah, biru.
@@ -9268,16 +9271,15 @@ def show_saldo(chat_id, message=None):
 # beranda lagi (callback "stock" yang sudah ada), bukan layar baru.
 
 def show_account(chat_id, message=None):
-    """Menu Akun Saya: History, Testimoni, Settings, Refresh Stok,
-    plus kembali ke beranda."""
+    """Menu Akun Saya: History, Testimoni, Refresh Stok, plus
+    kembali ke beranda. Settings pindah ke beranda sebagai
+    "⚙️ Setting Akun" (Sendy 11 Des 2026 15:37 WIB)."""
     text = ("👤 Akun Saya\n"
             "\n"
-            "Riwayat pesanan, testimoni, pengaturan akun, "
-            "dan refresh stok.")
+            "Riwayat pesanan, testimoni, dan refresh stok.")
     rows = [
         [("◈ History", "riwayat", "primary")],
         [("⭐ Testimoni", "testimoni", "primary")],
-        [("◈ Settings", "settings", "primary")],
         [("↻ Refresh Stok", "stock", "primary")],
         [("« Kembali", "menu", "primary")],
     ]
@@ -10884,7 +10886,9 @@ def show_settings(chat_id, message=None):
           "success" if ws == "youtube_b_35d" else "primary")],
         [("◈ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain", "primary")],
         [("◈ Password: %s" % pw, "set_pass", "primary")],
-        [("« Kembali", "account", "primary")],
+        # Kembali ke beranda: Setting Akun sekarang di beranda
+        # (Sendy 11 Des 2026 15:37 WIB), bukan lagi di Akun Saya.
+        [("« Kembali", "menu", "primary")],
     ]
     kb = inline_keyboard(rows)
     edit_nav(chat_id, message, text, kb)
