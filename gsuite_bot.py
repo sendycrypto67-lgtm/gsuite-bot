@@ -9137,7 +9137,16 @@ def welcome_text(chat_id, username, products):
         elif not gxp.get("available"):
             lines.append("◈ 💳 GSuite Special: ⏸ <i>Maintenance</i>")
         else:
-            lines.append("◈ 💳 GSuite Special: <b>999+</b> ( <b><i>Pre-Order</i></b>) ✅")
+            # Stok GXP sesuai saldo reseller (Sendy 11 Des 2026): bukan
+            # 999+ lagi. get_products sudah membatasi "stock" GXP jadi
+            # saldo/modal (pre_order), sama seperti stok produk lain.
+            # Di bawah minimum order 20 = tidak bisa dibeli = Habis.
+            gxp_stock = gxp.get("stock") or 0
+            if gxp_stock < MIN_GXP_QTY:
+                lines.append("◈ 💳 GSuite Special: ❌ Habis")
+            else:
+                lines.append("◈ 💳 GSuite Special: <b>%s</b> ( <b><i>Pre-Order</i></b>) ✅"
+                             % fmt_n(gxp_stock))
     # Hotmail PALING BAWAH (Sendy 5 Des 2026), di bawah GXP.
     if hot:
         if is_paused("hotmail"):
