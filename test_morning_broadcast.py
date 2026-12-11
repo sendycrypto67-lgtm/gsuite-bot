@@ -66,7 +66,7 @@ b.MORNING_STATE_FILE = _state
 _sent = []
 
 
-def _fake_broadcast(text):
+def _fake_broadcast(text, **kw):
     _sent.append(text)
     return (5, 0)
 
