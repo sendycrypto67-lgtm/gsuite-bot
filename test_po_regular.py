@@ -611,10 +611,13 @@ check("K1 STOCK_EMPTY_GXP_LINE persis (tidak diubah)",
       "GSuite Special (Support Payment) masih bisa dipesan, akun dikirim begitu siap.")
 check("K2 STOCK_EMPTY_GXP_BUTTON persis (tidak diubah)",
       b.STOCK_EMPTY_GXP_BUTTON == "◈ Lihat GSuite Special")
-check("K3 menu /start: GXP 999+ (Pre-Order) tebal-miring tetap ada",
-      "999+" in b.welcome_text(NEW, "newuser", _cat(9))
-      and "Pre-Order" in b.welcome_text(NEW, "newuser", _cat(9)),
-      b.welcome_text(NEW, "newuser", _cat(9))[:600])
+_cat_gxp = _cat(9)
+_cat_gxp[-1]["stock"] = 161
+check("K3 menu /start: GXP stok sesuai saldo (161), bukan 999+ (Sendy 11 Des 2026)",
+      "◈ 💳 GSuite Special: <b>161</b> ( <b><i>Pre-Order</i></b>) ✅"
+      in b.welcome_text(NEW, "newuser", _cat_gxp)
+      and "999+" not in b.welcome_text(NEW, "newuser", _cat_gxp),
+      b.welcome_text(NEW, "newuser", _cat_gxp)[:600])
 
 # ---------- L. harga PO 10 pcs = harga list Rp240 (promo dihapus 9 Des 2026) ----------
 def _po_price_for(chat_id, orders, qty=10):
