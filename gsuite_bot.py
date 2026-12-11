@@ -8455,15 +8455,16 @@ def _lang_map():
 
 def user_lang(chat_id):
     """Bahasa pengguna: "en" hanya kalau tersimpan eksplisit di
-    prefs, selain itu "id". Chat grup/channel/admin selalu "id"
-    (teks admin dan channel tetap Indonesia)."""
+    prefs, selain itu "id". Chat grup/channel selalu "id".
+    Admin mengikuti pilihannya sendiri (Sendy 11 Des 2026 20:26 WIB:
+    dia coba pindah ke Inggris malah mental tetap Indonesia karena
+    admin dipaksa ID; pemilik bot harus bisa ganti bahasa juga).
+    Default admin tetap ID sampai dia sendiri memilih EN."""
     try:
         cid = int(chat_id)
     except Exception:
         return "id"
     if cid <= 0:
-        return "id"
-    if ADMIN_CHAT_ID and cid == ADMIN_CHAT_ID:
         return "id"
     return _lang_map().get(str(cid), "id")
 
