@@ -42,6 +42,15 @@ check("T5 insufficient_balance NOT retryable",
 check("T5 invalid_api_key NOT retryable",
       not b._is_temporary_failure({"api_error": "invalid_api_key"}))
 check("T5 empty error temporary", b._is_temporary_failure({"api_error": ""}))
+# Analisa harian 12 Des 2026: error terminal yang sudah dikenal tidak
+# boleh dicatat sebagai "kode error tidak dikenali" di log.
+for _known in ("out_of_stock stok regular 1 hari di x.com tidak cukup (tersedia 0).",
+               "product_unavailable produk sedang tidak tersedia",
+               "saldo reseller kurang (Rp33.000, butuh Rp50.000)"):
+    _before = set(b._UNKNOWN_FAILURE_CODES)
+    check("T5 known terminal not unknown-logged: %s" % _known[:24],
+          not b._is_temporary_failure({"api_error": _known})
+          and b._UNKNOWN_FAILURE_CODES == _before)
 
 # ---------- S18: get_products deep copy ----------
 b._products_cache["data"] = [{"id": "regular_1d", "stock": 10, "raw_stock": 10,
