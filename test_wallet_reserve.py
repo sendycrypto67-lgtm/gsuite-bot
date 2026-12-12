@@ -196,16 +196,145 @@ _text = sent[0][1]
 check("C7: label fallback first_name lalu chat id",
       "Budi" in _text and "chat 222" in _text, repr(_text))
 b.load_users = lambda: dict(USERS)
-# Daftar panjang dipecah jadi beberapa pesan.
+# Daftar panjang dipaginasi 20 per halaman (Sendy, 13 Des 2026).
 reset_run()
 seed_wallet({1000000 + i: 100 + i for i in range(150)})
 set_mm(83000)
 b.show_wallet_reserve(ADMIN)
-check("C8: 150 pengguna -> pesan dipecah (>1 pesan)",
-      len(sent) > 1, repr(len(sent)))
-check("C9: tiap pesan pecahan di bawah batas Telegram",
-      all(len(t) <= 3500 for _, t, _ in sent),
-      repr([len(t) for _, t, _ in sent]))
+check("C8: 150 pengguna -> 1 pesan halaman pertama saja",
+      len(sent) == 1 and "Halaman 1 dari 8" in sent[0][1],
+      repr(len(sent)))
+check("C9: halaman pertama berisi tepat 20 pengguna (nomor 1-20)",
+      "20. chat" in sent[0][1] and "21. chat" not in sent[0][1],
+      repr(sent[0][1][-300:]))
+
+# ================= F. pagination 20/halaman =================
+edited = []
+
+
+def _edit(chat_id, message_id, text, reply_markup=None, parse_mode=None):
+    edited.append((chat_id, message_id, text, reply_markup))
+    return {"ok": True}
+
+
+_orig_edit = b.edit_message
+b.edit_message = _edit
+b.load_users = lambda: {}
+
+
+def _btns_of(kb):
+    return [(btn.get("text"), btn.get("callback_data"))
+            for row in (kb or {}).get("inline_keyboard") or []
+            for btn in row]
+
+
+def _seed_n(n):
+    # Saldo menurun mengikuti nomor urut: pengguna i saldo (n-i+1)*1000,
+    # jadi nomor urut i = chat 2000000+i-1.
+    seed_wallet({2000000 + i: (n - i) * 1000 for i in range(n)})
+    set_mm(10000000)
+
+
+for _n, _pages in [(0, 1), (20, 1), (21, 2), (22, 2), (41, 3)]:
+    reset_run()
+    edited.clear()
+    _seed_n(_n)
+    b.show_wallet_reserve(ADMIN)
+    _btns = _btns_of(sent[0][2])
+    _nav = [x for x in _btns if x[1] and x[1].startswith("admin_wallet:")]
+    check("F%d: %d pengguna -> 1 pesan, navigasi %s" % (_n, _n, _pages),
+          len(sent) == 1
+          and (_nav == [("⏭️ Halaman Berikutnya", "admin_wallet:2")]
+               if _pages > 1 else _nav == [])
+          and ("← Kembali ke Panel Admin", "admin_panel") in _btns,
+          repr(_btns))
+    if _pages > 1:
+        check("F%d-indikator: Halaman 1 dari %d tampil" % (_n, _pages),
+              ("Halaman 1 dari %d" % _pages) in sent[0][1], repr(sent[0][1][:200]))
+
+# 22 pengguna: halaman 2 berisi nomor 21-22, ringkasan tetap tampil,
+# hanya tombol Sebelumnya, dan mengedit pesan yang sama.
+reset_run()
+edited.clear()
+_seed_n(22)
+b.show_wallet_reserve(ADMIN, page=2, message_id=777)
+check("F22-p2: pindah halaman mengedit pesan yang sama, bukan pesan baru",
+      len(sent) == 0 and len(edited) == 1 and edited[0][1] == 777,
+      repr((len(sent), len(edited))))
+_t2 = edited[0][2]
+check("F22-p2-isi: nomor 21-22 lanjut, ringkasan tampil, indikator benar",
+      "21. chat 2000020" in _t2 and "22. chat 2000021" in _t2
+      and "20. chat" not in _t2
+      and "Pengguna bersaldo: 22 orang" in _t2
+      and "Total saldo dompet:" in _t2
+      and "Saldo wajib reseller:" in _t2
+      and "Halaman 2 dari 2" in _t2, repr(_t2))
+_btns2 = _btns_of(edited[0][3])
+check("F22-p2-tombol: halaman terakhir hanya Sebelumnya + Kembali",
+      ("⏮️ Halaman Sebelumnya", "admin_wallet:1") in _btns2
+      and not any(x[1] == "admin_wallet:3" for x in _btns2)
+      and ("← Kembali ke Panel Admin", "admin_panel") in _btns2,
+      repr(_btns2))
+
+# 41 pengguna: halaman tengah punya kedua tombol.
+reset_run()
+edited.clear()
+_seed_n(41)
+b.show_wallet_reserve(ADMIN, page=2, message_id=778)
+_btnsm = _btns_of(edited[0][3])
+check("F41-tengah: halaman 2 dari 3, nomor 21-40, dua tombol navigasi",
+      "Halaman 2 dari 3" in edited[0][2]
+      and "21. chat 2000020" in edited[0][2]
+      and "40. chat 2000039" in edited[0][2]
+      and "41. chat" not in edited[0][2]
+      and ("⏮️ Halaman Sebelumnya", "admin_wallet:1") in _btnsm
+      and ("⏭️ Halaman Berikutnya", "admin_wallet:3") in _btnsm,
+      repr(_btnsm))
+reset_run()
+edited.clear()
+b.show_wallet_reserve(ADMIN, page=3, message_id=779)
+check("F41-akhir: halaman 3 berisi nomor 41 saja",
+      "41. chat 2000040" in edited[0][2]
+      and "40. chat" not in edited[0][2], repr(edited[0][2][-200:]))
+
+# Halaman di luar rentang dijepit ke halaman valid terdekat.
+for _bad, _expect in [(99, "Halaman 2 dari 2"), (0, "Halaman 1 dari 2"),
+                      (-5, "Halaman 1 dari 2")]:
+    reset_run()
+    edited.clear()
+    _seed_n(22)
+    b.show_wallet_reserve(ADMIN, page=_bad, message_id=780)
+    check("F-jepit %s: dijepit ke %s" % (_bad, _expect),
+          _expect in edited[0][2], repr(edited[0][2][:200]))
+
+# Callback: admin bisa pindah halaman, non-admin ditolak.
+_orig_track = b.track_user
+_orig_answer = b._answer_callback_once
+b.track_user = lambda *a, **k: None
+b._answer_callback_once = lambda *a, **k: None
+reset_run()
+edited.clear()
+_seed_n(22)
+b.handle_callback({"id": "q1", "data": "admin_wallet:2",
+                   "from": {"id": ADMIN, "username": "Sennn_67"},
+                   "message": {"message_id": 781,
+                               "chat": {"id": ADMIN}}})
+check("F-callback-admin: admin_wallet:2 mengedit ke halaman 2",
+      len(edited) == 1 and "Halaman 2 dari 2" in edited[0][2],
+      repr(edited))
+reset_run()
+edited.clear()
+b.handle_callback({"id": "q2", "data": "admin_wallet:2",
+                   "from": {"id": 999999, "username": "oranglain"},
+                   "message": {"message_id": 782,
+                               "chat": {"id": 999999}}})
+check("F-callback-nonadmin: non-admin ditolak, tidak ada edit",
+      len(edited) == 0 and len(sent) == 1
+      and "Hanya admin" in sent[0][1], repr((edited, sent)))
+b.track_user = _orig_track
+b._answer_callback_once = _orig_answer
+b.edit_message = _orig_edit
+b.load_users = lambda: dict(USERS)
 
 # ================= D. warning (throttle 1 jam) =================
 reset_run()
