@@ -77,7 +77,7 @@ b.get_state = lambda cid: {}
 b.delete_message = lambda cid, mid: {"ok": True}
 
 
-def _fake_tg_call(method, params=None, timeout=30):
+def _fake_tg_call(method, params=None, timeout=30, **kw):
     tg_calls.append((method, params or {}))
     return {"ok": True, "result": {"message_id": 99}}
 
