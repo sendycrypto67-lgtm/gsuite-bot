@@ -9212,6 +9212,12 @@ PHRASES_EN = {
     'QRIS top up': 'The top-up QRIS code',
     'sudah kedaluwarsa (15 menit). Saldo tidak bertambah. Silakan top up lagi.': 'has expired (15 minutes). Your balance was not increased. Please top up again.',
     'Saldo yang masuk:': 'Balance credited:',
+    'order menuju diskon 3%': 'orders to 3% discount',
+    'order menuju 5%': 'orders to 5%',
+    'Diskon Setia': 'Loyalty Discount',
+    'Level Setia': 'Loyalty Level',
+    '(maksimal)': '(maximum)',
+    'Saldo kurang -&gt; siklus dilewati, dicoba lagi siklus berikutnya.': 'Insufficient balance -> the cycle is skipped and retried next cycle.',
 }
 
 
@@ -9675,7 +9681,9 @@ def _subscription_expected_charge(chat_id, product_id, quantity, product):
     sell_each = sell_price_for_user(product_id, quantity, chat_id)
     if sell_each is None:
         sell_each = product.get("price_per_account") or 0
-    return sell_each * quantity
+    # Diskon Setia (12 Des 2026) berlaku juga langganan, dihitung
+    # live tiap siklus dari order selesai pembeli saat itu.
+    return loyalty_discounted_total(chat_id, sell_each * quantity)
 
 
 def _subscription_fire(sub, now):
@@ -10040,6 +10048,119 @@ def sell_price_for_user(product_id, quantity, chat_id):
     return tier_sell_price(product_id)
 
 
+# ---------- DISKON SETIA BERTINGKAT (Sendy, 12 Des 2026 18:44 WIB) ----------
+# 3 order selesai berbayar -> diskon 3%, 10 order -> 5%, order lama
+# ikut dihitung (retroaktif). Diskon diterapkan di TOTAL order (bukan
+# per akun: 240 x 97% bukan integer, tapi total 10 akun 2400 -> 2328
+# persis). Modal supplier dan gerbang saldo reseller TIDAK berubah.
+# Top up saldo tidak didiskon. Admin diperlakukan sama seperti
+# pembeli (berdasarkan order selesainya sendiri).
+LOYALTY_PRODUCTS = {"regular_1d", "regular_3d", "regular_7d",
+                    "hotmail", "gxp_gpy"}
+
+
+def loyalty_completed_count(chat_id, orders=None):
+    """Jumlah order selesai BERBAYAR pembeli ini untuk level setia.
+    Dihitung: status done, produk Regular/Hotmail/GSuite Special,
+    nominal bayar > 0. Tidak dihitung: batal/refund/kedaluwarsa,
+    giveaway (harga 0 / penanda giveaway), TopNod, order tes, top up
+    (top up bukan order)."""
+    if orders is None:
+        orders = load_orders()
+    n = 0
+    for o in orders or []:
+        if not isinstance(o, dict):
+            continue
+        if str(o.get("buyer_chat_id")) != str(chat_id):
+            continue
+        if o.get("status") != "done":
+            continue
+        if o.get("product") not in LOYALTY_PRODUCTS:
+            continue
+        if o.get("is_giveaway") or o.get("giveaway"):
+            continue
+        if str(o.get("order_id") or "").startswith("GSB-TEST"):
+            continue
+        _amt = o.get("manual_total")
+        if _amt is None:
+            _amt = o.get("sell_total")
+        if _amt is None:
+            _amt = o.get("pay_total")
+        try:
+            if int(_amt or 0) <= 0:
+                continue
+        except (TypeError, ValueError):
+            continue
+        n += 1
+    return n
+
+
+def _loyalty_pct_for_count(count):
+    if count >= 10:
+        return 5
+    if count >= 3:
+        return 3
+    return 0
+
+
+def loyalty_discount_pct(chat_id, orders=None):
+    """Persen diskon setia pembeli ini sekarang: 0, 3, atau 5."""
+    return _loyalty_pct_for_count(loyalty_completed_count(chat_id, orders))
+
+
+def _apply_loyalty_pct(base_total, pct):
+    """Total sesudah diskon pct%, dibulatkan ke rupiah terdekat
+    (setengah ke atas). Contoh preview: 2400 -> 2328 (3%) / 2280
+    (5%); 31800 -> 30846 / 30210."""
+    base_total = int(base_total or 0)
+    if not pct or base_total <= 0:
+        return base_total
+    return (base_total * (100 - pct) + 50) // 100
+
+
+def loyalty_discounted_total(chat_id, base_total, orders=None):
+    """Total yang ditagih ke pembeli sesudah Diskon Setia."""
+    return _apply_loyalty_pct(base_total,
+                              loyalty_discount_pct(chat_id, orders))
+
+
+def loyalty_total_text(chat_id, base_total, orders=None):
+    """Teks total untuk layar order/pembayaran (HTML): harga lama
+    dicoret + harga diskon + label, persis preview Sendy:
+    <s>Rp2.400</s> <b>Rp2.328</b> (Diskon Setia 3%).
+    Tanpa diskon: harga biasa saja."""
+    pct = loyalty_discount_pct(chat_id, orders)
+    if not pct:
+        return rp(base_total)
+    return "<s>%s</s> <b>%s</b> (Diskon Setia %d%%)" % (
+        rp(base_total), rp(_apply_loyalty_pct(base_total, pct)), pct)
+
+
+def loyalty_order_total_text(order):
+    """Teks total dari order yang sudah dibuat (field base_total +
+    loyalty_discount_pct yang dibekukan saat order dibuat). Order
+    lama tanpa field itu tampil total biasa."""
+    base = order.get("base_total")
+    pct = int(order.get("loyalty_discount_pct") or 0)
+    total = order.get("manual_total") or order.get("sell_total") or 0
+    if not pct or not base or int(base) == int(total):
+        return rp(total)
+    return "<s>%s</s> <b>%s</b> (Diskon Setia %d%%)" % (
+        rp(base), rp(total), pct)
+
+
+def loyalty_status_line(chat_id, orders=None):
+    """Baris status Diskon Setia untuk menu Akun Saya (preview
+    Sendy 12 Des 2026)."""
+    count = loyalty_completed_count(chat_id, orders)
+    pct = _loyalty_pct_for_count(count)
+    if pct >= 5:
+        return "🏅 Level Setia: 5% (maksimal)"
+    if pct >= 3:
+        return "🏅 Level Setia: 3%% (%d/10 order menuju 5%%)" % count
+    return "🏅 Diskon Setia: %d/3 order menuju diskon 3%%" % count
+
+
 def bot_stats():
     """Statistik bot: total order, jumlah user, total akun dibuat,
     dan total Hotmail terjual. Pesanan batal/ditolak/gagal tidak dihitung."""
@@ -10301,7 +10422,9 @@ def show_account(chat_id, message=None):
     "⚙️ Setting Akun" (Sendy 11 Des 2026 15:37 WIB)."""
     text = ("👤 Akun Saya\n"
             "\n"
-            "Riwayat pesanan, testimoni, dan refresh stok.")
+            "Riwayat pesanan, testimoni, dan refresh stok.\n"
+            "\n"
+            + loyalty_status_line(chat_id))
     rows = [
         [("◈ History", "riwayat", "primary")],
         [("⭐ Testimoni", "testimoni", "primary")],
@@ -10380,7 +10503,9 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
     product = find_product(products, product_id) if products else None
     if product is not None:
         charge = _subscription_expected_charge(chat_id, product_id, quantity, product)
-        charge_txt = rp(charge)
+        _base_charge = (sell_price_for_user(product_id, quantity, chat_id)
+                        or product.get("price_per_account") or 0) * quantity
+        charge_txt = loyalty_total_text(chat_id, _base_charge)
     else:
         charge_txt = "tidak bisa dicek sekarang"
     text = ("🔁 Konfirmasi Langganan\n"
@@ -10393,14 +10518,15 @@ def show_subscription_confirm(chat_id, product_id, quantity, message=None):
             "\n"
             "Bot order ulang otomatis saat jatuh tempo, dengan email "
             "baru, dan bayar dari saldo. "
-            "Saldo kurang -> siklus dilewati, dicoba lagi siklus "
+            "Saldo kurang -&gt; siklus dilewati, dicoba lagi siklus "
             "berikutnya." % (
                 SUBSCRIPTION_LABELS.get(product_id, product_id), quantity,
                 SUBSCRIPTION_DUR_DAYS.get(product_id, "-"), charge_txt,
                 rp(get_user_balance(chat_id))))
     rows = [[("✅ Aktifkan Langganan", "sub:confirm:%s:%s" % (product_id, quantity), "success")],
             [("« Kembali", "sub:list", "primary")]]
-    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows))
+    edit_nav(chat_id, message, text, reply_markup=inline_keyboard(rows),
+             parse_mode="HTML")
 
 
 # ---------- VOTING (Sendy, 7 Des 2026) ----------
@@ -11505,23 +11631,22 @@ _LAST_WALLET_RESERVE_WARN_AT = [0]
 
 
 def _paid_price_per_account(pid, tier=None):
-    """What the buyer pays per account of this product: the flat list
-    price (one price for all users since 9 Dec 2026; tier argument
-    kept for callers and ignored). Cadangan dompet harus menutup kasus
-    terburuk: harga minimum yang mungkin dibayar = harga list, karena
-    semua diskon (Promo Setia 10%, kupon referral 15%, promo 10 pcs,
-    promo GXP Rp1.350) dan tier lama sudah dihapus."""
+    """What the buyer pays per account of this product in the worst
+    case for the wallet reserve: list price minus the maximum
+    Diskon Setia 5% (Sendy 12 Des 2026), floored per account.
+    Cadangan dompet harus menutup kasus terburuk itu (Hotmail
+    800/1206 = 66,3%, naik dari 800/1270 = 63,0% sebelum diskon
+    setia ada). Tier argument kept for callers and ignored."""
     base = tier_sell_price(pid)
     if base is None or base <= 0:
         return 0
-    return base
+    return base * 95 // 100
 
 
 def _wallet_worst_modal_paid_pair(tier=None):
     """Worst (modal, paid) product pair for the wallet reserve:
-    the largest modal/paid ratio. Since 9 Dec 2026: Hotmail
-    800/1270 = 63,0% (promo GXP Rp1.350 + promo 10 pcs + tier lama
-    dihapus; sebelumnya GXP promo 1000/1350 = 74,1%)."""
+    the largest modal/paid ratio. Since Diskon Setia 12 Dec 2026:
+    Hotmail 800/1206 = 66,3% (list 1270 minus 5%, floored)."""
     best_modal, best_paid = 0, 1
     for pid, modal in MODAL_PER_ACCOUNT.items():
         if pid == "youtube_b_35d":
@@ -12623,9 +12748,10 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, po_mode=False,
     # ada selisih antara yang dilihat pembeli dan yang ditagihkan.
     sell_each = sell_price_for_user(product_id, qty, chat_id)
     sell_total = sell_each * qty
-    # Total = yang benar-benar ditagih (sell_total; topup 7% tier
-    # lama dihapus 9 Des 2026 bersama tiernya).
-    _total_bayar = sell_total
+    # Total = yang benar-benar ditagih: harga list dikurangi Diskon
+    # Setia pembeli (12 Des 2026). YouTube B tidak ikut diskon.
+    _total_bayar = (loyalty_total_text(chat_id, sell_total)
+                    if product_id in LOYALTY_PRODUCTS else rp(sell_total))
     domain = prefs.get("domain") or "otomatis"
     password = prefs.get("password") or ""
     stock = product.get("stock") if product else 0
@@ -12641,7 +12767,7 @@ def gsuite_summary_text(chat_id, qty, dur, tipe, po_mode=False,
              "└ Password: %s" % ("••••••••••" if password else "Acak (otomatis)"),
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
-             "✦ Total Produk: %s" % rp(_total_bayar),
+             "✦ Total Produk: %s" % _total_bayar,
              "<i>◈ Akun %s aktif %s hari. Tekan %s untuk %s.</i>" % (
                  paket, dur, "Pre-Order" if po_mode else "Bayar",
                  "lanjut ke pembayaran" if po_mode else "membuat QRIS"),
@@ -12700,6 +12826,16 @@ def upsell_7d_after_delivery_text(chat_id=None):
     (880//7=125)."""
     p1 = tier_sell_price("regular_1d")
     p7 = tier_sell_price("regular_7d")
+    if chat_id is not None:
+        # Angka upsell ikut Diskon Setia pembeli (12 Des 2026),
+        # sama seperti yang akan ditagih di order berikutnya.
+        p1 = loyalty_discounted_total(chat_id, p1 * 7)
+        p7 = loyalty_discounted_total(chat_id, p7)
+        return ("Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
+                "Buat order berikutnya, coba 7 Hari: %s buat seminggu, "
+                "jatuhnya %s per hari. Beli 1 Hari 7 kali habis %s, "
+                "jadi hemat %s." % (rp(p7), rp(p7 // 7), rp(p1),
+                                    rp(p1 - p7)))
     return ("Akun kamu sudah terkirim, semoga lancar pakainya 😊\n\n"
             "Buat order berikutnya, coba 7 Hari: %s buat seminggu, "
             "jatuhnya %s per hari. Beli 1 Hari 7 kali habis %s, "
@@ -13066,7 +13202,10 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     # Total Produk dinamis (harga yang sama dengan ringkasan); Kembali
     # SATU BARIS PENUH transparan di bawah Bayar. Merah TIDAK dipakai
     # di layar ini (khusus Batalkan saja).
-    pay_total = sell_price_for_user(product_id, qty, chat_id) * qty
+    pay_total = loyalty_discounted_total(
+        chat_id, sell_price_for_user(product_id, qty, chat_id) * qty) \
+        if product_id in LOYALTY_PRODUCTS else \
+        sell_price_for_user(product_id, qty, chat_id) * qty
     # Audit mendalam kedua 7 Des 2026, R1: tombol Bayar/Pre-Order
     # menampilkan tagihan sebenarnya = sell x qty (topup 7% tier
     # lama dihapus 9 Des 2026), sama seperti baris Total Produk di
@@ -13127,9 +13266,8 @@ def hotmail_summary_text(chat_id, qty):
     product = find_product(get_products(force=False), "hotmail")
     sell_each = sell_price_for_user("hotmail", qty, chat_id)
     sell_total = sell_each * qty
-    # Total = yang benar-benar ditagih (sell_total; topup 7% tier
-    # lama dihapus 9 Des 2026).
-    _total_bayar = sell_total
+    # Total = yang benar-benar ditagih sesudah Diskon Setia.
+    _total_bayar = loyalty_total_text(chat_id, sell_total)
     stock = product.get("stock") if product else 0
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
@@ -13138,7 +13276,7 @@ def hotmail_summary_text(chat_id, qty):
              "├ Format: email:password:refresh_token:client_id",
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
-             "✦ Total Produk: %s" % rp(_total_bayar),
+             "✦ Total Produk: %s" % _total_bayar,
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
     if is_paused("hotmail"):
         lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
@@ -13210,7 +13348,8 @@ def gxp_summary_text(chat_id, qty):
     product = find_product(get_products(force=False), "gxp_gpy")
     sell_each = gxp_sell_price()
     sell_total = sell_each * qty
-    _total_bayar = sell_total
+    # Total = yang benar-benar ditagih sesudah Diskon Setia.
+    _total_bayar = loyalty_total_text(chat_id, sell_total)
     avail = product.get("available") if product else False
     lines = ["◈ Ringkasan Pesanan",
              "┌ Paket: GSuite Special (Support Payment) — Pre-Order",
@@ -13220,7 +13359,7 @@ def gxp_summary_text(chat_id, qty):
              "├ Garansi: hanya kalau akun tidak bisa login",
              "└─────────────────────",
              "✦ Harga Satuan: %s" % rp(sell_each),
-             "✦ Total Produk: %s" % rp(_total_bayar),
+             "✦ Total Produk: %s" % _total_bayar,
              "<i>PRE-ORDER: bayar dulu, akun dikirim begitu admin supplier mengirimnya. Bisa makan waktu, bukan 1-4 menit. Kalau dibatalkan admin, uang balik penuh ke dompet kamu.</i>",
              "<i>Tekan Bayar untuk membuat QRIS.</i>"]
     if is_paused("gxp_gpy"):
@@ -13352,13 +13491,18 @@ def show_payment_choice(chat_id, order, orders):
     if order.get("is_po"):
         _po_block = ("\n\nPRE-ORDER: akun belum ada, bot antrekan dulu.\n"
                      "Begitu stok kembali, akun langsung dibuat dan dikirim ke sini.")
+    _loyalty_block = ""
+    if int(order.get("loyalty_discount_pct") or 0):
+        _loyalty_block = ("✦ Total Produk: %s\n\n"
+                          % loyalty_order_total_text(order))
     text = ("✦ Pilih Cara Bayar\n"
             "\n"
             "Pesanan: %s\n"
             "Produk: %s - %s akun%s\n"
             "\n"
-            "%s%s%s%s" % (
-                order_id, order.get("product_name"), order.get("quantity"), _po_block,
+            "%s%s%s%s%s" % (
+                order_id, html.escape(str(order.get("product_name") or "")),
+                order.get("quantity"), _po_block, _loyalty_block,
                 balance_block, auto_block, manual_block, crypto_line))
     rows = []
     if balance_row:
@@ -13372,7 +13516,7 @@ def show_payment_choice(chat_id, order, orders):
         rows.append([("🪙 Crypto USDT/USDC", "pay:crypto:%s" % order_id, "primary")])
     rows.append([("❌ Batalkan", "batalkan", "danger")])
     kb = inline_keyboard(rows)
-    res = send_message(chat_id, text, reply_markup=kb)
+    res = send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
     if res.get("ok"):
         order["qris_buttons_message_id"] = (res.get("result") or {}).get("message_id")
         save_orders(orders)
@@ -14562,7 +14706,15 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     sell_each = sell_price_for_user(product_id, quantity, chat_id)
     if sell_each is None:
         sell_each = product.get("price_per_account") or 0
-    sell_total = sell_each * quantity
+    # Diskon Setia bertingkat (Sendy 12 Des 2026): base_total =
+    # harga list, sell_total/manual_total/pay_total = yang benar-
+    # benar ditagih sesudah diskon, dibekukan di order. Gerbang
+    # saldo reseller di atas tetap memakai modal_total, bukan
+    # harga jual, jadi diskon tidak meloloskan/memlokir gerbang.
+    base_total = sell_each * quantity
+    loyalty_pct = (loyalty_discount_pct(chat_id, orders)
+                   if product_id in LOYALTY_PRODUCTS else 0)
+    sell_total = _apply_loyalty_pct(base_total, loyalty_pct)
     modal_total = (product.get("price_per_account") or 0) * quantity
     # 7% topup fee (Sendy decision 29 Nov 2026) DULU ditagih ke
     # pembeli tier lama; sejak 6 Des 2026 biaya topup sudah termasuk
@@ -14589,6 +14741,9 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         "modal_each": product.get("price_per_account") or 0,
         "modal_total": (product.get("price_per_account") or 0) * quantity,
         "sell_each": sell_each, "sell_total": sell_total,
+        "base_total": base_total,
+        "loyalty_discount_pct": loyalty_pct,
+        "loyalty_discount_amount": base_total - sell_total,
         "topup_cost": topup_cost, "manual_total": net_target,
         "pay_total": pay_total, "pay_fee": pay_fee,
         "price_tier": "new",
