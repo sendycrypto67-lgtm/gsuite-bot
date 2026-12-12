@@ -6,9 +6,9 @@ Spec (approved Sendy 4 Des 2026 01:47 WIB "Setuju, pasang"; per-tier
 - Admin panel button "💰 Cadangan Dompet" (callback admin_wallet,
   admin-only) shows: users with wallet balance, total wallet, required
   reseller reserve (= jumlah ekuivalen modal terburuk tiap pengguna,
-  flat untuk semua pengguna: Hotmail 800/1206 = 66,3% (sejak 12 Des
-  2026 harga bayar terendah = list dikurangi Diskon Setia 5%:
-  1270 x 95% = 1206); dibulatkan ke
+  flat untuk semua pengguna: Hotmail 800/1143 = 70,0% (sejak 12 Des
+  2026 harga bayar terendah = list dikurangi Diskon Setia Sultan 10%:
+  1270 x 90% = 1143); dibulatkan ke
   atas per pengguna), live reseller balance,
   status cukup/kurang, and the full user list largest first.
 - Warn admin when reseller balance < required reserve, with striking
@@ -54,7 +54,7 @@ if os.path.exists(TMP_BAL):
     os.remove(TMP_BAL)
 b.USER_BALANCES_FILE = TMP_BAL
 # Mesin tier dihapus 9 Des 2026: cadangan dihitung dari harga list
-# flat (worst pair Hotmail 800/1206, Diskon Setia 5%) untuk semua pengguna.
+# flat (worst pair Hotmail 800/1143, Diskon Setia Sultan 10%) untuk semua pengguna.
 
 sent = []  # (chat_id, text, reply_markup)
 
@@ -95,46 +95,46 @@ def reset_run():
 
 
 # ============ A. reserve math (flat, Diskon Setia 12 Des 2026) ============
-# Worst pair untuk semua pengguna: Hotmail 800/1206 = 66,3%
-# (harga bayar terendah sesudah Diskon Setia 5%).
+# Worst pair untuk semua pengguna: Hotmail 800/1143 = 70,0%
+# (harga bayar terendah sesudah Diskon Setia Sultan 10%).
 check("A1: saldo 0 -> ekuivalen 0", b._wallet_modal_equivalent(0, "new") == 0)
-check("A2: 1350 -> 896 (Hotmail 800/1206, ceil)",
-      b._wallet_modal_equivalent(1350, "new") == 896)
-check("A3: 1351 -> 897 (dibulatkan ke atas)",
-      b._wallet_modal_equivalent(1351, "new") == 897)
-check("A4: worst pair baru = Hotmail (800, 1206)",
-      b._wallet_worst_modal_paid_pair("new") == (800, 1206))
+check("A2: 1350 -> 945 (Hotmail 800/1143, ceil)",
+      b._wallet_modal_equivalent(1350, "new") == 945)
+check("A3: 1351 -> 946 (dibulatkan ke atas)",
+      b._wallet_modal_equivalent(1351, "new") == 946)
+check("A4: worst pair baru = Hotmail (800, 1143)",
+      b._wallet_worst_modal_paid_pair("new") == (800, 1143))
 check("A5: worst pair lama = Hotmail juga (flat, tier diabaikan)",
-      b._wallet_worst_modal_paid_pair("old") == (800, 1206))
-check("A6: lama 1106 -> 734 (Hotmail 800/1206, ceil)",
-      b._wallet_modal_equivalent(1106, "old") == 734)
-check("A7: baru 4212 -> 2795 (ceil 4212*800/1206)",
-      b._wallet_modal_equivalent(4212, "new") == 2795)
-check("A8: lama 4212 -> 2795 (flat, sama seperti baru)",
-      b._wallet_modal_equivalent(4212, "old") == 2795)
-check("A9: entries 1350+1350 -> 1792 (896 + 896)",
-      b._wallet_reserve_required_entries([(CHAT_A, 1350), (CHAT_B, 1350)]) == 1792)
-check("A10: paid per akun terendah (Diskon Setia 5%): GXP 1510; Hotmail 1206",
-      b._paid_price_per_account("gxp_gpy", "new") == 1510
-      and b._paid_price_per_account("gxp_gpy", "old") == 1510
-      and b._paid_price_per_account("hotmail", "new") == 1206
-      and b._paid_price_per_account("hotmail", "old") == 1206)
+      b._wallet_worst_modal_paid_pair("old") == (800, 1143))
+check("A6: lama 1106 -> 775 (Hotmail 800/1143, ceil)",
+      b._wallet_modal_equivalent(1106, "old") == 775)
+check("A7: baru 4212 -> 2949 (ceil 4212*800/1143)",
+      b._wallet_modal_equivalent(4212, "new") == 2949)
+check("A8: lama 4212 -> 2949 (flat, sama seperti baru)",
+      b._wallet_modal_equivalent(4212, "old") == 2949)
+check("A9: entries 1350+1350 -> 1890 (945 + 945)",
+      b._wallet_reserve_required_entries([(CHAT_A, 1350), (CHAT_B, 1350)]) == 1890)
+check("A10: paid per akun terendah (Diskon Setia Sultan 10%): GXP 1431; Hotmail 1143",
+      b._paid_price_per_account("gxp_gpy", "new") == 1431
+      and b._paid_price_per_account("gxp_gpy", "old") == 1431
+      and b._paid_price_per_account("hotmail", "new") == 1143
+      and b._paid_price_per_account("hotmail", "old") == 1143)
 
 # ================= B. summary =================
 reset_run()
 seed_wallet({CHAT_A: 4212, CHAT_B: 4211, CHAT_C: 3785, CHAT_D: 2006})
 set_mm(83000)
 s = b.wallet_reserve_summary()
-check("B1: summary 4 pengguna, total 14214, wajib 9431 (Diskon Setia 5%)",
-      s["n_users"] == 4 and s["total"] == 14214 and s["required"] == 9431,
+check("B1: summary 4 pengguna, total 14214, wajib 9952 (Diskon Setia Sultan 10%)",
+      s["n_users"] == 4 and s["total"] == 14214 and s["required"] == 9952,
       repr(s))
 check("B2: reseller 83000 -> cukup, kurang 0",
       s["sufficient"] is True and s["shortfall"] == 0
       and s["reseller"] == 83000, repr(s))
 set_mm(5000)
 s = b.wallet_reserve_summary()
-check("B3: reseller 5000 -> kurang 4431",
-      s["sufficient"] is False and s["shortfall"] == 4431, repr(s))
+check("B3: reseller 5000 -> kurang 4952",
+      s["sufficient"] is False and s["shortfall"] == 4952, repr(s))
 # Fallback snapshot kalau API MM gagal.
 b.mm_get_account = lambda: {"ok": False, "json": {}}
 b.load_balance_snapshot = lambda: 83000
@@ -158,7 +158,7 @@ check("C1: layar tampil 1 pesan saat daftar pendek", len(sent) == 1,
 _text = sent[0][1]
 check("C2: layar berisi total, wajib, reseller, status cukup",
       "Total saldo dompet: Rp14.214" in _text
-      and "Saldo wajib reseller: Rp9.431" in _text
+      and "Saldo wajib reseller: Rp9.952" in _text
       and "Saldo reseller sekarang: Rp83.000" in _text
       and "✅ CUKUP" in _text, repr(_text))
 check("C3: daftar diurutkan dari saldo terbesar",
@@ -174,8 +174,8 @@ check("C4: tombol kembali ke panel admin ada",
 reset_run()
 set_mm(5000)
 b.show_wallet_reserve(ADMIN)
-check("C5: layar saat kurang tampil 🚨🚨 KURANG Rp4.431",
-      len(sent) == 1 and "🚨🚨 KURANG Rp4.431" in sent[0][1],
+check("C5: layar saat kurang tampil 🚨🚨 KURANG Rp4.952",
+      len(sent) == 1 and "🚨🚨 KURANG Rp4.952" in sent[0][1],
       repr(sent))
 # Kosong.
 reset_run()
@@ -215,7 +215,7 @@ b._check_wallet_reserve_warn()
 check("D1: saldo kurang -> peringatan terkirim dengan emoji mencolok",
       len(sent) == 1 and sent[0][0] == ADMIN
       and "🚨🚨 SALDO WAJIB KURANG!" in sent[0][1]
-      and "KURANG Rp4.431" in sent[0][1], repr(sent))
+      and "KURANG Rp4.952" in sent[0][1], repr(sent))
 b._check_wallet_reserve_warn()
 check("D2: peringatan kedua dalam 1 jam ditahan (throttle)",
       len(sent) == 1, repr(len(sent)))
