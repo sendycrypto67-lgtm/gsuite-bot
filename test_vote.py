@@ -15,6 +15,12 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
+# Broadcast massal sekarang antre di thread latar (12 Des 2026); di tes
+# ini antrean dijalankan sinkron supaya asersi lama tetap memeriksa
+# hasil akhir yang sama. Perilaku antrean aslinya dites di
+# test_broadcast_background.py.
+b.enqueue_broadcast = lambda label, fn: fn() or True
+
 PASS = []
 FAIL = []
 
@@ -103,7 +109,7 @@ sent = []
 tg_calls = []
 
 
-def fake_send_message(cid, text, reply_markup=None, parse_mode=None):
+def fake_send_message(cid, text, reply_markup=None, parse_mode=None, **kw):
     sent.append((cid, text, reply_markup))
     if cid == BLOCKED:
         return {"ok": False, "error_code": 403,
