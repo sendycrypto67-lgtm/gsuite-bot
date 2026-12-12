@@ -218,6 +218,11 @@ DOMAIN_CAP_FILE = os.path.join(BASE_DIR, "domain_caps.json")
 FLAGS_FILE = os.path.join(BASE_DIR, "flags.json")
 STOCK_SYNC_INTERVAL = 180  # detik, cek stok supplier tiap 3 menit
 PREFS_FILE = os.path.join(BASE_DIR, "prefs.json")
+# Tier terakhir yang sudah diketahui per pembeli (Tier Pengguna Setia,
+# Sendy 12 Des 2026): {chat_id: indeks tier}. Diinisialisasi diam-diam
+# saat startup untuk pembeli lama supaya pesan selamat naik tier hanya
+# terkirim saat benar-benar melewati ambang sesudah fitur ini live.
+LOYALTY_TIERS_FILE = os.path.join(BASE_DIR, "loyalty_tiers.json")
 STATES_FILE = os.path.join(BASE_DIR, "states.json")
 OFFSET_FILE = os.path.join(BASE_DIR, "offset.json")
 HEARTBEAT_FILE = os.path.join(BASE_DIR, "heartbeat.json")
@@ -4750,6 +4755,7 @@ def _settle_mm_success(order, data):
         return True
     fade_order_admin_msgs(order)
     save_one_order(order)
+    maybe_notify_loyalty_tier_up(order)
     log("sapuan %s: BERHASIL, %s akun terkirim" % (order["order_id"], created))
     return True
 
@@ -9215,6 +9221,7 @@ PHRASES_EN = {
     'order menuju diskon 3%': 'orders to 3% discount',
     'order menuju 5%': 'orders to 5%',
     'Diskon Setia': 'Loyalty Discount',
+    'Tier & Promo Setia': 'Loyalty Tier & Promos',
     'Level Setia': 'Loyalty Level',
     '(maksimal)': '(maximum)',
     'Saldo kurang -&gt; siklus dilewati, dicoba lagi siklus berikutnya.': 'Insufficient balance -> the cycle is skipped and retried next cycle.',
@@ -10048,19 +10055,47 @@ def sell_price_for_user(product_id, quantity, chat_id):
     return tier_sell_price(product_id)
 
 
-# ---------- DISKON SETIA BERTINGKAT (Sendy, 12 Des 2026 18:44 WIB) ----------
-# 3 order selesai berbayar -> diskon 3%, 10 order -> 5%, order lama
-# ikut dihitung (retroaktif). Diskon diterapkan di TOTAL order (bukan
-# per akun: 240 x 97% bukan integer, tapi total 10 akun 2400 -> 2328
-# persis). Modal supplier dan gerbang saldo reseller TIDAK berubah.
-# Top up saldo tidak didiskon. Admin diperlakukan sama seperti
-# pembeli (berdasarkan order selesainya sendiri).
+# ---------- TIER PENGGUNA SETIA + DISKON SETIA (Sendy, 12 Des 2026) ----------
+# Tangga final disetujui 20:11 WIB: Pemula 0-2 (0%), Perunggu 3-5
+# (3%), Perak 6-9 (3,5%), Emas 10-24 (5%), Berlian 25-49 (6%),
+# Legenda 50-99 (7%), Sultan Abadi 100+ (10%). Berdasarkan order
+# selesai berbayar, order lama ikut dihitung (retroaktif). Diskon
+# diterapkan di TOTAL order (bukan per akun). Modal supplier dan
+# gerbang saldo reseller TIDAK berubah. Top up saldo tidak didiskon.
+# Admin diperlakukan sama seperti pembeli.
 LOYALTY_PRODUCTS = {"regular_1d", "regular_3d", "regular_7d",
                     "hotmail", "gxp_gpy"}
+# (min order, emoji, nama ID, nama EN, persen diskon)
+LOYALTY_TIERS = (
+    (0, "🌱", "Pemula", "Beginner", 0),
+    (3, "🥉", "Perunggu", "Bronze", 3),
+    (6, "🥈", "Perak", "Silver", 3.5),
+    (10, "🥇", "Emas", "Gold", 5),
+    (25, "💎", "Berlian", "Diamond", 6),
+    (50, "👑", "Legenda", "Legend", 7),
+    (100, "🏆", "Sultan Abadi", "Eternal Sultan", 10),
+)
+
+
+def _loyalty_is_en(chat_id):
+    try:
+        return user_lang(chat_id) == "en"
+    except Exception:
+        return False
+
+
+def _fmt_pct(pct, en=False):
+    """3 -> '3', 3.5 -> '3,5' (ID) / '3.5' (EN). Tanpa ekor nol."""
+    try:
+        v = float(pct or 0)
+    except (TypeError, ValueError):
+        v = 0.0
+    s = ("%.1f" % v).rstrip("0").rstrip(".")
+    return s if en else s.replace(".", ",")
 
 
 def loyalty_completed_count(chat_id, orders=None):
-    """Jumlah order selesai BERBAYAR pembeli ini untuk level setia.
+    """Jumlah order selesai BERBAYAR pembeli ini untuk tier setia.
     Dihitung: status done, produk Regular/Hotmail/GSuite Special,
     nominal bayar > 0. Tidak dihitung: batal/refund/kedaluwarsa,
     giveaway (harga 0 / penanda giveaway), TopNod, order tes, top up
@@ -10087,7 +10122,7 @@ def loyalty_completed_count(chat_id, orders=None):
         if _amt is None:
             _amt = o.get("pay_total")
         try:
-            if int(_amt or 0) <= 0:
+            if float(_amt or 0) <= 0:
                 continue
         except (TypeError, ValueError):
             continue
@@ -10095,27 +10130,36 @@ def loyalty_completed_count(chat_id, orders=None):
     return n
 
 
+def loyalty_tier_index_for_count(count):
+    idx = 0
+    for i, tier in enumerate(LOYALTY_TIERS):
+        if count >= tier[0]:
+            idx = i
+    return idx
+
+
+def loyalty_tier_for_count(count):
+    return LOYALTY_TIERS[loyalty_tier_index_for_count(count)]
+
+
 def _loyalty_pct_for_count(count):
-    if count >= 10:
-        return 5
-    if count >= 3:
-        return 3
-    return 0
+    return loyalty_tier_for_count(count)[4]
 
 
 def loyalty_discount_pct(chat_id, orders=None):
-    """Persen diskon setia pembeli ini sekarang: 0, 3, atau 5."""
+    """Persen diskon setia pembeli ini sekarang (0/3/3.5/5/6/7/10)."""
     return _loyalty_pct_for_count(loyalty_completed_count(chat_id, orders))
 
 
 def _apply_loyalty_pct(base_total, pct):
-    """Total sesudah diskon pct%, dibulatkan ke rupiah terdekat
-    (setengah ke atas). Contoh preview: 2400 -> 2328 (3%) / 2280
-    (5%); 31800 -> 30846 / 30210."""
+    """Total sesudah diskon pct% (boleh desimal, mis. 3.5),
+    dibulatkan ke rupiah terdekat (setengah ke atas). Contoh:
+    2400 -> 2316 (Perak 3,5%) / 2160 (Sultan 10%)."""
     base_total = int(base_total or 0)
     if not pct or base_total <= 0:
         return base_total
-    return (base_total * (100 - pct) + 50) // 100
+    per_mille = int(round(float(pct) * 10))
+    return (base_total * (1000 - per_mille) + 500) // 1000
 
 
 def loyalty_discounted_total(chat_id, base_total, orders=None):
@@ -10124,41 +10168,326 @@ def loyalty_discounted_total(chat_id, base_total, orders=None):
                               loyalty_discount_pct(chat_id, orders))
 
 
+def _tier_label(tier, en=False):
+    return "%s %s" % (tier[1], tier[3] if en else tier[2])
+
+
 def loyalty_total_text(chat_id, base_total, orders=None):
-    """Teks total untuk layar order/pembayaran (HTML): harga lama
-    dicoret + harga diskon + label, persis preview Sendy:
-    <s>Rp2.400</s> <b>Rp2.328</b> (Diskon Setia 3%).
+    """Teks total layar order/pembayaran (HTML): harga lama dicoret
+    + harga diskon + label tier, contoh preview:
+    <s>Rp2.400</s> <b>Rp2.316</b> (🥈 Perak · Diskon Setia 3,5%).
     Tanpa diskon: harga biasa saja."""
-    pct = loyalty_discount_pct(chat_id, orders)
+    count = loyalty_completed_count(chat_id, orders)
+    tier = loyalty_tier_for_count(count)
+    pct = tier[4]
     if not pct:
         return rp(base_total)
-    return "<s>%s</s> <b>%s</b> (Diskon Setia %d%%)" % (
-        rp(base_total), rp(_apply_loyalty_pct(base_total, pct)), pct)
+    en = _loyalty_is_en(chat_id)
+    return "<s>%s</s> <b>%s</b> (%s · %s %s%%)" % (
+        rp(base_total), rp(_apply_loyalty_pct(base_total, pct)),
+        _tier_label(tier, en),
+        "Loyalty Discount" if en else "Diskon Setia",
+        _fmt_pct(pct, en))
 
 
 def loyalty_order_total_text(order):
     """Teks total dari order yang sudah dibuat (field base_total +
-    loyalty_discount_pct yang dibekukan saat order dibuat). Order
-    lama tanpa field itu tampil total biasa."""
+    loyalty_discount_pct yang dibekukan saat order dibuat, boleh
+    desimal). Label tier diturunkan dari persen beku itu. Order lama
+    tanpa field tampil total biasa."""
     base = order.get("base_total")
-    pct = int(order.get("loyalty_discount_pct") or 0)
+    try:
+        pct = float(order.get("loyalty_discount_pct") or 0)
+    except (TypeError, ValueError):
+        pct = 0.0
     total = order.get("manual_total") or order.get("sell_total") or 0
     if not pct or not base or int(base) == int(total):
         return rp(total)
-    return "<s>%s</s> <b>%s</b> (Diskon Setia %d%%)" % (
-        rp(base), rp(total), pct)
+    en = _loyalty_is_en(order.get("buyer_chat_id"))
+    tier = None
+    for t in LOYALTY_TIERS:
+        if float(t[4]) == pct:
+            tier = t
+    label = (_tier_label(tier, en) + " · ") if tier else ""
+    return "<s>%s</s> <b>%s</b> (%s%s %s%%)" % (
+        rp(base), rp(total), label,
+        "Loyalty Discount" if en else "Diskon Setia",
+        _fmt_pct(pct, en))
+
+
+def _loyalty_progress_bar(count, next_min):
+    """Bar progres 20 blok: terisi sebanding count/next_min
+    (1/3 -> 7 blok, 7/10 -> 14, 10/25 -> 8, sesuai preview)."""
+    if not next_min:
+        return "█" * 20
+    filled = int(round(20.0 * min(count, next_min) / next_min))
+    filled = max(0, min(20, filled))
+    return "█" * filled + "░" * (20 - filled)
+
+
+def loyalty_home_lines(chat_id, orders=None):
+    """Baris tier di beranda, di bawah sapaan (preview Sendy)."""
+    count = loyalty_completed_count(chat_id, orders)
+    idx = loyalty_tier_index_for_count(count)
+    tier = LOYALTY_TIERS[idx]
+    en = _loyalty_is_en(chat_id)
+    if idx >= len(LOYALTY_TIERS) - 1:
+        if en:
+            return ["%s Tier · %s%% discount active · highest level 👑"
+                    % (_tier_label(tier, True), _fmt_pct(tier[4], True))]
+        return ["%s Tier %s · diskon %s%% aktif · level tertinggi 👑"
+                % (tier[1], tier[2], _fmt_pct(tier[4]))]
+    nxt = LOYALTY_TIERS[idx + 1]
+    bar = _loyalty_progress_bar(count, nxt[0])
+    if en:
+        if tier[4]:
+            line = ("%s Tier · %s%% discount active · %d/%d orders to %s"
+                    % (_tier_label(tier, True), _fmt_pct(tier[4], True),
+                       count, nxt[0], _tier_label(nxt, True)))
+        else:
+            line = ("%s Tier · %d/%d orders to %s"
+                    % (_tier_label(tier, True), count, nxt[0],
+                       _tier_label(nxt, True)))
+    else:
+        if tier[4]:
+            line = ("%s Tier %s · diskon %s%% aktif · %d/%d order menuju %s"
+                    % (tier[1], tier[2], _fmt_pct(tier[4]),
+                       count, nxt[0], _tier_label(nxt)))
+        else:
+            line = ("%s Tier %s · %d/%d order menuju %s"
+                    % (tier[1], tier[2], count, nxt[0], _tier_label(nxt)))
+    return [line, bar]
 
 
 def loyalty_status_line(chat_id, orders=None):
-    """Baris status Diskon Setia untuk menu Akun Saya (preview
-    Sendy 12 Des 2026)."""
+    """Blok status tier untuk menu Akun Saya (preview Sendy
+    12 Des 2026 20:11 WIB)."""
     count = loyalty_completed_count(chat_id, orders)
-    pct = _loyalty_pct_for_count(count)
-    if pct >= 5:
-        return "🏅 Level Setia: 5% (maksimal)"
-    if pct >= 3:
-        return "🏅 Level Setia: 3%% (%d/10 order menuju 5%%)" % count
-    return "🏅 Diskon Setia: %d/3 order menuju diskon 3%%" % count
+    idx = loyalty_tier_index_for_count(count)
+    tier = LOYALTY_TIERS[idx]
+    en = _loyalty_is_en(chat_id)
+    if idx >= len(LOYALTY_TIERS) - 1:
+        if en:
+            return ("🏅 Your Tier: %s\n"
+                    "Active discount: %s%% on all orders\n"
+                    "%d completed orders. You are our most loyal "
+                    "customer of all time! 👑"
+                    % (_tier_label(tier, True), _fmt_pct(tier[4], True),
+                       count))
+        return ("🏅 Tier Kamu: %s\n"
+                "Diskon aktif: %s%% di semua order\n"
+                "%d order selesai. Kamu pelanggan paling setia "
+                "sepanjang masa! 👑"
+                % (_tier_label(tier), _fmt_pct(tier[4]), count))
+    nxt = LOYALTY_TIERS[idx + 1]
+    bar = _loyalty_progress_bar(count, nxt[0])
+    if en:
+        if tier[4]:
+            head = "Active discount: %s%% on all orders" % _fmt_pct(tier[4], True)
+        else:
+            head = "Discount not active yet"
+        return ("🏅 Your Tier: %s\n%s\n"
+                "Progress: %d/%d orders to %s (%s%% discount)\n%s"
+                % (_tier_label(tier, True), head, count, nxt[0],
+                   _tier_label(nxt, True), _fmt_pct(nxt[4], True), bar))
+    if tier[4]:
+        head = "Diskon aktif: %s%% di semua order" % _fmt_pct(tier[4])
+    else:
+        head = "Diskon belum aktif"
+    return ("🏅 Tier Kamu: %s\n%s\n"
+            "Progres: %d/%d order menuju %s (diskon %s%%)\n%s"
+            % (_tier_label(tier), head, count, nxt[0],
+               _tier_label(nxt), _fmt_pct(nxt[4]), bar))
+
+
+def loyalty_tier_counts(orders=None):
+    """Jumlah pengguna per tier untuk panel admin (Sendy 12 Des 2026
+    20:12 WIB): dihitung dari order selesai berbayar yang sama,
+    retroaktif. Pengguna yang pernah muncul di orders (pembeli apa
+    pun) masuk hitungan; yang belum pernah order tidak dihitung.
+    Balik list sejajar LOYALTY_TIERS."""
+    if orders is None:
+        orders = load_orders()
+    buyers = []
+    seen = set()
+    for o in orders or []:
+        if not isinstance(o, dict):
+            continue
+        cid = o.get("buyer_chat_id")
+        if cid is None or str(cid) in seen:
+            continue
+        seen.add(str(cid))
+        buyers.append(cid)
+    counts = [0] * len(LOYALTY_TIERS)
+    for cid in buyers:
+        counts[loyalty_tier_index_for_count(
+            loyalty_completed_count(cid, orders))] += 1
+    return counts
+
+
+def loyalty_tier_counts_text(orders=None):
+    counts = loyalty_tier_counts(orders)
+    lines = ["🏅 Pengguna per Tier Setia:"]
+    for tier, n in zip(LOYALTY_TIERS, counts):
+        lines.append("%s %s: %s" % (tier[1], tier[2], fmt_n(n)))
+    return "\n".join(lines)
+
+
+# ----- Pesan selamat naik tier: sekali, tanpa spam pembeli lama -----
+# State tier terakhir per pembeli di loyalty_tiers.json. Saat startup
+# (init_loyalty_tier_state) semua pembeli yang sudah ada dicatat
+# diam-diam pada tier mereka sekarang, jadi pembeli lama yang sudah
+# tinggi TIDAK menerima pesan selamat. Sesudah itu, order selesai
+# yang menaikkan tier melewati state memicu tepat satu pesan; state
+# disimpan SEBELUM kirim supaya penyelesaian yang sama / crash tidak
+# mengirim dobel.
+
+def _load_loyalty_tier_state():
+    data = _load_json(LOYALTY_TIERS_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _save_loyalty_tier_state(state):
+    _save_json(LOYALTY_TIERS_FILE, state)
+    try:
+        _save_json(LOYALTY_TIERS_FILE + ".bak", state)
+    except Exception:
+        pass
+
+
+def init_loyalty_tier_state(orders=None):
+    """Inisialisasi diam-diam state tier untuk pembeli yang sudah ada
+    (dipanggil saat startup). Hanya menambah yang belum tercatat;
+    tidak pernah mengirim pesan."""
+    if orders is None:
+        orders = load_orders()
+    with DATA_LOCK:
+        state = _load_loyalty_tier_state()
+        changed = False
+        seen = set()
+        for o in orders or []:
+            if not isinstance(o, dict):
+                continue
+            cid = o.get("buyer_chat_id")
+            if cid is None or str(cid) in seen:
+                continue
+            seen.add(str(cid))
+            if str(cid) not in state:
+                state[str(cid)] = loyalty_tier_index_for_count(
+                    loyalty_completed_count(cid, orders))
+                changed = True
+        if changed:
+            _save_loyalty_tier_state(state)
+    return state
+
+
+def maybe_notify_loyalty_tier_up(order, orders=None):
+    """Dipanggil sesudah order selesai + tersimpan. Kirim pesan
+    selamat tepat sekali saat tier pembeli naik melewati state
+    tercatat. Pembeli yang belum tercatat (baru sesudah startup)
+    dicatat diam-diam pada tier sekarang. Balik True kalau pesan
+    dikirim."""
+    try:
+        chat_id = order.get("buyer_chat_id")
+        if chat_id is None:
+            return False
+        if orders is None:
+            orders = load_orders()
+        count = loyalty_completed_count(chat_id, orders)
+        idx = loyalty_tier_index_for_count(count)
+        with DATA_LOCK:
+            state = _load_loyalty_tier_state()
+            prev = state.get(str(chat_id))
+            if prev is None:
+                state[str(chat_id)] = idx
+                _save_loyalty_tier_state(state)
+                return False
+            try:
+                prev = int(prev)
+            except (TypeError, ValueError):
+                prev = idx
+            if idx <= prev:
+                if idx != prev:
+                    state[str(chat_id)] = idx
+                    _save_loyalty_tier_state(state)
+                return False
+            state[str(chat_id)] = idx
+            _save_loyalty_tier_state(state)
+        tier = LOYALTY_TIERS[idx]
+        en = _loyalty_is_en(chat_id)
+        if en:
+            text = ("🎉 Congratulations! You reached the %s tier, "
+                    "your %s%% discount is now active on all your orders!"
+                    % (_tier_label(tier, True), _fmt_pct(tier[4], True)))
+        else:
+            text = ("🎉 Selamat! Kamu naik ke tier %s, diskon %s%% "
+                    "sekarang aktif di semua order kamu!"
+                    % (_tier_label(tier), _fmt_pct(tier[4])))
+        send_message(chat_id, text)
+        return True
+    except Exception as e:
+        log("pesan naik tier gagal: %s" % e)
+        return False
+
+
+LOYALTY_INFO_TEXT_ID = (
+    "🏅 <b>TIER PENGGUNA SETIA</b> 🏅\n"
+    "\n"
+    "Makin sering kamu order, makin besar diskonnya. Otomatis aktif, tanpa kode voucher! 🎉\n"
+    "\n"
+    "🌱 <b>Pemula</b> — 0-2 order selesai\n"
+    "🥉 <b>Perunggu</b> — 3-5 order selesai · diskon <b>3%</b>\n"
+    "🥈 <b>Perak</b> — 6-9 order selesai · diskon <b>3,5%</b>\n"
+    "🥇 <b>Emas</b> — 10-24 order selesai · diskon <b>5%</b>\n"
+    "💎 <b>Berlian</b> — 25-49 order selesai · diskon <b>6%</b>\n"
+    "👑 <b>Legenda</b> — 50-99 order selesai · diskon <b>7%</b>\n"
+    "🏆 <b>Sultan Abadi</b> — 100+ order selesai · diskon <b>10%</b>\n"
+    "\n"
+    "📌 <b>Cara kerjanya:</b>\n"
+    "• Yang dihitung order yang sudah selesai dan terbayar. Order lama kamu ikut dihitung!\n"
+    "• Diskon langsung kepotong otomatis tiap order, termasuk Pre-Order dan Langganan.\n"
+    "• Top up saldo tidak ikut didiskon.\n"
+    "• Cek tier dan progres kamu kapan saja di menu <b>Akun Saya</b>.\n"
+    "\n"
+    "🎁 <b>Promo lain yang lagi jalan:</b>\n"
+    "• Giveaway harian jam 20:00 WIB, hadiah 10 akun Regular 1 Hari gratis untuk pembeli beruntung hari itu!\n"
+    "\n"
+    "Makin setia, makin hemat. Yuk naik tier! 🚀")
+
+LOYALTY_INFO_TEXT_EN = (
+    "🏅 <b>LOYAL CUSTOMER TIERS</b> 🏅\n"
+    "\n"
+    "The more often you order, the bigger your discount. It activates automatically, no voucher code needed! 🎉\n"
+    "\n"
+    "🌱 <b>Beginner</b> — 0-2 completed orders\n"
+    "🥉 <b>Bronze</b> — 3-5 completed orders · <b>3%</b> discount\n"
+    "🥈 <b>Silver</b> — 6-9 completed orders · <b>3.5%</b> discount\n"
+    "🥇 <b>Gold</b> — 10-24 completed orders · <b>5%</b> discount\n"
+    "💎 <b>Diamond</b> — 25-49 completed orders · <b>6%</b> discount\n"
+    "👑 <b>Legend</b> — 50-99 completed orders · <b>7%</b> discount\n"
+    "🏆 <b>Eternal Sultan</b> — 100+ completed orders · <b>10%</b> discount\n"
+    "\n"
+    "📌 <b>How it works:</b>\n"
+    "• Completed, paid orders count. Your past orders count too!\n"
+    "• The discount is deducted automatically on every order, including Pre-Orders and Subscriptions.\n"
+    "• Balance top-ups are not discounted.\n"
+    "• Check your tier and progress anytime in the <b>My Account</b> menu.\n"
+    "\n"
+    "🎁 <b>Other running promos:</b>\n"
+    "• Daily giveaway at 20:00 WIB, a prize of 10 free Regular 1 Day accounts for that day's lucky buyer!\n"
+    "\n"
+    "The more loyal, the more you save. Level up your tier! 🚀")
+
+
+def show_loyalty_info(chat_id, message=None):
+    """Halaman Tier & Promo Setia di menu Info (Sendy 12 Des 2026)."""
+    en = _loyalty_is_en(chat_id)
+    edit_nav(chat_id, message,
+             LOYALTY_INFO_TEXT_EN if en else LOYALTY_INFO_TEXT_ID,
+             parse_mode="HTML",
+             reply_markup=inline_keyboard([
+                 [("« Kembali", "info", "primary")],
+             ]))
 
 
 def bot_stats():
@@ -10256,9 +10585,11 @@ def welcome_text(chat_id, username, products):
         or username or t(chat_id, "you"))
     lines = [t(chat_id, "welcome_hello", name=first),
              t(chat_id, "welcome_balance",
-               balance=rp(get_user_balance(chat_id))),
-             "",
-             t(chat_id, "welcome_stock_head")]
+               balance=rp(get_user_balance(chat_id)))]
+    # Tier Pengguna Setia (Sendy 12 Des 2026): lencana + progres
+    # tepat di bawah sapaan.
+    lines += loyalty_home_lines(chat_id)
+    lines += ["", t(chat_id, "welcome_stock_head")]
     if reg1 or reg3 or reg7:
         # Label Regular (Sendy 5 Des 2026): "Regular 1 HARI" dst;
         # mode EN: Regular 1 DAY / 3 DAYS / 7 DAYS.
@@ -11235,6 +11566,7 @@ def show_info(chat_id, username, message=None):
                 fmt_n(n_created), fmt_n(n_hotmail), format_uptime()))
     edit_nav(chat_id, message, text, parse_mode="HTML", reply_markup=inline_keyboard([
         [("◈ Profil", "profil", "primary")],
+        [("🏅 Tier & Promo Setia", "loyalty_info", "primary")],
         # S&K pindah ke dalam Info (perapihan beranda, Sendy 7 Des 2026
         # 22:00 WIB): tombol S&K tidak lagi di beranda.
         [("📄 Syarat & Ketentuan", "sk", "primary")],
@@ -11259,12 +11591,15 @@ def show_profil(chat_id, username, message=None):
             "├ Username: %s\n"
             "├ Total Transaksi: %s\n"
             "├ Saldo: %s\n"
-            "└ Tier: Bronze\n"
+            "└ Tier: %s\n"
             "\n"
             "🛒 Akun dibeli: %s\n"
             "📅 %s" % (
                 chat_id, ("@" + username) if username else "-",
-                rp(total), rp(get_user_balance(chat_id)), akun,
+                rp(total), rp(get_user_balance(chat_id)),
+                _tier_label(loyalty_tier_for_count(
+                    loyalty_completed_count(chat_id)),
+                    _loyalty_is_en(chat_id)), akun,
                 wib_str("%d %b %Y, %H:%M")))
     edit_nav(chat_id, message, text, reply_markup=inline_keyboard([
         [("« Kembali", "info", "primary")],
@@ -11398,7 +11733,12 @@ def show_stock(chat_id, message=None):
 
 
 def show_admin_panel(chat_id):
-    """Panel admin (/admin): saldo reseller, stok live, pesanan pending."""
+    """Panel admin (/admin): saldo reseller, stok live, pesanan pending.
+    Khusus admin: pembeli biasa tidak melihat panel ini (termasuk
+    ringkasan pengguna per tier setia)."""
+    if ADMIN_CHAT_ID and chat_id != ADMIN_CHAT_ID:
+        send_message(chat_id, "Panel ini khusus admin.")
+        return
     res = mm_get_account()
     if res.get("ok"):
         data = (res.get("json") or {}).get("data") or {}
@@ -11459,6 +11799,9 @@ def show_admin_panel(chat_id):
                 len(pending), manual_status, _prov_name, n_users))
     _ch = get_channel_id()
     text += "\nChannel toko: %s" % _ch
+    # Pengguna per tier setia (Sendy 12 Des 2026 20:12 WIB), khusus
+    # panel admin, dihitung retroaktif dari order selesai berbayar.
+    text += "\n\n" + loyalty_tier_counts_text(orders)
     send_message(chat_id, text, reply_markup=inline_keyboard([
         [("👥 Pengguna", "users"), ("📋 Pesanan Pending", "admin_pending")],
         [("💰 Cadangan Dompet", "admin_wallet"), ("📈 Keuntungan Bersih", "admin_profit")],
@@ -11633,20 +11976,21 @@ _LAST_WALLET_RESERVE_WARN_AT = [0]
 def _paid_price_per_account(pid, tier=None):
     """What the buyer pays per account of this product in the worst
     case for the wallet reserve: list price minus the maximum
-    Diskon Setia 5% (Sendy 12 Des 2026), floored per account.
-    Cadangan dompet harus menutup kasus terburuk itu (Hotmail
-    800/1206 = 66,3%, naik dari 800/1270 = 63,0% sebelum diskon
-    setia ada). Tier argument kept for callers and ignored."""
+    Diskon Setia 10% (Sultan Abadi, Sendy 12 Des 2026), floored per
+    account. Cadangan dompet harus menutup kasus terburuk itu
+    (Hotmail 800/1143 = 70,0%). Tier argument kept for callers and
+    ignored."""
     base = tier_sell_price(pid)
     if base is None or base <= 0:
         return 0
-    return base * 95 // 100
+    return base * 90 // 100
 
 
 def _wallet_worst_modal_paid_pair(tier=None):
     """Worst (modal, paid) product pair for the wallet reserve:
-    the largest modal/paid ratio. Since Diskon Setia 12 Dec 2026:
-    Hotmail 800/1206 = 66,3% (list 1270 minus 5%, floored)."""
+    the largest modal/paid ratio. Since Tier Sultan Abadi 10%
+    (12 Dec 2026): Hotmail 800/1143 = 70,0% (list 1270 minus 10%,
+    floored)."""
     best_modal, best_paid = 0, 1
     for pid, modal in MODAL_PER_ACCOUNT.items():
         if pid == "youtube_b_35d":
@@ -13492,7 +13836,7 @@ def show_payment_choice(chat_id, order, orders):
         _po_block = ("\n\nPRE-ORDER: akun belum ada, bot antrekan dulu.\n"
                      "Begitu stok kembali, akun langsung dibuat dan dikirim ke sini.")
     _loyalty_block = ""
-    if int(order.get("loyalty_discount_pct") or 0):
+    if float(order.get("loyalty_discount_pct") or 0):
         _loyalty_block = ("✦ Total Produk: %s\n\n"
                           % loyalty_order_total_text(order))
     text = ("✦ Pilih Cara Bayar\n"
@@ -15089,6 +15433,7 @@ def delivery_failed_resend_once():
             _set_order_done(o)
             o["delivery_failed_notified"] = False
             save_one_order(o)
+            maybe_notify_loyalty_tier_up(o)
             log("kirim ulang akun %s berhasil, order done" % o["order_id"])
             continue
         if tries >= DELIVERY_RESEND_MAX:
@@ -16005,6 +16350,7 @@ def _fulfill_paid_order_inner(order_id, source):
     # Order selesai: pudarkan pesan admin per-order biar chat tidak numpuk.
     fade_order_admin_msgs(order)
     save_one_order(order)
+    maybe_notify_loyalty_tier_up(order)
     return True
 
 
@@ -16055,6 +16401,7 @@ def admin_confirm(order_id, admin_chat_id, button_message_id=None):
             _set_order_done(order)
             order["delivery_parked"] = False
             save_one_order(order)
+            maybe_notify_loyalty_tier_up(order)
             send_message(admin_chat_id,
                          "✅ Akun order %s berhasil dikirim ulang ke pembeli." % order_id)
         else:
@@ -16548,6 +16895,9 @@ def handle_callback(query):
         return
     if data == "info":
         show_info(chat_id, username, message=msg)
+        return
+    if data == "loyalty_info":
+        show_loyalty_info(chat_id, message=msg)
         return
     if data == "giveaway":
         show_giveaway(chat_id, message=msg)
@@ -17743,6 +18093,12 @@ def main():
         ADMIN_CHAT_ID, "ADA" if MM_API_KEY else "KOSONG"))
     # Worker fulfill (T8): poll/retry/reconcile hanya mengantrekan,
     # worker yang memanggil MM (bisa 600 detik) tanpa menahan poll.
+    # Tier Pengguna Setia: catat tier pembeli lama diam-diam supaya
+    # pesan selamat naik tier tidak membanjiri mereka saat deploy.
+    try:
+        init_loyalty_tier_state()
+    except Exception as e:
+        log("init state tier setia gagal: %s" % e)
     _start_fulfill_worker()
     log("fulfill worker jalan (antrean)")
     # Heartbeat dari thread terpisah (S6): tetap maju walau loop utama
