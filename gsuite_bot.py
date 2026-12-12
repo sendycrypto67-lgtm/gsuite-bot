@@ -9142,6 +9142,9 @@ PHRASES_EN = {
     '✦ Bayar •': '✦ Pay •',
     '❌ DITOLAK': '❌ REJECTED',
     '(Halaman': '(Page',
+    '⏭️ Halaman Berikutnya': '⏭️ Next Page',
+    '⏮️ Halaman Sebelumnya': '⏮️ Previous Page',
+    'Halaman': 'Page',
     '(dijeda)': '(paused)',
     'Batalkan': 'Cancel',
     'Desember': 'December',
@@ -12119,10 +12122,14 @@ def wallet_reserve_summary():
                          if reseller is not None and reseller < required else 0}
 
 
-def show_wallet_reserve(chat_id):
+WALLET_RESERVE_PAGE_SIZE = 20
+
+
+def show_wallet_reserve(chat_id, page=1, message_id=None):
     """Layar admin: semua saldo dompet pembeli + saldo wajib reseller.
-    Daftar diurutkan dari saldo terbesar; pesan dipecah kalau panjang
-    (maks ~3500 karakter per pesan)."""
+    Daftar diurutkan dari saldo terbesar, 20 pengguna per halaman
+    (Sendy, 13 Des 2026); ringkasan saldo tampil di semua halaman.
+    Pindah halaman mengedit pesan yang sama bila message_id ada."""
     s = wallet_reserve_summary()
     users = load_users()
     if s["reseller"] is None:
@@ -12149,14 +12156,23 @@ def show_wallet_reserve(chat_id):
                 s["n_users"], rp(s["total"]), rp(s["required"]),
                 rp(s.get("po_committed") or 0),
                 res_line, status))
-    if not s["entries"]:
-        send_message(chat_id, head + "\n\nBelum ada pengguna yang punya saldo dompet.",
-                     reply_markup=inline_keyboard([
-                         [("← Kembali ke Panel Admin", "admin_panel")]]))
-        return
-    lines = [head, ""]
     ordered = sorted(s["entries"], key=lambda kv: kv[1], reverse=True)
-    for i, (cid, bal) in enumerate(ordered, 1):
+    pages = max(1, (len(ordered) + WALLET_RESERVE_PAGE_SIZE - 1)
+                // WALLET_RESERVE_PAGE_SIZE)
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    page = min(max(1, page), pages)
+    lines = [head, ""]
+    if pages > 1:
+        lines.append("Halaman %s dari %s" % (page, pages))
+        lines.append("")
+    if not ordered:
+        lines.append("Belum ada pengguna yang punya saldo dompet.")
+    start = (page - 1) * WALLET_RESERVE_PAGE_SIZE
+    for i, (cid, bal) in enumerate(
+            ordered[start:start + WALLET_RESERVE_PAGE_SIZE], start + 1):
         u = users.get(str(cid)) or users.get(cid) or {}
         if u.get("username"):
             label = "@" + u["username"]
@@ -12165,23 +12181,23 @@ def show_wallet_reserve(chat_id):
         else:
             label = "chat %s" % cid
         lines.append("%s. %s — %s" % (i, label, rp(bal)))
-    # Pecah jadi beberapa pesan supaya tidak melebihi batas Telegram.
-    msgs = []
-    cur = ""
-    for ln in lines:
-        if len(cur) + len(ln) + 1 > 3500 and cur:
-            msgs.append(cur)
-            cur = ln
-        else:
-            cur = (cur + "\n" + ln) if cur else ln
-    if cur:
-        msgs.append(cur)
-    for idx, m in enumerate(msgs):
-        if idx == len(msgs) - 1:
-            send_message(chat_id, m, reply_markup=inline_keyboard([
-                [("← Kembali ke Panel Admin", "admin_panel")]]))
-        else:
-            send_message(chat_id, m)
+    rows = []
+    if pages > 1:
+        nav = []
+        if page > 1:
+            nav.append(("⏮️ Halaman Sebelumnya",
+                        "admin_wallet:%s" % (page - 1)))
+        if page < pages:
+            nav.append(("⏭️ Halaman Berikutnya",
+                        "admin_wallet:%s" % (page + 1)))
+        rows.append(nav)
+    rows.append([("← Kembali ke Panel Admin", "admin_panel")])
+    text = "\n".join(lines)
+    if message_id:
+        edit_message(chat_id, message_id, text,
+                     reply_markup=inline_keyboard(rows))
+    else:
+        send_message(chat_id, text, reply_markup=inline_keyboard(rows))
 
 
 PROFIT_PRODUCT_LABELS = {
@@ -17033,11 +17049,18 @@ def handle_callback(query):
             return
         admin_pending(chat_id)
         return
-    if data == "admin_wallet":
+    if data == "admin_wallet" or data.startswith("admin_wallet:"):
         if not _is_admin_callback(query):
             send_message(chat_id, "Hanya admin yang bisa lihat cadangan dompet.")
             return
-        show_wallet_reserve(chat_id)
+        _page = 1
+        if ":" in data:
+            try:
+                _page = int(data.split(":", 1)[1])
+            except ValueError:
+                _page = 1
+        show_wallet_reserve(chat_id, page=_page,
+                            message_id=message_id if ":" in data else None)
         return
     if data == "admin_profit":
         if not _is_admin_callback(query):
