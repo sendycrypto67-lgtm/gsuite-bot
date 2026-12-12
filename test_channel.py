@@ -181,7 +181,7 @@ multipart_calls = []
 urlopen_calls = []
 
 
-def fake_send_message(cid, text, reply_markup=None, parse_mode=None):
+def fake_send_message(cid, text, reply_markup=None, parse_mode=None, **kw):
     sent.append((cid, text, reply_markup))
     if cid == BLOCKED:
         return {"ok": False, "error_code": 403,
