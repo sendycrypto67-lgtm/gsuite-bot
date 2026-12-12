@@ -140,7 +140,7 @@ def install_stubs(orders, stock1d=9):
     b.load_balance_snapshot = lambda: 1000000
     b.mm_get_account = lambda: {"ok": True,
                                 "json": {"data": {"balance": 1000000}}}
-    b.send_message = lambda cid, text, reply_markup=None, parse_mode=None: (
+    b.send_message = lambda cid, text, reply_markup=None, parse_mode=None, **kw: (
         sent.append((cid, text, reply_markup)) or {"ok": True,
                                                    "result": {"message_id": len(sent)}})
     b.edit_nav = lambda cid, message, text, reply_markup=None, parse_mode=None, **kw: (
