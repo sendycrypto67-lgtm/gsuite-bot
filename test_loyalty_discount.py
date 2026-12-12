@@ -44,7 +44,7 @@ _PIN_ATTRS = [
     "KARUHUN_PROVIDER_FILE", "PERIOD_REPORT_FILE", "OFFSET_FILE",
     "HEARTBEAT_FILE", "MORNING_STATE_FILE", "BROADCAST_PENDING_FILE",
     "RESTOCK_BROADCAST_STATE_FILE", "KARUHUN_RECONCILE_FILE",
-    "_REPEAT_FAIL_ALERT_FILE",
+    "_REPEAT_FAIL_ALERT_FILE", "LOYALTY_TIERS_FILE",
 ]
 for _attr in _PIN_ATTRS:
     if hasattr(b, _attr):
@@ -63,7 +63,7 @@ b._LANG_CACHE.update({"path": None, "mtime": None, "map": {}})
 
 USER2 = 710002   # 2 order selesai
 USER3 = 710003   # 3 order selesai -> 3%
-USER9 = 710009   # 9 order selesai -> 3%
+USER9 = 710009   # 9 order selesai -> Perak 3,5%
 USER10 = 710010  # 10 order selesai -> 5%
 EN_USER = 710020
 
@@ -163,7 +163,7 @@ def base_orders():
 seed_orders(base_orders())
 check("D1 2 order selesai -> 0%", b.loyalty_discount_pct(USER2) == 0)
 check("D2 3 order selesai -> 3%", b.loyalty_discount_pct(USER3) == 3)
-check("D3 9 order selesai -> 3%", b.loyalty_discount_pct(USER9) == 3)
+check("D3 9 order selesai -> Perak 3,5%", b.loyalty_discount_pct(USER9) == 3.5)
 check("D4 10 order selesai -> 5%", b.loyalty_discount_pct(USER10) == 5)
 check("D5 pengguna baru -> 0%", b.loyalty_discount_pct(799999) == 0)
 
@@ -202,24 +202,31 @@ for _base, _e3, _e5 in ((2400, 2328, 2280), (12000, 11640, 11400),
           and b.loyalty_discounted_total(USER2, _base) == _base)
 check("D9 teks coret persis preview",
       b.loyalty_total_text(USER3, 2400)
-      == "<s>Rp2.400</s> <b>Rp2.328</b> (Diskon Setia 3%)"
+      == "<s>Rp2.400</s> <b>Rp2.328</b> (🥉 Perunggu · Diskon Setia 3%)"
       and b.loyalty_total_text(USER10, 2400)
-      == "<s>Rp2.400</s> <b>Rp2.280</b> (Diskon Setia 5%)"
+      == "<s>Rp2.400</s> <b>Rp2.280</b> (🥇 Emas · Diskon Setia 5%)"
       and b.loyalty_total_text(USER2, 2400) == "Rp2.400")
 
 # ---------- 4. status Akun Saya ----------
-check("D10 status belum dapat: 2/3 menuju 3%",
+check("D10 status Pemula: belum aktif, 2/3 menuju Perunggu",
       b.loyalty_status_line(USER2)
-      == "🏅 Diskon Setia: 2/3 order menuju diskon 3%")
-check("D11 status level 3%: 9/10 menuju 5%",
+      == "🏅 Tier Kamu: 🌱 Pemula\nDiskon belum aktif\n"
+         "Progres: 2/3 order menuju 🥉 Perunggu (diskon 3%)\n"
+         + "█" * 13 + "░" * 7)
+check("D11 status Perak 3,5%: 9/10 menuju Emas",
       b.loyalty_status_line(USER9)
-      == "🏅 Level Setia: 3% (9/10 order menuju 5%)")
-check("D12 status level 5% maksimal",
-      b.loyalty_status_line(USER10) == "🏅 Level Setia: 5% (maksimal)")
+      == "🏅 Tier Kamu: 🥈 Perak\nDiskon aktif: 3,5% di semua order\n"
+         "Progres: 9/10 order menuju 🥇 Emas (diskon 5%)\n"
+         + "█" * 18 + "░" * 2)
+check("D12 status Emas 5%: 10/25 menuju Berlian",
+      b.loyalty_status_line(USER10)
+      == "🏅 Tier Kamu: 🥇 Emas\nDiskon aktif: 5% di semua order\n"
+         "Progres: 10/25 order menuju 💎 Berlian (diskon 6%)\n"
+         + "█" * 8 + "░" * 12)
 edits.clear()
 b.show_account(USER9)
 check("D13 layar Akun Saya memuat baris status, tombol tidak berubah",
-      "🏅 Level Setia: 3% (9/10 order menuju 5%)" in edits[-1][1]
+      "🏅 Tier Kamu: 🥈 Perak" in edits[-1][1]
       and [btn.get("callback_data") for row in edits[-1][2]["inline_keyboard"] for btn in row]
       == ["riwayat", "testimoni", "stock", "menu"],
       repr(edits[-1]))
@@ -229,19 +236,19 @@ edits.clear()
 b.show_gsuite_order(USER3, qty=10, dur="1", tipe="urut")
 _btns = [btn for row in edits[-1][2]["inline_keyboard"] for btn in row]
 check("D14 ringkasan Regular coret + tombol Bayar total diskon",
-      "✦ Total Produk: <s>Rp2.400</s> <b>Rp2.328</b> (Diskon Setia 3%)"
+      "✦ Total Produk: <s>Rp2.400</s> <b>Rp2.328</b> (🥉 Perunggu · Diskon Setia 3%)"
       in edits[-1][1]
       and any(t == "✦ Bayar • Rp2.328" for t, _ in
               [(x.get("text"), x.get("callback_data")) for x in _btns]),
       repr(edits[-1][1][-300:]))
 check("D15 ringkasan Hotmail coret (200 x 1270 -> 3%)",
-      "<s>Rp254.000</s> <b>Rp246.380</b> (Diskon Setia 3%)"
+      "<s>Rp254.000</s> <b>Rp246.380</b> (🥉 Perunggu · Diskon Setia 3%)"
       in b.hotmail_summary_text(USER3, 200))
 check("D16 ringkasan GSuite Special coret (20 x 1590 -> 5%)",
-      "<s>Rp31.800</s> <b>Rp30.210</b> (Diskon Setia 5%)"
+      "<s>Rp31.800</s> <b>Rp30.210</b> (🥇 Emas · Diskon Setia 5%)"
       in b.gxp_summary_text(USER10, 20))
 check("D16b jumlah manual 13 akun: 3120 -> 3026 (3%)",
-      "<s>Rp3.120</s> <b>Rp3.026</b> (Diskon Setia 3%)"
+      "<s>Rp3.120</s> <b>Rp3.026</b> (🥉 Perunggu · Diskon Setia 3%)"
       in b.gsuite_summary_text(USER3, 13, "1", "urut")[0])
 check("D17 ringkasan tanpa diskon tidak ada coret/label",
       "Diskon Setia" not in b.gsuite_summary_text(USER2, 10, "1", "urut")[0]
@@ -264,7 +271,7 @@ check("D18 order dibuat: base 2400, sell/manual/pay 2328, pct 3, modal tetap 150
       and _order.get("modal_total") == 1500,
       repr(_order))
 check("D19 layar pilih bayar: baris total coret + tombol saldo/QRIS 2328",
-      any("✦ Total Produk: <s>Rp2.400</s> <b>Rp2.328</b> (Diskon Setia 3%)" in t
+      any("✦ Total Produk: <s>Rp2.400</s> <b>Rp2.328</b> (🥉 Perunggu · Diskon Setia 3%)" in t
           for _, t, _, _ in sent)
       and any("Bayar pakai Saldo — Rp2.328" in t for _, t, _, _ in sent)
       and any("QRIS Otomatis — Rp2.328" in t for _, t, _, _ in sent),
@@ -318,7 +325,7 @@ check("D24 tagihan langganan per siklus sesudah diskon (50 x 240 -> 11640)",
 edits.clear()
 b.show_subscription_confirm(USER3, "regular_1d", 50)
 check("D25 konfirmasi langganan coret + label",
-      "Harga per siklus: <s>Rp12.000</s> <b>Rp11.640</b> (Diskon Setia 3%)"
+      "Harga per siklus: <s>Rp12.000</s> <b>Rp11.640</b> (🥉 Perunggu · Diskon Setia 3%)"
       in edits[-1][1] and edits[-1][3] == "HTML", repr(edits[-1][1]))
 seed_balance(USER3, 11640)
 _sub = {"id": "SUB-TEST01", "pemilik": USER3, "product": "regular_1d",
@@ -383,10 +390,10 @@ check("D31 upsell tanpa chat_id tetap angka list lama",
       and "hemat Rp800" in b.upsell_7d_after_delivery_text())
 
 # ---------- 13. cadangan dompet kasus terburuk 5% ----------
-check("D32 cadangan dompet: worst pair Hotmail (800, 1206)",
-      b._wallet_worst_modal_paid_pair("new") == (800, 1206)
-      and b._paid_price_per_account("hotmail", "new") == 1206
-      and b._paid_price_per_account("gxp_gpy", "new") == 1510)
+check("D32 cadangan dompet Sultan 10%: worst pair Hotmail (800, 1143)",
+      b._wallet_worst_modal_paid_pair("new") == (800, 1143)
+      and b._paid_price_per_account("hotmail", "new") == 1143
+      and b._paid_price_per_account("gxp_gpy", "new") == 1431)
 
 # ---------- 14. EN tidak bocor untuk teks baru ----------
 seed_orders([done_order(EN_USER, i) for i in range(9)])
@@ -395,26 +402,34 @@ b._LANG_CACHE.update({"path": None, "mtime": None, "map": {}})
 _en_status, _ = b._outgoing(EN_USER, b.loyalty_status_line(EN_USER))
 _en_total, _ = b._outgoing(EN_USER, "✦ Total Produk: "
                            + b.loyalty_total_text(EN_USER, 2400))
-check("D33 EN status: Loyalty Level, tanpa Bahasa Indonesia",
-      _en_status == "🏅 Loyalty Level: 3% (9/10 orders to 5%)", _en_status)
-check("D34 EN total: Loyalty Discount, tanpa Diskon Setia",
-      "Loyalty Discount 3%" in _en_total and "Diskon" not in _en_total,
-      _en_total)
+check("D33 EN status Silver 3.5%, tanpa Bahasa Indonesia",
+      _en_status.startswith("🏅 Your Tier: 🥈 Silver")
+      and "Active discount: 3.5% on all orders" in _en_status
+      and "Progress: 9/10 orders to 🥇 Gold (5% discount)" in _en_status
+      and "Diskon" not in _en_status, _en_status)
+check("D34 EN total: Silver Loyalty Discount 3.5%, tanpa Diskon Setia",
+      "🥈 Silver · Loyalty Discount 3.5%" in _en_total
+      and "Diskon" not in _en_total, _en_total)
 seed_orders([done_order(EN_USER, i) for i in range(2)])
 _en_status2, _ = b._outgoing(EN_USER, b.loyalty_status_line(EN_USER))
-check("D35 EN belum dapat: orders to 3% discount",
-      _en_status2 == "🏅 Loyalty Discount: 2/3 orders to 3% discount",
+check("D35 EN Beginner: belum aktif, menuju Bronze",
+      _en_status2.startswith("🏅 Your Tier: 🌱 Beginner")
+      and "Discount not active yet" in _en_status2
+      and "2/3 orders to 🥉 Bronze (3% discount)" in _en_status2,
       _en_status2)
 seed_orders([done_order(EN_USER, i) for i in range(10)])
 _en_status3, _ = b._outgoing(EN_USER, b.loyalty_status_line(EN_USER))
-check("D36 EN level maksimal",
-      _en_status3 == "🏅 Loyalty Level: 5% (maximum)", _en_status3)
+check("D36 EN Gold menuju Diamond",
+      _en_status3.startswith("🏅 Your Tier: 🥇 Gold")
+      and "10/25 orders to 💎 Diamond (6% discount)" in _en_status3,
+      _en_status3)
 # ID tetap Indonesia persis (no-op).
 _id_text, _ = b._outgoing(USER3, b.loyalty_status_line(USER3))
 seed_orders(base_orders())
 _id_text, _ = b._outgoing(USER3, b.loyalty_status_line(USER3))
 check("D37 ID tidak berubah oleh jalur EN",
-      _id_text == "🏅 Level Setia: 3% (3/10 order menuju 5%)", _id_text)
+      _id_text.startswith("🏅 Tier Kamu: 🥉 Perunggu")
+      and "3/6 order menuju 🥈 Perak (diskon 3,5%)" in _id_text, _id_text)
 
 print()
 print("PASS %s, FAIL %s" % (len(PASS), len(FAIL)))
