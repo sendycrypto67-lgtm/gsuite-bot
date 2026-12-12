@@ -17,8 +17,8 @@ Rules under test:
 - OLD stored orders (fixtures with price_tier "old", sell 200,
   manual 4210) keep their stored totals: pay_with_balance still
   deducts the stored manual_total (4210), never repriced.
-- Wallet reserve is flat (worst modal/paid pair: Hotmail 800/1206
-  sejak Diskon Setia 5% 12 Des 2026: 1270 x 95% = 1206
+- Wallet reserve is flat (worst modal/paid pair: Hotmail 800/1143
+  sejak Diskon Setia Sultan 10% 12 Des 2026: 1270 x 90% = 1143
   = 66,3% for every user).
 - NOTE: stored-order fixtures in older test files intentionally keep
   OLD prices/totals (200/2005 etc.) — they prove old orders keep
@@ -380,19 +380,19 @@ check("H1 pay_with_balance order baru: potong 4800",
 
 # ================= I. wallet reserve flat =================
 reset_files()
-check("I1 worst pair flat (baru = lama): Hotmail (800, 1206)",
-      b._wallet_worst_modal_paid_pair("new") == (800, 1206)
-      and b._wallet_worst_modal_paid_pair("old") == (800, 1206))
-check("I2 ekuivalen: 1350 -> 896; 1106 -> 734; 0 -> 0",
-      b._wallet_modal_equivalent(1350, "new") == 896
-      and b._wallet_modal_equivalent(1106, "old") == 734
+check("I1 worst pair flat (baru = lama): Hotmail (800, 1143)",
+      b._wallet_worst_modal_paid_pair("new") == (800, 1143)
+      and b._wallet_worst_modal_paid_pair("old") == (800, 1143))
+check("I2 ekuivalen: 1350 -> 945; 1106 -> 775; 0 -> 0",
+      b._wallet_modal_equivalent(1350, "new") == 945
+      and b._wallet_modal_equivalent(1106, "old") == 775
       and b._wallet_modal_equivalent(0, "new") == 0)
-check("I3 reserve entries: 1350->896 + 1106->734 = 1630",
-      b._wallet_reserve_required_entries([(NEW, 1350), (OLD, 1106)]) == 1630,
+check("I3 reserve entries: 1350->945 + 1106->775 = 1720",
+      b._wallet_reserve_required_entries([(NEW, 1350), (OLD, 1106)]) == 1720,
       "got %s" % b._wallet_reserve_required_entries([(NEW, 1350), (OLD, 1106)]))
-check("I4 reserve 4212 -> 2795 (ceil 4212*800/1206)",
-      b._wallet_modal_equivalent(4212, "new") == 2795
-      and b._wallet_modal_equivalent(4212, "old") == 2795)
+check("I4 reserve 4212 -> 2949 (ceil 4212*800/1143)",
+      b._wallet_modal_equivalent(4212, "new") == 2949
+      and b._wallet_modal_equivalent(4212, "old") == 2949)
 
 # ================= J. summary + upsell flat =================
 reset_files()
