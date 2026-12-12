@@ -941,7 +941,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 # Kalau koneksi putus, sambung ulang dan coba sekali lagi.
 _TG_HOST = "api.telegram.org"
 _TG_CONN_LOCK = threading.Lock()
-_tg_conn = {"poll": None, "send": None}
+# Koneksi kirim khusus broadcast (12 Des 2026): broadcast massal dulu
+# berbagi koneksi "send" + lock yang sama dengan balasan ke pembeli,
+# jadi selama broadcast 5-8 menit balasan handler ikut antre di
+# belakangnya (pending 15, bot terlihat tidak merespon). Sekarang
+# broadcast punya koneksi + lock sendiri; balasan/order tetap jalan.
+_TG_BROADCAST_LOCK = threading.Lock()
+_tg_conn = {"poll": None, "send": None, "broadcast": None}
+_tg_conn_locks = {"send": _TG_CONN_LOCK, "broadcast": _TG_BROADCAST_LOCK}
 
 
 # Galat yang artinya koneksi mati SEBELUM request sempat diproses server
@@ -957,7 +964,7 @@ _CONN_DEAD_ERRORS = (http.client.RemoteDisconnected, http.client.BadStatusLine,
 # (server Telegram menutup koneksi idle; kirim pertama di koneksi basi
 # pasti gagal "Remote end closed connection without response").
 _TG_CONN_MAX_IDLE = 45  # detik
-_tg_conn_used = {"poll": 0.0, "send": 0.0}
+_tg_conn_used = {"poll": 0.0, "send": 0.0, "broadcast": 0.0}
 
 
 def _tg_get_conn(kind):
@@ -1058,13 +1065,14 @@ def _tg_post(kind, method, body_bytes, content_type, timeout=30):
             log("tg %s koneksi mati (%s), coba lagi di koneksi baru" % (method, e))
 
 
-def tg_call(method, params=None, timeout=30):
+def tg_call(method, params=None, timeout=30, conn_kind="send"):
     body = json.dumps(params or {}).encode()
     if method == "getUpdates":
         return _tg_post("poll", method, body, "application/json",
                         timeout=timeout)
-    with _TG_CONN_LOCK:
-        _res = _tg_post("send", method, body, "application/json",
+    _lock = _tg_conn_locks.get(conn_kind) or _TG_CONN_LOCK
+    with _lock:
+        _res = _tg_post(conn_kind, method, body, "application/json",
                         timeout=timeout)
     # Audit mendalam kedua 7 Des 2026, S-C: 429 ditangani DI LUAR
     # lock — tidur retry_after lalu coba sekali lagi (koneksi send
@@ -1078,13 +1086,14 @@ def tg_call(method, params=None, timeout=30):
         _wait = max(1, min(60, _wait))
         log("tg %s 429, tunggu %ss di luar lock lalu coba lagi" % (method, _wait))
         time.sleep(_wait)
-        with _TG_CONN_LOCK:
-            return _tg_post("send", method, body, "application/json",
+        with _lock:
+            return _tg_post(conn_kind, method, body, "application/json",
                             timeout=timeout)
     return _res
 
 
-def send_message(chat_id, text, reply_markup=None, parse_mode=None):
+def send_message(chat_id, text, reply_markup=None, parse_mode=None,
+                 _conn_kind="send"):
     # Mode bahasa EN: terjemahkan teks+ tombol untuk penerima EN;
     # pengguna ID no-op persis (lihat _outgoing).
     text, reply_markup = _outgoing(chat_id, text, reply_markup)
@@ -1093,7 +1102,7 @@ def send_message(chat_id, text, reply_markup=None, parse_mode=None):
         params["reply_markup"] = reply_markup
     if parse_mode:
         params["parse_mode"] = parse_mode
-    return tg_call("sendMessage", params)
+    return tg_call("sendMessage", params, conn_kind=_conn_kind)
 
 
 def _send_multipart(method, chat_id, field, filename, data_bytes, ctype, caption=None, reply_markup=None, parse_mode=None, message_effect_id=None):
@@ -6259,9 +6268,8 @@ def _sync_stock_once_inner(_first):
         # ~200 pengguna di thread sendiri (0,05 detik/pesan =
         # ~10 detik + retry 429) — dulu di dalam putaran sync,
         # putaran berikut tertahan dan sapuan restock tertunda.
-        threading.Thread(target=broadcast_stock_ready,
-                         args=(products, all_names), daemon=True,
-                         name="restock-broadcast").start()
+        enqueue_broadcast(
+            "restock", lambda: broadcast_stock_ready(products, all_names))
         return True
 
     _general_fired = False
@@ -6333,8 +6341,7 @@ def _sync_stock_once_inner(_first):
             _LAST_RESTOCK_1D_BROADCAST_AT[0] = _now
             _PENDING_RESTOCK_1D[0] = False
             _save_restock_broadcast_state()
-            threading.Thread(target=broadcast_restock_1d, daemon=True,
-                             name="restock-1d-broadcast").start()
+            enqueue_broadcast("restock-1d", broadcast_restock_1d)
         else:
             log("broadcast khusus 1 Hari di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_1D_BROADCAST_AT[0]))
@@ -6353,8 +6360,7 @@ def _sync_stock_once_inner(_first):
         _LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time()
         _PENDING_RESTOCK_1D[0] = False
         _save_restock_broadcast_state()
-        threading.Thread(target=broadcast_restock_1d, daemon=True,
-                         name="restock-1d-broadcast").start()
+        enqueue_broadcast("restock-1d", broadcast_restock_1d)
         log("broadcast khusus 1 Hari tertunda terkirim")
     if restocked_pids:
         # Sapuan order gagal saat restock (Sendy 2 Des 2026 23:09:
@@ -6579,6 +6585,42 @@ def _en_stock_names(names):
     return translate_text_en(joined.replace(" dan ", " and "))
 
 
+# Antrean broadcast massal (12 Des 2026): SEMUA broadcast massal
+# (restock umum, khusus 1 Hari, pagi, manual admin, voting) jalan
+# serial di SATU thread latar lewat antrean ini. Handler/polling
+# tidak pernah menunggu broadcast selesai, dan dua broadcast tidak
+# pernah jalan paralel membanjiri API Telegram. Broadcast berikutnya
+# yang datang selagi satu jalan akan antre, bukan dibuang.
+_BROADCAST_QUEUE = queue.Queue()
+_BROADCAST_WORKER_STARTED = [False]
+_BROADCAST_WORKER_LOCK = threading.Lock()
+
+
+def _broadcast_worker():
+    while True:
+        label, fn = _BROADCAST_QUEUE.get()
+        try:
+            fn()
+        except Exception as e:
+            log("broadcast %s error %s" % (label, e))
+        finally:
+            _BROADCAST_QUEUE.task_done()
+
+
+def enqueue_broadcast(label, fn):
+    """Antrekan satu broadcast massal ke thread latar serial.
+    Kembalikan True. fn dijalankan apa adanya (termasuk pencatatan
+    state sesudah kirim di dalam fn), jadi aturan debounce/pending/
+    rotasi tidak berubah; yang berubah hanya thread-nya."""
+    with _BROADCAST_WORKER_LOCK:
+        if not _BROADCAST_WORKER_STARTED[0]:
+            threading.Thread(target=_broadcast_worker, daemon=True,
+                             name="broadcast-worker").start()
+            _BROADCAST_WORKER_STARTED[0] = True
+    _BROADCAST_QUEUE.put((label, fn))
+    return True
+
+
 def broadcast_message(text, reply_markup=None, en_text=None):
     """Kirim pesan ke semua pengguna di users.json. Jeda antar pesan
     supaya tidak kena rate limit; gagal ke satu user tidak menghentikan
@@ -6592,7 +6634,8 @@ def broadcast_message(text, reply_markup=None, en_text=None):
     for cid in list(users.keys()):
         try:
             _text = en_text if (en_text and user_lang(int(cid)) == "en") else text
-            res = send_message(int(cid), _text, reply_markup=reply_markup)
+            res = send_message(int(cid), _text, reply_markup=reply_markup,
+                               _conn_kind="broadcast")
         except Exception as e:
             log("broadcast ke %s error %s" % (cid, e))
             res = {"ok": False}
@@ -7037,7 +7080,7 @@ def morning_broadcast_loop():
                 step = min(wait, 60)
                 time.sleep(step)
                 wait -= step
-            send_morning_broadcast()
+            enqueue_broadcast("pagi", send_morning_broadcast)
         except Exception as e:
             log("broadcast pagi error %s" % e)
             time.sleep(60)
@@ -7843,7 +7886,7 @@ def watchlist_notify_ready(product_id, product_name):
                 cid,
                 "🔔 Stok %s sudah ready!\n\nSilakan order sekarang, "
                 "stok cepat habis." % product_name,
-                reply_markup=kb)
+                reply_markup=kb, _conn_kind="broadcast")
             sent += 1
         except Exception:
             continue
@@ -11081,23 +11124,31 @@ def vote_send_broadcast(chat_id):
                 "sent_fail": 0}
         data.setdefault("polls", []).append(poll)
         _save_votes(data)
-    # Kirim ke semua pengguna (pola broadcast_message: gagal ke satu
-    # pengguna karena blokir tidak menghentikan yang lain).
-    ok, fail = broadcast_message(vote_message_text(poll),
-                                 reply_markup=vote_keyboard(poll))
-    with DATA_LOCK:
-        data = _load_votes()
-        saved = _vote_find_poll(poll.get("poll_id"), data)
-        if saved is not None:
-            saved["sent_ok"] = ok
-            saved["sent_fail"] = fail
-            _save_votes(data)
+    # Kirim ke semua pengguna di antrean broadcast latar (12 Des
+    # 2026): handler langsung bebas, admin dikabari sesudah selesai.
     clear_state(chat_id)
+
+    def _kirim_voting():
+        ok, fail = broadcast_message(vote_message_text(poll),
+                                     reply_markup=vote_keyboard(poll))
+        with DATA_LOCK:
+            data = _load_votes()
+            saved = _vote_find_poll(poll.get("poll_id"), data)
+            if saved is not None:
+                saved["sent_ok"] = ok
+                saved["sent_fail"] = fail
+                _save_votes(data)
+        send_message(chat_id,
+                     "🗳 Voting terkirim ke %s pengguna, gagal %s.\n"
+                     "Lihat hasil di /admin → 📊 Hasil Voting." % (ok, fail))
+        log("voting %s terkirim: ok %s, gagal %s"
+            % (poll.get("poll_id"), ok, fail))
+
+    enqueue_broadcast("voting", _kirim_voting)
     send_message(chat_id,
-                 "🗳 Voting terkirim ke %s pengguna, gagal %s.\n"
-                 "Lihat hasil di /admin → 📊 Hasil Voting." % (ok, fail))
-    log("voting %s terkirim: ok %s, gagal %s" % (poll.get("poll_id"), ok, fail))
-    return poll, ok, fail
+                 "🗳 Voting sedang dikirim di belakang layar, "
+                 "hasilnya dikabari begitu selesai.")
+    return poll, 0, 0
 
 
 def vote_cast(chat_id, poll_id, idx, message=None):
@@ -17648,8 +17699,14 @@ def handle_callback(query):
         if not pesan:
             send_message(chat_id, "Tidak ada broadcast yang menunggu konfirmasi.")
             return
-        ok, fail = broadcast_message(pesan)
-        send_message(chat_id, "📣 Broadcast terkirim ke %s pengguna, gagal %s." % (ok, fail))
+        def _kirim_manual():
+            ok, fail = broadcast_message(pesan)
+            send_message(chat_id, "📣 Broadcast terkirim ke %s pengguna, gagal %s." % (ok, fail))
+
+        enqueue_broadcast("manual", _kirim_manual)
+        send_message(chat_id,
+                     "📣 Broadcast sedang dikirim di belakang layar, "
+                     "bot tetap merespon. Hasilnya dikabari begitu selesai.")
         return
     if data == "broadcast:cancel":
         if not _is_admin_callback(query):
