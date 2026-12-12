@@ -32,6 +32,12 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gsuite_bot as b
 
+# Broadcast massal sekarang antre di thread latar (12 Des 2026); di tes
+# ini antrean dijalankan sinkron supaya asersi lama tetap memeriksa
+# hasil akhir yang sama. Perilaku antrean aslinya dites di
+# test_broadcast_background.py.
+b.enqueue_broadcast = lambda label, fn: fn() or True
+
 # Audit mendalam kedua 7 Des 2026: pin file data ke /tmp supaya
 # tes tidak pernah membaca/menulis data live (REFERRALS_FILE ditulis
 # kupon_aktif saat menemukan kupon kedaluwarsa; PRICE_TIER_FILE
