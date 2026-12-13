@@ -54,6 +54,12 @@ b.REFERRALS_FILE = _PIN_REF
 # disimpan ke file tiap kali terkirim — pin ke /tmp supaya skenario
 # di sini tidak menulis state live.
 b.RESTOCK_BROADCAST_STATE_FILE = _PIN_RB
+# Pantauan broadcast satu kali Pre-Order selesai (13 Des 2026) di-pin
+# ke state sudah terkirim: skenario di sini menguji broadcast restock
+# umum, bukan pantauan satu kali itu (dites di
+# test_preorder_done_broadcast.py).
+b.PREORDER_DONE_BROADCAST_STATE_FILE = "/tmp/test_stock_broadcast_preorder_done_state.json"
+b._save_json(b.PREORDER_DONE_BROADCAST_STATE_FILE, {"armed": False, "sent": True})
 
 PASS = []
 FAIL = []
