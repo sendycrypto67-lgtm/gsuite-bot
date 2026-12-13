@@ -39,6 +39,10 @@ b.REFERRALS_FILE = "/tmp/test_po_regular_referrals.json"
 # Perawatan 10 Des 2026: timer debounce broadcast restock kini
 # disimpan ke file tiap kali terkirim — pin ke /tmp juga.
 b.RESTOCK_BROADCAST_STATE_FILE = "/tmp/test_po_regular_restock_state.json"
+# Pantauan satu kali Pre-Order selesai di-pin sudah terkirim (lihat
+# test_preorder_done_broadcast.py).
+b.PREORDER_DONE_BROADCAST_STATE_FILE = "/tmp/test_po_regular_preorder_done_state.json"
+b._save_json(b.PREORDER_DONE_BROADCAST_STATE_FILE, {"armed": False, "sent": True})
 
 PASS = []
 FAIL = []
