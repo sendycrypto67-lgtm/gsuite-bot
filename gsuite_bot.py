@@ -6064,6 +6064,98 @@ def _init_restock_broadcast_timers():
 
 
 _init_restock_broadcast_timers()
+
+# Pantauan broadcast SATU KALI "Pre-Order selesai semua" (Sendy memilih
+# versi 1 dan menyetujui pemasangan 13 Des 2026 16:07 WIB). Saat
+# dipasang masih ada 8 preorder_waiting dan stok Regular tipis.
+# Broadcast terkirim otomatis pada putaran sync stok begitu DUA syarat
+# terpenuhi bersamaan: (1) tidak ada lagi order preorder_waiting sama
+# sekali (Regular maupun GSuite Special), dan (2) stok Regular
+# benar-benar ready menurut kriteria broadcast restock umum
+# (_all_buyable di _sync_stock_once_inner: Regular 1/3/7 Hari semuanya
+# bisa dibeli secara efektif; Hotmail bukan syarat). Ini kejadian
+# sekali saja, BUKAN fitur berulang: sesudah terkirim, state "sent"
+# di file ini mematikan pantauan permanen, termasuk sesudah restart.
+# File state belum ada = pantauan terpasang/belum terkirim (keadaan
+# saat kode ini pertama kali deploy); state ditulis SEBELUM broadcast
+# diantrekan supaya restart di tengah pengiriman tidak mengulang.
+PREORDER_DONE_BROADCAST_STATE_FILE = os.path.join(
+    BASE_DIR, "preorder_done_broadcast_state.json")
+# Teks persis yang disetujui Sendy 13 Des 2026 16:07 WIB (versi 1).
+PREORDER_DONE_BROADCAST_TEXT = (
+    "🎉 Pre-Order sudah selesai semua, stok Regular kembali ready ✨\n\n"
+    "Terima kasih sudah sabar menunggu. Sekarang sudah bisa order "
+    "langsung seperti biasa, mumpung stok lagi segar 🚀🍀")
+PREORDER_DONE_BROADCAST_TEXT_EN = (
+    "🎉 All Pre-Orders are done, Regular stock is back ✨\n\n"
+    "Thank you for waiting patiently. You can order directly again "
+    "as usual, while the stock is still fresh 🚀🍀")
+
+
+def _preorder_done_broadcast_armed():
+    """True selama broadcast satu kali ini belum terkirim. File state
+    belum ada/kosong berarti terpasang; hanya state sent/armed=False
+    yang mematikannya."""
+    st = _load_json(PREORDER_DONE_BROADCAST_STATE_FILE, {})
+    if not isinstance(st, dict):
+        return True
+    if st.get("sent"):
+        return False
+    if "armed" in st:
+        return bool(st.get("armed"))
+    return True
+
+
+def broadcast_preorder_done():
+    """Kirim broadcast satu kali Pre-Order selesai ke semua pengguna
+    lewat broadcast_message (antrean latar + koneksi broadcast +
+    varian Inggris per pengguna + log ok/gagal, sama seperti broadcast
+    massal lain)."""
+    return broadcast_message(PREORDER_DONE_BROADCAST_TEXT,
+                             en_text=PREORDER_DONE_BROADCAST_TEXT_EN)
+
+
+def _maybe_fire_preorder_done_broadcast(all_buyable):
+    """Periksa syarat broadcast satu kali pada putaran sync ini.
+    Kembalikan True hanya kalau broadcast khusus ini diantrekan.
+    Anti-dobel dengan broadcast restock umum: broadcast ini sudah
+    mengabari stok ready, jadi timer debounce umum ditandai terkirim
+    sekarang dan flag pending umum + khusus 1 Hari dibersihkan —
+    persis seperti _fire_general_broadcast — sehingga putaran yang
+    sama maupun putaran berikut tidak mengirim kabar ready kedua."""
+    if not all_buyable:
+        return False
+    if not _preorder_done_broadcast_armed():
+        return False
+    try:
+        orders = load_orders()
+    except Exception as e:
+        log("broadcast preorder-selesai: baca order gagal %s" % e)
+        return False
+    if any(isinstance(o, dict) and o.get("status") == "preorder_waiting"
+           for o in (orders or [])):
+        return False
+    # Tandai terkirim SEBELUM antre: restart di tengah pengiriman
+    # tidak boleh mengulang broadcast satu kali ini. Kalau state
+    # gagal disimpan, jangan kirim (putaran berikut mencoba lagi).
+    try:
+        _save_json(PREORDER_DONE_BROADCAST_STATE_FILE, {
+            "armed": False,
+            "sent": True,
+            "sent_at": int(time.time()),
+        })
+    except Exception as e:
+        log("broadcast preorder-selesai: simpan state gagal %s" % e)
+        return False
+    _LAST_RESTOCK_BROADCAST_AT[0] = time.time()
+    _PENDING_RESTOCK_BROADCAST[0] = False
+    _PENDING_RESTOCK_1D[0] = False
+    _save_restock_broadcast_state()
+    enqueue_broadcast("preorder-done", broadcast_preorder_done)
+    log("broadcast preorder-selesai terkirim (satu kali, pantauan mati)")
+    return True
+
+
 # Teks broadcast khusus 1 Hari, disetujui Sendy persis 9 Des 2026 07:28 WIB.
 RESTOCK_1D_ABUNDANT_TEXT = (
     "⚡🎉 GSuite 1 Hari RESTOCK MELIMPAH! 🎉⚡\n\n"
@@ -6252,6 +6344,12 @@ def _sync_stock_once_inner(_first):
     _all_buyable = all(
         ((snap.get(pid) or {}).get("eff_stock") or 0) > 0
         for pid in _BROADCAST_READY_PRODUCTS)
+    # Broadcast satu kali Pre-Order selesai (13 Des 2026): diperiksa
+    # pada putaran sync yang sama, tanpa polling supplier baru. Kalau
+    # terkirim, broadcast restock umum + khusus 1 Hari putaran ini
+    # dilewati (timer/pending-nya sudah ditandai di dalam fungsi itu)
+    # supaya tidak ada dua kabar ready beruntun.
+    _preorder_done_fired = _maybe_fire_preorder_done_broadcast(_all_buyable)
 
     def _fire_general_broadcast():
         _now = time.time()
@@ -6272,7 +6370,9 @@ def _sync_stock_once_inner(_first):
             "restock", lambda: broadcast_stock_ready(products, all_names))
         return True
 
-    _general_fired = False
+    # Broadcast khusus yang baru terkirim dihitung sebagai kabar ready
+    # putaran ini: broadcast umum/1 Hari tidak ikut jalan.
+    _general_fired = _preorder_done_fired
     # Stok sempat tidak ready sejak broadcast terakhir: tandai pending
     # supaya kabar restock tidak hilang walau transisinya nanti ketahan
     # debounce atau terlewat karena restart.
@@ -6284,10 +6384,11 @@ def _sync_stock_once_inner(_first):
     # putaran berikut tetap mengabari — kalau tidak, restock yang terjadi
     # tepat saat bot restart hilang begitu saja seperti kasus debounce.
     if (restocked and _all_buyable and _first
+            and not _preorder_done_fired
             and not _PENDING_RESTOCK_BROADCAST[0]):
         _PENDING_RESTOCK_BROADCAST[0] = True
         _save_restock_broadcast_state()
-    if restocked and _all_buyable and not _first:
+    if restocked and _all_buyable and not _first and not _general_fired:
         # Debounce broadcast restock (audit 2 Des 2026, S1): maks 1x per
         # 6 jam (Sendy 6 Des 2026 12:15 WIB). Stok MM berfluktuasi
         # (0 -> restock -> 0) dan tanpa debounce pembeli dibanjiri
@@ -6331,6 +6432,7 @@ def _sync_stock_once_inner(_first):
     # Transisi melimpah yang terlihat di first sync: sama seperti umum,
     # jangan kirim langsung, tapi tandai pending untuk putaran berikut.
     if (_old_1d == 0 and _new_1d >= RESTOCK_1D_ABUNDANT_MIN and _first
+            and not _preorder_done_fired
             and not _PENDING_RESTOCK_1D[0]):
         _PENDING_RESTOCK_1D[0] = True
         _save_restock_broadcast_state()
