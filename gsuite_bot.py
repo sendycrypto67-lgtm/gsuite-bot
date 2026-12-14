@@ -5633,7 +5633,7 @@ _STOCK_CEILING_CACHE = {"at": 0, "data": {}}
 # Audit mendalam 7 Des 2026, R4: cache ceiling dibaca/ditulis dari
 # banyak thread (poll, sapuan PO, handler) tanpa lock — race bisa
 # membuat satu thread membaca dict setengah ditulis. Lock khusus.
-_STOCK_CEILING_LOCK = threading.Lock()
+_STOCK_CEILING_LOCK = threading.RLock()
 
 
 def _parse_available_count(msg):
@@ -5787,6 +5787,11 @@ def record_stock_ceiling(product_id, n, tipe=None, catalog_stock=None):
     TIDAK lagi menghapus batas."""
     if not product_id or n is None:
         return
+    with _STOCK_CEILING_LOCK:
+        return _record_stock_ceiling_locked(product_id, n, tipe, catalog_stock)
+
+
+def _record_stock_ceiling_locked(product_id, n, tipe=None, catalog_stock=None):
     data = load_stock_ceiling()
     entry = {"n": int(n), "at": int(time.time())}
     if catalog_stock is not None:
@@ -5825,7 +5830,7 @@ def clear_stock_ceiling(product_id, tipe=None):
 # 12 jam seperti batas tipe; order berhasil di domain itu menghapusnya.
 DOMAIN_CAP_TTL = 12 * 3600
 _DOMAIN_CAP_CACHE = {"at": 0, "data": {}}
-_DOMAIN_CAP_LOCK = threading.Lock()
+_DOMAIN_CAP_LOCK = threading.RLock()
 
 
 def _domain_cap_key(product_id, domain):
@@ -5865,6 +5870,14 @@ def record_domain_cap(product_id, domain, n):
     """Simpan angka 'tersedia N' dari MM sebagai batas domain itu."""
     if not product_id or not domain or n is None:
         return
+    with _DOMAIN_CAP_LOCK:
+        data = load_domain_caps()
+        data[_domain_cap_key(product_id, domain)] = {
+            "n": int(n), "at": int(time.time())}
+        _save_domain_caps(data)
+    log("batas domain %s = %s (dari MM)" % (
+        _domain_cap_key(product_id, domain), n))
+    return
     data = load_domain_caps()
     data[_domain_cap_key(product_id, domain)] = {
         "n": int(n), "at": int(time.time())}
@@ -15619,11 +15632,11 @@ def deliver_accounts(order):
     if not sent_file:
         # Fallback: kirim akun per chunk agar tidak kena batas 4096 karakter.
         chunk_size = 5 if order["product"] == "hotmail" else 10
-        chunk_ok = False
+        chunk_ok = True
         for i in range(0, len(lines), chunk_size):
             r = send_message(chat_id, "\n".join(lines[i:i + chunk_size]))
-            if r.get("ok"):
-                chunk_ok = True
+            if not r.get("ok"):
+                chunk_ok = False
         sent_file = chunk_ok
     if not accounts:
         send_message(chat_id, "Daftar akun kosong dari supplier. Pesanan %s dibatalkan." % order.get("order_id"))
