@@ -401,6 +401,53 @@ check("G1 PO gagal 409 out_of_stock -> kembali antre, TANPA kredit",
 check("G2 PO gagal 409 -> batas belajar tercatat (9)",
       b.get_stock_ceiling("regular_1d", "acak") == 9)
 
+# ---------- G3. PO gagal provision_incomplete -> kembali antre ----------
+# Perawatan 15 Des 2026: restock 23:56 WIB, PO 300 akun gagal
+# provision_incomplete 300/300 lalu direfund terminal dan kehilangan
+# antrean, padahal provision_incomplete ditandai error SEMENTARA dan
+# jalur stok habis / error sementara lain mengembalikan PO ke antrean.
+reset_ceiling()
+if os.path.exists(TMP_BAL):
+    os.remove(TMP_BAL)
+install_stubs([
+    po_order("GSB-PO-F2", NEW, product="regular_1d", qty=300, tipe="acak",
+             status="awaiting_admin", created_at=1000),
+], stock1d=1000)
+b.mm_create_order = lambda *a, **k: {
+    "ok": True, "json": {"data": {
+        "status": "failed", "trx_id": "RS-PO-F2", "accounts": [],
+        "error": {"code": "provision_incomplete",
+                  "message": "300 dari 300 akun tidak berhasil dibuat"}}}}
+b._fulfill_paid_order_inner("GSB-PO-F2", "po_sweep")
+_o = [o for o in orders_now if o["order_id"] == "GSB-PO-F2"][0]
+check("G3 PO provision_incomplete -> kembali antre, TANPA kredit",
+      _o["status"] == "preorder_waiting"
+      and b.get_user_balance(NEW) == 0, repr(_o))
+
+# ---------- G4. PO domain terkunci kering tidak memblokir belakangnya ----
+# Skenario audit (d): PO paling depan mengunci domain kering (cap 1),
+# PO otomatis di belakangnya tetap harus diantrekan saat restock.
+reset_ceiling()
+b.DOMAIN_CAP_FILE = "/tmp/test_po_regular_domain_caps.json"
+if os.path.exists(b.DOMAIN_CAP_FILE):
+    os.remove(b.DOMAIN_CAP_FILE)
+b._DOMAIN_CAP_CACHE["at"] = 0
+b._DOMAIN_CAP_CACHE["data"] = {}
+install_stubs([
+    po_order("GSB-PO-DOM", NEW, product="regular_1d", qty=50, tipe="acak",
+             created_at=1000, domain="priceinuk.com"),
+    po_order("GSB-PO-AUTO", OLD, product="regular_1d", qty=10, tipe="acak",
+             created_at=2000, domain="otomatis"),
+], stock1d=100)
+b.record_domain_cap("regular_1d", "priceinuk.com", 1)
+b.po_regular_resume_once()
+_by_id = {o["order_id"]: o for o in orders_now}
+check("G4 PO domain kering di depan dilewati, PO otomatis belakang jalan",
+      _by_id["GSB-PO-DOM"]["status"] == "preorder_waiting"
+      and _by_id["GSB-PO-AUTO"]["status"] == "awaiting_admin"
+      and ("GSB-PO-AUTO", "po_sweep") in queue_calls,
+      repr((queue_calls, _by_id)))
+
 # ---------- H. pembeli batalkan PO -> uang kembali penuh ----------
 reset_ceiling()
 install_stubs([
