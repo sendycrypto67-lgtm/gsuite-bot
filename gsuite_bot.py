@@ -6081,6 +6081,16 @@ _init_restock_broadcast_timers()
 # diantrekan supaya restart di tengah pengiriman tidak mengulang.
 PREORDER_DONE_BROADCAST_STATE_FILE = os.path.join(
     BASE_DIR, "preorder_done_broadcast_state.json")
+# Syarat sisa stok efektif (disetujui Sendy 14 Des 2026): broadcast
+# hanya terkirim kalau sesudah antrean Pre-Order kosong sisa stok
+# masih cukup tebal, supaya broadcast tidak langsung menghabiskan
+# stok dan membentuk antrean baru. Di bawah ambang ini broadcast
+# ditahan, pantauan tetap jalan.
+PREORDER_DONE_MIN_EFF_STOCK = {
+    "regular_1d": 300,
+    "regular_3d": 100,
+    "regular_7d": 100,
+}
 # Teks persis yang disetujui Sendy 13 Des 2026 16:07 WIB (versi 1).
 PREORDER_DONE_BROADCAST_TEXT = (
     "🎉 Pre-Order sudah selesai semua, stok Regular kembali ready ✨\n\n"
@@ -6115,7 +6125,7 @@ def broadcast_preorder_done():
                              en_text=PREORDER_DONE_BROADCAST_TEXT_EN)
 
 
-def _maybe_fire_preorder_done_broadcast(all_buyable):
+def _maybe_fire_preorder_done_broadcast(all_buyable, eff_stocks=None):
     """Periksa syarat broadcast satu kali pada putaran sync ini.
     Kembalikan True hanya kalau broadcast khusus ini diantrekan.
     Anti-dobel dengan broadcast restock umum: broadcast ini sudah
@@ -6124,6 +6134,12 @@ def _maybe_fire_preorder_done_broadcast(all_buyable):
     persis seperti _fire_general_broadcast — sehingga putaran yang
     sama maupun putaran berikut tidak mengirim kabar ready kedua."""
     if not all_buyable:
+        return False
+    # Sisa stok efektif harus mencapai ambang minimum; stok ready
+    # tapi tipis menahan broadcast, pantauan tetap terpasang.
+    eff_stocks = eff_stocks or {}
+    if any((eff_stocks.get(pid) or 0) < minimum
+           for pid, minimum in PREORDER_DONE_MIN_EFF_STOCK.items()):
         return False
     if not _preorder_done_broadcast_armed():
         return False
@@ -6349,7 +6365,10 @@ def _sync_stock_once_inner(_first):
     # terkirim, broadcast restock umum + khusus 1 Hari putaran ini
     # dilewati (timer/pending-nya sudah ditandai di dalam fungsi itu)
     # supaya tidak ada dua kabar ready beruntun.
-    _preorder_done_fired = _maybe_fire_preorder_done_broadcast(_all_buyable)
+    _preorder_done_fired = _maybe_fire_preorder_done_broadcast(
+        _all_buyable,
+        {pid: ((snap.get(pid) or {}).get("eff_stock") or 0)
+         for pid in PREORDER_DONE_MIN_EFF_STOCK})
 
     def _fire_general_broadcast():
         _now = time.time()
