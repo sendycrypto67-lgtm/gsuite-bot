@@ -527,6 +527,27 @@ def announce_winner(text, en_text=None):
     return ok, fail
 
 
+def _mm_error(res):
+    """(code, message) dari hasil mm_create_order yang gagal.
+
+    Penolakan 4xx dari MM balik apa adanya dari mm_request:
+    {"ok": False, "status": 409, "json": {"success": False,
+    "error": {"code": ..., "message": ...}}}, sedangkan kegagalan
+    internal (still_processing) berbentuk {"ok": False, "error":
+    {...}}. Keduanya wajib dibaca: 12 Des 2026 out_of_stock 409
+    tidak dikenali karena hanya res["error"] yang dibaca, undian
+    tercatat failed dan retry pending tidak pernah jalan.
+    """
+    err = res.get("error")
+    if not isinstance(err, dict) or not err:
+        err = ((res.get("json") or {}).get("error") or {})
+    if isinstance(err, str):
+        return "", err
+    if not isinstance(err, dict):
+        return "", ""
+    return err.get("code") or "", err.get("message") or ""
+
+
 # ---------------- alur utama ----------------
 def run_giveaway(now=None, rng=None, dry_run=False):
     """Jalankan satu undian harian. Balik dict hasil.
@@ -587,6 +608,29 @@ def run_giveaway(now=None, rng=None, dry_run=False):
         return {"status": "skipped_low_balance", "draw_id": draw_id,
                 "participants": peserta, "winner_chat_id": winner,
                 "balance": balance, "reserve": reserve, "free": free}
+    # Antrean Pre-Order berbayar didahulukan (14 Des 2026): hadiah
+    # tidak mengambil stok selama antrean Regular 1 Hari menunggu.
+    if any(o.get("status") == "preorder_waiting" and o.get("po_regular")
+           and o.get("product") == PRIZE_PRODUCT
+           for o in fetch_orders_fresh()[0]):
+        record = {"draw_id": draw_id, "date": draw_date,
+                  "participants": len(peserta),
+                  "winner_chat_id": winner, "trx_id": None,
+                  "window_start": window_start, "window_end": window_end,
+                  "product": PRIZE_PRODUCT, "quantity": PRIZE_QTY,
+                  "prize_modal": PRIZE_MODAL, "status": "pending_stock",
+                  "error": "antrean Pre-Order didahulukan",
+                  "stock_notified": True}
+        data["draws"].append(record)
+        _save_giveaways(data)
+        msg = ("⏳ Giveaway %s: hadiah TERTUNDA, antrean Pre-Order "
+               "pembeli didahulukan. Retry otomatis jalan begitu "
+               "antrean kosong." % draw_id)
+        print(msg)
+        if b.ADMIN_CHAT_ID:
+            b.send_message(b.ADMIN_CHAT_ID, msg)
+        return {"status": "pending_stock", "draw_id": draw_id,
+                "participants": peserta, "winner_chat_id": winner}
     password = "Giveaway" + "".join(random.choice(string.digits)
                                      for _ in range(4))
     key = "GIVEAWAY-%s" % draw_id
@@ -603,9 +647,7 @@ def run_giveaway(now=None, rng=None, dry_run=False):
               "product": PRIZE_PRODUCT, "quantity": PRIZE_QTY,
               "prize_modal": PRIZE_MODAL}
     if not res.get("ok"):
-        err = res.get("error") or {}
-        ecode = err.get("code") or ""
-        emsg = err.get("message") or ""
+        ecode, emsg = _mm_error(res)
         if b._is_mm_out_of_stock(ecode, emsg):
             # Stok hadiah habis: hadiah TERTUNDA, bukan gagal.
             # Pemenang belum diumumkan; retry otomatis tiap 30 menit
@@ -708,6 +750,14 @@ def retry_pending(now=None):
             continue
         draw_id = rec.get("draw_id")
         winner = rec.get("winner_chat_id")
+        if any(o.get("status") == "preorder_waiting"
+               and o.get("po_regular")
+               and o.get("product") == PRIZE_PRODUCT
+               for o in fetch_orders_fresh()[0]):
+            results.append({"draw_id": draw_id,
+                            "status": "still_pending",
+                            "reason": "antrean_preorder"})
+            continue
         balance, reserve, free = reseller_free_balance()
         if free is None or free < PRIZE_MODAL:
             # Saldo belum cukup: diam, coba lagi siklus berikut.
@@ -737,9 +787,7 @@ def retry_pending(now=None):
         mstatus = res_data.get("status")
         accounts = res_data.get("accounts") or []
         if not res.get("ok"):
-            err = res.get("error") or {}
-            ecode = err.get("code") or ""
-            emsg = err.get("message") or ""
+            ecode, emsg = _mm_error(res)
             if b._is_mm_out_of_stock(ecode, emsg):
                 # Stok masih habis: tetap tertunda, diam.
                 results.append({"draw_id": draw_id,
