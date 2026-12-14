@@ -1349,8 +1349,9 @@ def main_menu_keyboard(chat_id=None, products=None):
     rows = [
         [(t(chat_id, "menu_order"), "order", "success")],
     ]
-    if _regular_out_of_stock(products):
-        rows.append([(t(chat_id, "menu_preorder"), "preorder_list", "success")])
+    # Tombol Pre-Order selalu tampil (Sendy 14 Des 2026): stok ready
+    # pun antrean Pre-Order harus tetap bisa ditemukan.
+    rows.append([(t(chat_id, "menu_preorder"), "preorder_list", "success")])
     rows += [
         [(t(chat_id, "menu_balance"), "saldo", "primary")],
         [(t(chat_id, "menu_subscription"), "sub:list", "primary"),
@@ -8070,7 +8071,10 @@ def _po_retest_type(order, product):
         except (TypeError, ValueError):
             base = None
         if base is not None:
-            return raw > base
+            # Katalog naik dari base ATAU stok katalog sudah cukup
+            # untuk order ini (restock kecil sesudah base raksasa
+            # tetap sinyal, Sendy 14 Des 2026).
+            return raw > base or raw >= int(order.get("quantity") or 0)
         try:
             age = now - int(entry.get("at") or 0)
         except (TypeError, ValueError):
@@ -15093,6 +15097,15 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     #   pendek tebal-miring sebagai pesan bawah (sekali per order).
     # - Kedua tipe habis: sama seperti produk habis (PO / layar order).
     _is_po_regular = bool(is_po) and product_id in PO_REGULAR_PRODUCTS
+    # Prioritas Pre-Order (Sendy 14 Des 2026): selama masih ada
+    # antrean PO berbayar untuk produk ini, order baru TIDAK boleh
+    # menyalip mengambil stok restock — order baru ikut antre
+    # Pre-Order di belakang mereka.
+    _po_queue_ahead = product_id in PO_REGULAR_PRODUCTS and any(
+        o.get("status") == "preorder_waiting" and o.get("po_regular")
+        and o.get("product") == product_id for o in orders)
+    if _po_queue_ahead:
+        _is_po_regular = True
     if not product.get("available"):
         send_message(chat_id, "⚠️ %s sedang maintenance, tidak bisa dibeli." % (
             product.get("name") or product_id))
@@ -15174,14 +15187,16 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     # 2026 01:30 WIB): Regular = beli langsung kalau stok ada, PO
     # kalau habis. Jadi is_po final hanya True kalau stok
     # benar-benar tidak cukup untuk order ini.
-    _final_is_po = bool(_is_po_regular) and _resolved_tipe is None
+    _final_is_po = bool(_is_po_regular) and (
+        _resolved_tipe is None or _po_queue_ahead)
     # Tipe yang disimpan di order: tipe konkret yang dipakai (hasil
     # resolusi); kalau PO (kedua tipe habis), tipe PILIHAN pembeli —
     # PO Otomatis dicatat tetap "otomatis" (Sendy, 6 Des 2026 03:08
     # WIB), BUKAN jatuh ke "urut", supaya sapuan bisa kirim tipe
     # mana dulu yang ready. Tanpa ini PO Otomatis stuck menunggu
     # Urut saja.
-    _order_tipe = (_resolved_tipe if _resolved_tipe is not None
+    _order_tipe = (_selected_tipe if _po_queue_ahead
+                   else _resolved_tipe if _resolved_tipe is not None
                    else _selected_tipe)
     # Cek saldo reseller DULU sebelum QRIS tampil: kalau saldo kurang,
     # pembeli tidak boleh sampai bayar. Dulu cek ini hanya ada saat admin
