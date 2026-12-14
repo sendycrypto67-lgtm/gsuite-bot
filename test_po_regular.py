@@ -488,9 +488,8 @@ b.mm_get_account = lambda: {"ok": True,
 state_store[str(OLD)] = {"draft": {"product": "regular_1d", "quantity": 10,
                                    "dur": "1", "tipe": "otomatis"}}
 b.create_order_and_show_qris(OLD, "olduser")
-check("I5 order biasa ditolak: saldo 2000 - cadangan 1500 < modal 1500",
-      len([o for o in orders_now if o.get("buyer_chat_id") == OLD]) == 0
-      and any("melebihi batas pembelian" in t for _, t, _ in sent),
+check("I5 antrean PO di depan: order baru ikut Pre-Order, tidak menyalip",
+      len([o for o in orders_now if o.get("buyer_chat_id") == OLD and o.get("is_po")]) == 1,
       repr((orders_now, [t[:80] for _, t, _ in sent])))
 # Saldo cukup kalau cadangan sudah diperhitungkan.
 reset_ceiling()
@@ -586,8 +585,8 @@ check("J8 menu utama: tombol 'Pre-Order' saja di bawah Order kalau 1 Hari habis"
       _main_rows[0] == [("◈ Order", "order")]
       and _main_rows[1] == [("⏳ Pre-Order", "preorder_list")],
       repr(_main_rows))
-check("J8a menu utama: Pre-Order TIDAK tampil kalau semua Regular ada stok",
-      not any(cb == "preorder_list"
+check("J8a menu utama: Pre-Order SELALU tampil walau semua Regular ada stok",
+      any(cb == "preorder_list"
               for _row in (b.main_menu_keyboard(
                   NEW, products=[dict(p) for p in _cat(3000)]) or {}).get("inline_keyboard") or []
               for _btn in _row for cb in [_btn.get("callback_data")]))
@@ -998,12 +997,12 @@ check("P1d re-test: po_retest_at tercatat (untuk throttle)",
 check("P1e re-test: tipe sama dengan pilihan -> tanpa permintaan maaf",
       sent == [], repr(sent))
 
-# P2: katalog TIDAK naik (base 200, katalog 200) -> tetap menunggu.
+# P2: katalog tidak naik dari base tapi stok cukup untuk order -> retest (14 Des).
 _po_both_locked("GSB-PO-R2", base=200, stock1d=200)
 b.po_regular_resume_once()
-check("P2 re-test: katalog tidak naik -> tetap menunggu, tanpa antrean",
-      orders_now[0]["status"] == "preorder_waiting"
-      and queue_calls == [], repr((orders_now, queue_calls)))
+check("P2 re-test: stok katalog cukup -> diantrekan walau tidak naik dari base",
+      orders_now[0]["status"] == "awaiting_admin"
+      and len(queue_calls) == 1, repr((orders_now, queue_calls)))
 
 # P2b: katalog 0 -> tidak ada yang dicoba.
 _po_both_locked("GSB-PO-R2b", base=0, stock1d=0)
