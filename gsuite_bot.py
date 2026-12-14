@@ -4083,16 +4083,21 @@ def save_one_order(order):
     salinan lama (audit 2 Des 2026, K8)."""
     if not isinstance(order, dict) or not order.get("order_id"):
         return
-    orders = load_orders()
-    for i, o in enumerate(orders):
-        if o.get("order_id") == order["order_id"]:
-            order["_v"] = int(o.get("_v") or 0) + 1
-            orders[i] = order
-            break
-    else:
-        order["_v"] = int(order.get("_v") or 0) + 1
-        orders.append(order)
-    save_orders(orders)
+    with DATA_LOCK:
+        orders = load_orders()
+        for i, o in enumerate(orders):
+            if o.get("order_id") == order["order_id"]:
+                # Salinan basi tidak boleh menimpa tulisan lebih baru
+                # (audit 14 Des 2026, worker paralel).
+                if int(order.get("_v") or 0) < int(o.get("_v") or 0):
+                    return
+                order["_v"] = int(o.get("_v") or 0) + 1
+                orders[i] = order
+                break
+        else:
+            order["_v"] = int(order.get("_v") or 0) + 1
+            orders.append(order)
+        save_orders(orders)
 
 
 def load_users():
@@ -6346,9 +6351,7 @@ def _sync_stock_once_inner(_first):
     # broadcast (ini kabar yang mereka minta sendiri, bukan broadcast).
     # Sengaja tidak kena aturan _FIRST_SYNC: yang daftar tunggu memang
     # menunggu kabar ini, dan stoknya memang sudah ready.
-    _po_waiting_pids = {o.get("product") for o in load_orders()
-                        if o.get("status") == "preorder_waiting"
-                        and o.get("po_regular")}
+    _po_waiting_pids = _po_ahead_pids()
     for _pid in restocked_pids:
         # Antrean Pre-Order didahulukan (14 Des 2026): jangan undang
         # pembeli baru selama antrean lama belum terpenuhi.
@@ -6467,6 +6470,7 @@ def _sync_stock_once_inner(_first):
         _PENDING_RESTOCK_1D[0] = True
         _save_restock_broadcast_state()
     if (_old_1d == 0 and _new_1d >= RESTOCK_1D_ABUNDANT_MIN
+            and "regular_1d" not in _po_waiting_pids
             and not _first and not _general_fired):
         _now = time.time()
         if _now - _LAST_RESTOCK_1D_BROADCAST_AT[0] >= RESTOCK_1D_BROADCAST_DEBOUNCE:
@@ -6483,6 +6487,7 @@ def _sync_stock_once_inner(_first):
                 _PENDING_RESTOCK_1D[0] = True
                 _save_restock_broadcast_state()
     elif (_new_1d >= RESTOCK_1D_ABUNDANT_MIN
+            and "regular_1d" not in _po_waiting_pids
             and _PENDING_RESTOCK_1D[0] and not _first and not _general_fired
             and time.time() - _LAST_RESTOCK_1D_BROADCAST_AT[0]
             >= RESTOCK_1D_BROADCAST_DEBOUNCE):
@@ -7184,6 +7189,8 @@ def send_morning_broadcast(now=None):
     today = time.strftime("%Y-%m-%d", time.gmtime(now + WIB_OFFSET))
     state = _load_morning_state()
     if state.get("last_sent_date") == today:
+        return None
+    if _po_ahead_pids():
         return None
     ready, _reason = _morning_stock_ready()
     if not ready:
@@ -7925,6 +7932,11 @@ def paid_waiting_resume_once():
         # ulang (modal dobel). Admin kirim manual lewat admin_confirm.
         if o.get("delivery_parked"):
             continue
+        # PO yang diklaim sapuan sudah antre di worker; jangan
+        # antrekan ulang dengan source lama (audit 14 Des 2026:
+        # _queue_fulfill merutekannya kembali ke antrean PO).
+        if o.get("po_regular") or o.get("fulfill_queued"):
+            continue
         log("paid waiting resume %s (saldo dicek di fulfill)" % o["order_id"])
         _queue_fulfill(o["order_id"], o.get("paid_source") or "karuhun")
     # failed_balance: gagal terminal (saldo reseller kurang saat
@@ -8131,7 +8143,8 @@ def po_regular_resume_once():
         orders = load_orders()
         waiting = [o for o in orders
                    if o.get("status") == "preorder_waiting"
-                   and o.get("po_regular") and not o.get("trx_id")]
+                   and o.get("po_regular") and not o.get("trx_id")
+                   and not o.get("wallet_credited")]
         if not waiting:
             return
         # FIFO per (produk, tipe), lalu diproses menurut created_at
@@ -8203,13 +8216,18 @@ def po_regular_resume_once():
             _free = live_balance - po_committed_modal(
                 exclude_order_id=o.get("order_id"),
                 before_created_at=o.get("created_at"))
-            _free = max(0, _free - _committed_this_sweep)
+            # Modal kandidat yang baru diantrekan sudah terhitung di
+            # po_committed_modal (statusnya awaiting_admin), jangan
+            # dikurangkan dua kali (audit 14 Des 2026).
             # Rotasi cepat (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap
             # 1 menit cari Urut dan Acak sampai dapat (Urut dulu,
             # kalau belum cukup Random; PO Acak sebaliknya). Pilihan
             # pembeli dibaca dari tipe_selected (order lama tanpa
             # field itu jatuh ke tipe tercatat). PO Otomatis (Sendy,
             # 6 Des 2026 03:08 WIB) sudah fleksibel sejak awal.
+            if _domain_cap_blocks(o.get("product"),
+                                  o.get("domain") or "otomatis", qty):
+                continue
             _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
             _po_tipe, _sw = _resolve_tipe(product, qty, _sel, _free)
             _is_retest = False
@@ -12992,6 +13010,17 @@ def _po_paid_amount(order):
                or order.get("karuhun_amount") or order.get("manual_total") or 0)
 
 
+def _po_ahead_pids(orders=None):
+    """Produk Regular yang masih punya PO berbayar belum terpenuhi,
+    termasuk yang sudah diklaim sapuan (awaiting_admin/placing_order).
+    Prioritas PO tidak hilang hanya karena statusnya berubah."""
+    return {o.get("product") for o in (orders if orders is not None
+                                       else load_orders())
+            if o.get("po_regular") and not o.get("wallet_credited")
+            and o.get("status") in ("preorder_waiting", "awaiting_admin",
+                                    "placing_order")}
+
+
 def po_committed_modal(exclude_order_id=None, before_created_at=None):
     """Total modal (Rp) semua PO Regular yang menunggu (status
     preorder_waiting + po_regular). Cadangan modal PO (Sendy, 6 Des
@@ -15111,9 +15140,8 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     # antrean PO berbayar untuk produk ini, order baru TIDAK boleh
     # menyalip mengambil stok restock — order baru ikut antre
     # Pre-Order di belakang mereka.
-    _po_queue_ahead = product_id in PO_REGULAR_PRODUCTS and any(
-        o.get("status") == "preorder_waiting" and o.get("po_regular")
-        and o.get("product") == product_id for o in orders)
+    _po_queue_ahead = (product_id in PO_REGULAR_PRODUCTS
+                       and product_id in _po_ahead_pids(orders))
     if _po_queue_ahead:
         _is_po_regular = True
     if not product.get("available"):
@@ -15813,6 +15841,14 @@ def _queue_fulfill(order_id, source):
             # worker fulfill biasa supaya akun dibuat. Tanpa
             # pengecualian ini PO tidak pernah terpenuhi (rute PO
             # mengembalikannya ke preorder_waiting + pesan dobel).
+            # Bukti bayar persisten untuk semua provider otomatis
+            # (audit 14 Des 2026: iPaymu/2328 tidak ditandai).
+            if source in ("ipaymu", "2328", "karuhun", "balance"):
+                if not order.get("auto_paid") or not order.get("paid_source"):
+                    order["auto_paid"] = True
+                    order["paid_source"] = source
+                    save_one_order(order)
+                    order = find_order(load_orders(), order_id) or order
             _is_po = (bool(order.get("is_po"))
                       and order.get("product") in PO_REGULAR_PRODUCTS
                       and source != "po_sweep")
@@ -15822,11 +15858,9 @@ def _queue_fulfill(order_id, source):
             # ini ikut antre di belakang mereka.
             if (not _is_po and source != "po_sweep"
                     and order.get("product") in PO_REGULAR_PRODUCTS
-                    and any(o.get("status") == "preorder_waiting"
-                            and o.get("po_regular")
-                            and o.get("product") == order.get("product")
-                            and o.get("order_id") != order_id
-                            for o in orders)):
+                    and order.get("product") in _po_ahead_pids(
+                        [o for o in orders
+                         if o.get("order_id") != order_id])):
                 order["is_po"] = True
                 save_one_order(order)
                 _is_po = True
@@ -16067,7 +16101,7 @@ def _fulfill_paid_order_inner(order_id, source):
         # lebih dulu (PO sendiri tidak dihitung). PO yang dipenuhi
         # hanya kalah dari PO yang lebih dulu.
         _bal_avail = max(0, balance - po_committed_modal(
-            exclude_order_id=(order_id if _is_po else None),
+            exclude_order_id=order_id,
             before_created_at=order.get("created_at")))
         if _bal_avail < need:
             if _is_po:
