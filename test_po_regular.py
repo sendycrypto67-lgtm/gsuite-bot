@@ -344,14 +344,14 @@ check("E1 sapuan: PO 1d acak paling awal (A) diantrekan ke fulfill",
       ("GSB-PO-A", "po_sweep") in queue_calls
       and _by_id["GSB-PO-A"]["status"] == "awaiting_admin",
       repr((queue_calls, _by_id["GSB-PO-A"])))
-check("E2 sapuan: PO 1d acak kedua (B) TETAP menunggu (satu per grup)",
-      _by_id["GSB-PO-B"]["status"] == "preorder_waiting"
-      and ("GSB-PO-B", "po_sweep") not in queue_calls)
+check("E2 sapuan cepat: PO 1d acak kedua (B) ikut diantrekan sekaligus",
+      _by_id["GSB-PO-B"]["status"] == "awaiting_admin"
+      and ("GSB-PO-B", "po_sweep") in queue_calls)
 check("E3 sapuan: PO 3d urut (grup lain) ikut diantrekan",
       ("GSB-PO-C", "po_sweep") in queue_calls
       and _by_id["GSB-PO-C"]["status"] == "awaiting_admin")
-check("E4 sapuan: tepat 2 antrean (satu per produk+tipe)",
-      len(queue_calls) == 2, repr(queue_calls))
+check("E4 sapuan cepat: semua PO yang stoknya cukup antre sekaligus",
+      len(queue_calls) == 3, repr(queue_calls))
 
 # ---------- F. sapuan tetap menunggu saat stok kurang ----------
 reset_ceiling()
