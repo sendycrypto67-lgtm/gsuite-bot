@@ -4066,10 +4066,10 @@ def save_orders(orders):
             if isinstance(o, dict) and o.get("order_id") and o["order_id"] not in seen:
                 merged.append(o)
                 seen.add(o["order_id"])
-        _save_json(ORDERS_FILE, merged)
-        # Cadangan berputar (audit 2 Des 2026, S14): .bak + .bak.1/.bak.2,
-        # supaya satu merge rusak tidak meracuni satu-satunya cadangan.
+        # Rotasi SEBELUM menimpa (audit 14 Des 2026): .bak harus
+        # versi sebelumnya, bukan hasil merge terbaru.
         _rotate_backup(ORDERS_FILE)
+        _save_json(ORDERS_FILE, merged)
 
 
 def save_one_order(order):
@@ -7562,6 +7562,7 @@ def _find_unclaimed_mm_order(order, orders):
     lo = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(anchor))
     hi = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(anchor + 900))
     best = None
+    _cands = 0
     for m in mm_orders:
         if m.get("trx_id") in claimed:
             continue
@@ -7574,10 +7575,12 @@ def _find_unclaimed_mm_order(order, orders):
             continue
         if (m.get("status") or "") not in ("processing", "success", "partial"):
             continue
-        # Ambil yang paling awal dibuat setelah order (paling cocok).
+        _cands += 1
         if best is None or mc < str(best.get("created_at") or ""):
             best = m
-    return best
+    # Kandidat ambigu (worker paralel produk+jumlah sama): jangan
+    # adopsi, bisa mengambil akun pembeli lain (audit 14 Des 2026).
+    return best if _cands == 1 else None
 
 
 def _poll_mm_order_once(trx_id):
@@ -9431,7 +9434,7 @@ PHRASES_EN = {
 
 _PROTECT_RE = re.compile(
     r"(<pre>.*?</pre>|<code>.*?</code>|"
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\S+)?|"
     r"https?://\S+|t\.me/\S+|@[A-Za-z0-9_]{3,})", re.S)
 
 
@@ -12497,8 +12500,6 @@ def _check_wallet_reserve_warn():
                    for cid, rec in bals.items()]
         entries = [(cid, bal) for cid, bal in entries if bal > 0]
         total = sum(bal for _, bal in entries)
-        if total <= 0:
-            return
         # The PO modal reserve is included (Sendy, 6 Dec 2026): the
         # required balance = each user's worst-case modal equivalent
         # + the modal of waiting POs.
@@ -13058,8 +13059,17 @@ def po_committed_modal(exclude_order_id=None, before_created_at=None):
                     continue
                 total += _modal
             elif _st in ("awaiting_admin", "placing_order") and o.get("auto_paid"):
+                if (before_created_at is not None
+                        and (o.get("created_at") or 0) >= before_created_at
+                        and not o.get("po_regular")):
+                    continue
                 total += _modal
             elif _st in ("awaiting_karuhun", "awaiting_ipaymu"):
+                # QRIS belum dibayar tidak mengalahkan PO berbayar
+                # yang lebih dulu (audit 14 Des 2026).
+                if (before_created_at is not None
+                        and (o.get("created_at") or 0) >= before_created_at):
+                    continue
                 _exp = (int(o.get("karuhun_expires_at_server") or 0)
                         or int(o.get("ipaymu_expired_at") or 0)
                         or (int(o.get("created_at") or 0) + KARUHUN_QRIS_TTL))
@@ -16267,6 +16277,8 @@ def _fulfill_paid_order_inner(order_id, source):
         order["tipe"] = _res
         save_one_order(order)
     email_style = "berurut" if order.get("tipe") == "urut" else "acak"
+    _record_mm_create(order, order["order_id"])
+    save_one_order(order)
     res = mm_create_order(order["product"], order["quantity"], order["order_id"],
                           domain=domain, password=req_password, email_style=email_style,
                           preorder=is_preorder)
