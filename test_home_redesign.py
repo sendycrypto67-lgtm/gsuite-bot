@@ -117,8 +117,8 @@ def reset_tier():
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 8 tombol callback (Order, Saldo, Langganan, Info, Akun Saya, Bahasa, Setting Akun, Giveaway)",
-      [cb_ for _, cb_ in _btns if cb_] == ["order", "saldo", "sub:list",
+check("R1 beranda: tepat 9 tombol callback (Order, Pre-Order, Saldo, Langganan, Info, Akun Saya, Bahasa, Setting Akun, Giveaway)",
+      [cb_ for _, cb_ in _btns if cb_] == ["order", "preorder_list", "saldo", "sub:list",
                                     "info", "account", "language",
                                     "settings", "giveaway"],
       repr(_btns))
@@ -128,8 +128,8 @@ check("R3 beranda: History/Testimoni/Refresh/S&K TIDAK di beranda; Setting Akun 
       not any(cb_ in ("riwayat", "testimoni", "stock", "sk")
               for _, cb_ in _btns)
       and ("⚙️ Setting Akun", "settings") in _btns, repr(_btns))
-check("R4 beranda: Pre-Order TIDAK tampil kalau semua Regular ada stok",
-      not any(cb_ == "preorder_list" for _, cb_ in _btns), repr(_btns))
+check("R4 beranda: Pre-Order SELALU tampil walau semua Regular ada stok",
+      any(cb_ == "preorder_list" for _, cb_ in _btns), repr(_btns))
 
 # ---------- 2. Pre-Order kondisional ----------
 install_stubs(_cat(s1=9))
@@ -149,12 +149,12 @@ check("R7 Pre-Order MUNCUL kalau Regular 3 Hari stok 0",
 install_stubs(_cat(s1=9))
 paused_now.add("regular_1d")
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
-check("R8 Pre-Order TIDAK muncul kalau yang habis itu dijeda (1 Hari dijeda)",
-      ("⏳ Pre-Order", "preorder_list") not in flat(_kb))
+check("R8 Pre-Order tetap muncul walau yang habis itu dijeda",
+      ("⏳ Pre-Order", "preorder_list") in flat(_kb))
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW)
-check("R9 tanpa katalog, Pre-Order tidak tampil (tidak tebak-tebak)",
-      ("⏳ Pre-Order", "preorder_list") not in flat(_kb))
+check("R9 tanpa katalog, Pre-Order tetap tampil",
+      ("⏳ Pre-Order", "preorder_list") in flat(_kb))
 
 # ---------- 3. sambutan: harga ringkas ke bawah ----------
 install_stubs(_cat())
