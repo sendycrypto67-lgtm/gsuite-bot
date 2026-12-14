@@ -7890,7 +7890,7 @@ def failed_order_credit_loop():
 # Interval cek pesanan sudah dibayar tapi menunggu saldo (Sendy,
 # 1 Des 2026): tiap 60 detik, bukan 15 menit, supaya begitu saldo
 # reseller cukup, akun langsung dibuat tanpa menunggu lama.
-PAID_WAITING_RESUME_INTERVAL = 60
+PAID_WAITING_RESUME_INTERVAL = 15
 
 
 def paid_waiting_resume_once():
@@ -8162,20 +8162,23 @@ def po_regular_resume_once():
         # produk itu yang sedang dipenuhi (awaiting_admin /
         # placing_order berbayar — lintas putaran). Unit yang sudah
         # dijanjikan putaran ini juga dilacak per produk.
-        _in_flight_products = set()
+        # Sendy 14 Des 2026: sapuan lama hanya mengantrekan SATU PO
+        # per produk per menit, stok restock keburu habis disapu
+        # reseller lain. Sekarang semua PO yang stok + saldo bebasnya
+        # cukup diantrekan sekaligus dalam satu putaran (FIFO tetap),
+        # unit order yang sedang dipenuhi dihitung sebagai komitmen
+        # supaya tidak mengantrekan melebihi stok.
+        _committed_this_sweep = 0
+        _committed_units = {}
         for _o2 in orders:
             if (_o2.get("status") in ("awaiting_admin", "placing_order")
                     and _o2.get("auto_paid")):
-                _in_flight_products.add(_o2.get("product"))
-        _committed_this_sweep = 0
-        _queued_products = set()
-        _committed_units = {}
+                _pid2 = _o2.get("product")
+                _committed_units[_pid2] = (
+                    _committed_units.get(_pid2, 0)
+                    + int(_o2.get("quantity") or 0))
         for o in candidates:
             _key = o.get("product")
-            if _key in _queued_products:
-                continue
-            if _key in _in_flight_products:
-                continue
             product = find_product(products, o.get("product"))
             if product is None:
                 continue
@@ -8248,7 +8251,6 @@ def po_regular_resume_once():
                 save_one_order(_f2)
                 fresh = _f2
             if _queue_fulfill(fresh["order_id"], "po_sweep"):
-                _queued_products.add(_key)
                 _committed_units[_key] = _committed_units.get(_key, 0) + qty
                 _committed_this_sweep += _need
                 if _is_retest:
@@ -8289,14 +8291,14 @@ def paid_waiting_resume_loop():
         return
     while True:
         try:
-            time.sleep(PAID_WAITING_RESUME_INTERVAL)
             paid_waiting_resume_once()
-            # Sapuan PO Regular (Sendy, 6 Des 2026): jalan di loop
-            # 60 detik yang sama — begitu stok kembali, PO paling
-            # awal diantrekan ke fulfill.
+            # Sapuan PO Regular: jalan tiap 15 detik dan langsung
+            # saat bot nyala (Sendy 14 Des 2026, stok restock cepat
+            # habis disapu reseller lain).
             po_regular_resume_once()
         except Exception as e:
             log("paid waiting resume error %s" % e)
+        time.sleep(PAID_WAITING_RESUME_INTERVAL)
 
 
 DEFAULT_PREFS = {"workspace": "regular_1d",
