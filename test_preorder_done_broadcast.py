@@ -99,8 +99,12 @@ b.get_products = lambda force=False: [dict(p) for p in _products_now.values()]
 b.load_stock_snapshot = lambda: dict(_store)
 b.save_stock_snapshot = lambda s: (_store.clear(), _store.update(s))
 
-READY = {"regular_1d": 100, "regular_3d": 100, "regular_7d": 100,
+READY = {"regular_1d": 300, "regular_3d": 100, "regular_7d": 100,
          "hotmail": 0}   # Hotmail kosong bukan syarat
+# Ready tapi sisa stok di bawah ambang 14 Des 2026 (1 Hari < 300):
+# broadcast khusus ditahan, pantauan tetap terpasang.
+BUYABLE_THIN = {"regular_1d": 100, "regular_3d": 100, "regular_7d": 100,
+                "hotmail": 0}
 THIN = {"regular_1d": 13, "regular_3d": 5, "regular_7d": 12,
         "hotmail": 275}
 PO = [{"order_id": "PO-1", "status": "preorder_waiting",
@@ -235,6 +239,25 @@ b.sync_stock_once()
 check("anti-dobel: putaran berikut tidak ada kabar ready kedua",
       len(broadcasts) == 1 and ready_calls == [] and one_d_calls == [],
       repr((broadcasts, ready_calls, one_d_calls)))
+
+# 5B. Syarat sisa stok (Sendy 14 Des 2026): PO kosong + stok ready
+#     tapi 1 Hari hanya 100 (< 300) -> broadcast ditahan dan state
+#     belum sent; begitu sisa stok mencapai 300/100/100 -> terkirim.
+reset()
+orders_now.extend(DONE)
+set_prev(BUYABLE_THIN)
+set_products(BUYABLE_THIN)
+b.sync_stock_once()
+check("sisa stok tipis: broadcast ditahan",
+      broadcasts == [], repr(broadcasts))
+check("sisa stok tipis: pantauan tetap terpasang",
+      b._preorder_done_broadcast_armed() is True)
+set_prev(BUYABLE_THIN)
+set_products(READY)
+b.sync_stock_once()
+check("sisa stok mencapai ambang: broadcast terkirim",
+      len(broadcasts) == 1 and broadcasts[0][0] == EXPECTED_ID,
+      repr(broadcasts))
 
 # 6. State sudah sent sejak awal (pantauan mati) -> syarat terpenuhi
 #    pun tidak kirim broadcast khusus.
