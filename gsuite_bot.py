@@ -7901,7 +7901,7 @@ def failed_order_credit_loop():
 # Interval cek pesanan sudah dibayar tapi menunggu saldo (Sendy,
 # 1 Des 2026): tiap 60 detik, bukan 15 menit, supaya begitu saldo
 # reseller cukup, akun langsung dibuat tanpa menunggu lama.
-PAID_WAITING_RESUME_INTERVAL = 15
+PAID_WAITING_RESUME_INTERVAL = 5
 
 
 def paid_waiting_resume_once():
