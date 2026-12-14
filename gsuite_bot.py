@@ -4840,6 +4840,17 @@ def _resolve_failed_paid_order(order):
                         and _is_mm_out_of_stock(_derr.get("code"),
                                                 _derr.get("message"))):
                     return bool(_convert_paid_to_po(fresh))
+                if fresh.get("po_regular") and _is_temporary_failure(
+                        {"api_error": "%s %s" % (_derr.get("code") or "",
+                                                 _derr.get("message") or "")}):
+                    # PO gagal sementara (provision_incomplete dsb):
+                    # kembali antre, bukan dikredit terminal
+                    # (perawatan 15 Des 2026).
+                    fresh["trx_id"] = None
+                    save_one_order(fresh)
+                    _po_back_to_waiting(fresh, "%s %s" % (
+                        _derr.get("code") or "", _derr.get("message") or ""))
+                    return True
                 return bool(_refund_balance_order_terminal(
                     fresh, fresh.get("api_error") or "gagal supplier"))
             time.sleep(20)
@@ -4852,6 +4863,11 @@ def _resolve_failed_paid_order(order):
             and fresh.get("product") in PO_REGULAR_PRODUCTS
             and _is_mm_out_of_stock("", fresh.get("api_error") or "")):
         return bool(_convert_paid_to_po(fresh))
+    if fresh.get("po_regular") and _is_temporary_failure(fresh):
+        # PO gagal sementara tanpa trx: kembali antre, bukan dikredit
+        # terminal (perawatan 15 Des 2026).
+        _po_back_to_waiting(fresh, fresh.get("api_error") or "")
+        return True
     if _refund_balance_order_terminal(
             fresh, fresh.get("api_error") or "gagal supplier"):
         return True
@@ -16563,6 +16579,18 @@ def _fulfill_paid_order_inner(order_id, source):
                 _convert_paid_to_po(order)
                 fade_order_admin_msgs(order)
                 return
+        if _is_po and _is_temporary_failure(
+                {"api_error": "%s %s" % (_mcode, _mmsg)}):
+            # PO Regular gagal sementara (mis. provision_incomplete
+            # 300/300 saat restock 14 Des 2026 23:57 WIB): order MM
+            # memang gagal, tapi pembeli PO tidak boleh kehilangan
+            # antrean dan direfund terminal. Kembali antre seperti
+            # jalur stok habis; sapuan coba lagi di restock berikut.
+            order["trx_id"] = None
+            save_one_order(order)
+            _po_back_to_waiting(order, "%s %s" % (_mcode, _mmsg))
+            fade_order_admin_msgs(order)
+            return
         order["trx_id"] = data.get("trx_id") or order.get("trx_id")
         order["status"] = "failed_api"
         order["api_error"] = "%s %s" % (_mcode, _mmsg)
