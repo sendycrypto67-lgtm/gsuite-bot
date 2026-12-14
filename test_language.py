@@ -169,7 +169,7 @@ check("L11 menu EN: My Balance, Subscription, [My Account | Language], Account S
       repr(_rows_en))
 check("L12 callback lama tidak berubah, hanya tambah language",
       [cb_ for _, cb_ in flat(b.main_menu_keyboard(ID_USER, products=_cat()))]
-      == ["order", "saldo", "sub:list", "info", "account", "language",
+      == ["order", "preorder_list", "saldo", "sub:list", "info", "account", "language",
           "settings", "giveaway"])
 
 # ---------- 4. layar Bahasa + callback pilih ----------
