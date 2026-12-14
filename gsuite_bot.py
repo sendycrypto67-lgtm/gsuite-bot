@@ -6346,8 +6346,13 @@ def _sync_stock_once_inner(_first):
     # broadcast (ini kabar yang mereka minta sendiri, bukan broadcast).
     # Sengaja tidak kena aturan _FIRST_SYNC: yang daftar tunggu memang
     # menunggu kabar ini, dan stoknya memang sudah ready.
+    _po_waiting_pids = {o.get("product") for o in load_orders()
+                        if o.get("status") == "preorder_waiting"
+                        and o.get("po_regular")}
     for _pid in restocked_pids:
-        if _pid in PO_REGULAR_PRODUCTS:
+        # Antrean Pre-Order didahulukan (14 Des 2026): jangan undang
+        # pembeli baru selama antrean lama belum terpenuhi.
+        if _pid in PO_REGULAR_PRODUCTS and _pid not in _po_waiting_pids:
             watchlist_notify_ready(
                 _pid, (snap.get(_pid) or {}).get("name") or _pid)
     # Broadcast ready HANYA kalau Regular 1/3/7 Hari semuanya sudah bisa
@@ -6361,6 +6366,11 @@ def _sync_stock_once_inner(_first):
     _all_buyable = all(
         ((snap.get(pid) or {}).get("eff_stock") or 0) > 0
         for pid in _BROADCAST_READY_PRODUCTS)
+    # Stok ready tapi antrean Pre-Order masih menunggu: itu bukan
+    # ready untuk pembeli baru, broadcast ready ditahan (pending
+    # tetap tercatat, terkirim setelah antrean kosong).
+    if _po_waiting_pids & set(_BROADCAST_READY_PRODUCTS):
+        _all_buyable = False
     # Broadcast satu kali Pre-Order selesai (13 Des 2026): diperiksa
     # pada putaran sync yang sama, tanpa polling supplier baru. Kalau
     # terkirim, broadcast restock umum + khusus 1 Hari putaran ini
@@ -15774,7 +15784,9 @@ def fade_order_admin_msgs(order):
 # tetap yang mencegah dua fulfill untuk order yang sama. Flag
 # fulfill_queued mencegah antrean ganda untuk order yang sama di
 # jendela antara antre dan klaim; dibersihkan worker setelah selesai.
-_FULFILL_QUEUE = queue.Queue()
+_FULFILL_QUEUE = queue.PriorityQueue()
+_FULFILL_SEQ = [0]
+_FULFILL_SEQ_LOCK = threading.Lock()
 _FULFILL_WORKER_STARTED = [False]
 
 
@@ -15804,6 +15816,20 @@ def _queue_fulfill(order_id, source):
             _is_po = (bool(order.get("is_po"))
                       and order.get("product") in PO_REGULAR_PRODUCTS
                       and source != "po_sweep")
+            # Order langsung yang dibuat sebelum antrean PO ada pun
+            # tidak boleh menyalip saat bayar (14 Des 2026): kalau
+            # ada antrean PO berbayar untuk produk yang sama, order
+            # ini ikut antre di belakang mereka.
+            if (not _is_po and source != "po_sweep"
+                    and order.get("product") in PO_REGULAR_PRODUCTS
+                    and any(o.get("status") == "preorder_waiting"
+                            and o.get("po_regular")
+                            and o.get("product") == order.get("product")
+                            and o.get("order_id") != order_id
+                            for o in orders)):
+                order["is_po"] = True
+                save_one_order(order)
+                _is_po = True
             if _is_po:
                 pass  # antrean PO ditangani di bawah, di luar lock
             else:
@@ -15825,7 +15851,13 @@ def _queue_fulfill(order_id, source):
         return False
     if _is_po:
         return _set_po_regular_waiting(order)
-    _FULFILL_QUEUE.put((order_id, source))
+    # Prioritas antrean fulfill: sapuan Pre-Order (pembeli lama yang
+    # sudah bayar dan menunggu) selalu di depan order baru.
+    with _FULFILL_SEQ_LOCK:
+        _FULFILL_SEQ[0] += 1
+        _seq = _FULFILL_SEQ[0]
+    _FULFILL_QUEUE.put((0 if source == "po_sweep" else 1, _seq,
+                        order_id, source))
     return True
 
 
@@ -15835,7 +15867,7 @@ def _fulfill_worker():
     satu order yang error tidak membunuh antrean."""
     while True:
         try:
-            order_id, source = _FULFILL_QUEUE.get()
+            _prio, _seq, order_id, source = _FULFILL_QUEUE.get()
         except Exception:
             continue
         try:
@@ -15859,9 +15891,14 @@ def _start_fulfill_worker():
     if _FULFILL_WORKER_STARTED[0]:
         return
     _FULFILL_WORKER_STARTED[0] = True
-    t = threading.Thread(target=_fulfill_worker, daemon=True,
-                         name="fulfill-worker")
-    t.start()
+    # Tiga worker paralel (14 Des 2026): stok restock hilang dalam
+    # hitungan menit, satu worker berurutan terlalu lambat mengambil
+    # stok untuk antrean Pre-Order. Klaim atomik per order tetap
+    # mencegah fulfill ganda.
+    for _i in range(3):
+        t = threading.Thread(target=_fulfill_worker, daemon=True,
+                             name="fulfill-worker-%d" % _i)
+        t.start()
 
 
 def fulfill_paid_order(order_id, source):
