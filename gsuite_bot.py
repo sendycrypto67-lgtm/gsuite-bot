@@ -8633,7 +8633,13 @@ def _mm_recent_order(product, quantity, since_epoch):
     setelah since_epoch, status processing/success/partial). Dipakai
     mm_create_order saat respons 202 tidak membawa trx_id: sebelum
     re-POST buta, pastikan dulu tidak ada order yang sudah terbuat di
-    server (audit 2 Des 2026, K9). Balik dict order MM atau None."""
+    server (audit 2 Des 2026, K9). Balik dict order MM atau None.
+    Worker paralel produk+jumlah sama (perawatan 16 Des 2026,
+    skenario e): trx yang sudah diklaim order lain tidak pernah
+    diambil, dan kandidat bebas lebih dari satu berarti ambigu —
+    balik None, jangan adopsi akun pembeli lain. Pemanggil aman:
+    jalur 202 re-POST dengan kunci idempotency yang sama, jalur
+    5xx/timeout menyerahkan ke sapuan adopsi yang terjaga."""
     try:
         res = mm_request("GET", "/orders", timeout=30)
         _d = (res.get("json") or {}).get("data") or {}
@@ -8643,9 +8649,17 @@ def _mm_recent_order(product, quantity, since_epoch):
     except Exception as e:
         log("cek order MM baru gagal: %s" % e)
         return None
+    try:
+        claimed = {o.get("trx_id") for o in load_orders()
+                   if o.get("trx_id")}
+    except Exception:
+        claimed = set()
     lo = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(since_epoch))
     best = None
+    _cands = 0
     for m in mm_orders:
+        if m.get("trx_id") in claimed:
+            continue
         if m.get("product") != product:
             continue
         if int(m.get("quantity") or 0) != int(quantity or 0):
@@ -8655,9 +8669,10 @@ def _mm_recent_order(product, quantity, since_epoch):
         mc = str(m.get("created_at") or "")
         if mc < lo:
             continue
+        _cands += 1
         if best is None or mc < str(best.get("created_at") or ""):
             best = m
-    return best
+    return best if _cands == 1 else None
 
 
 def _record_mm_create(order, key, when_epoch=None):
@@ -17717,8 +17732,11 @@ def _fulfill_paid_order_inner(order_id, source):
                 except Exception:
                     _existing = None
                 if _existing and _existing.get("trx_id"):
-                    order["trx_id"] = _existing["trx_id"]
-                    save_one_order(order)
+                    # Cek ulang klaim di bawah lock (perawatan
+                    # 16 Des 2026): snapshot _find_unclaimed bisa
+                    # basi, dua resolver paralel bisa melihat trx
+                    # yang sama sebagai bebas.
+                    _adopt_mm_trx(order, _existing["trx_id"])
                 _po_back_to_waiting(order, "%s %s" % (code, msg))
                 return
             log("fulfill %s: create gagal (%s), serahkan ke sapuan berikut" % (order_id, code))
