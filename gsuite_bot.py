@@ -55,7 +55,7 @@ accounts per Rp100.000 modal = 100000 // modal, rounded down):
     supplier has it under maintenance, so it is NOT sold until it is
     available again.
   - GSuite X Payment GPY (Pre-Order, Sendy 3 Dec 2026; list raised
-    9 Dec 2026): FLAT list Rp1.590/account every day (modal 1.000,
+    9 Dec 2026): FLAT list Rp2.400/account every day (modal 1.500,
     profit 590, min 20). The Friday-Sunday promo Rp1.350 was REMOVED
     9 Dec 2026 (Sendy: hapus semua jalur di bawah Rp50.000 untung
     per Rp100.000 modal). Pre-order: balance is charged up front, the
@@ -265,21 +265,21 @@ SELL_PRICE_PER_ACCOUNT = {
     "regular_7d": 880,      # jual 880/akun (modal 550, biaya 556, untung 324)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
     "hotmail": 1270,        # jual 1270/akun (modal 800, biaya 808, untung 462)
-    "gxp_gpy": 1590,        # jual 1590/akun FLAT (modal 1000, biaya 1010, untung 580)
+    "gxp_gpy": 2400,        # jual 2400/akun FLAT (modal 1500 sejak 15 Des 2026, biaya 1515, untung 885)
 }
 # Modal per account (Rp) from the MM catalog — used ONLY to compute the
 # wallet reserve (worst-case modal equivalent). Order billing uses the
 # live modal from GET /products, not these constants.
 MODAL_PER_ACCOUNT = {
     "regular_1d": 150, "regular_3d": 350, "regular_7d": 550,
-    "youtube_b_35d": 2000, "hotmail": 800, "gxp_gpy": 1000,
+    "youtube_b_35d": 2000, "hotmail": 800, "gxp_gpy": 1500,
 }
 # GSuite X Payment GPY — FLAT list price every day (Sendy 9 Dec 2026:
-# promo Rp1.350 Jumat-Minggu DIHAPUS, list naik Rp1.580 -> Rp1.590).
+# promo Rp1.350 Jumat-Minggu DIHAPUS, list naik Rp1.580 -> Rp2.400).
 # SELL_PRICE_PER_ACCOUNT above stores the same flat price; the price
 # actually charged always goes through gxp_sell_price()
 # (sell_price_for_user).
-GXP_LIST_PRICE = 1590
+GXP_LIST_PRICE = 2400
 
 
 def tier_sell_price(product_id, tier=None):
@@ -301,7 +301,7 @@ def _hemat_vs_1d(sell_n, n, sell_1):
 
 
 def gxp_sell_price(epoch=None, chat_id=None, tier=None):
-    """GXP sell price per account: FLAT list Rp1.590 every day since
+    """GXP sell price per account: FLAT list Rp2.400 every day since
     9 Dec 2026 (promo Rp1.350 Jumat-Minggu dihapus atas kata Sendy).
     The arguments are kept for callers and ignored."""
     return GXP_LIST_PRICE
@@ -11372,7 +11372,7 @@ def sell_price_for_user(product_id, quantity, chat_id):
     Rp230/Rp190), promo GXP Rp1.350 Jumat-Minggu, dan tier lama
     grandfathered (harga lama + 7% topup). Qty 10 kini harga list
     normal Rp240 seperti jumlah lainnya. GXP harga list flat
-    Rp1.590 setiap hari. Hotmail tidak pernah promo."""
+    Rp2.400 setiap hari. Hotmail tidak pernah promo."""
     if product_id == "gxp_gpy":
         return gxp_sell_price()
     return tier_sell_price(product_id)
@@ -11955,7 +11955,7 @@ def welcome_text(chat_id, username, products):
     else:
         lines.append("◈ Hotmail: %s" % t(chat_id, "stock_out"))
     # Prices are flat for all users (Sendy 9 Des 2026): 240/560/880/
-    # 1270, GXP 1590. Perapihan beranda (Sendy 7 Des 2026 22:00 WIB):
+    # 1270, GXP 2400. Perapihan beranda (Sendy 7 Des 2026 22:00 WIB):
     # di beranda tinggal SATU baris ringkas — Regular mulai (harga
     # 1 Hari, yang termurah), Hotmail, dan GXP (harga flat);
     # daftar lengkapnya ada di layar Order (order_price_lines).
@@ -15056,7 +15056,7 @@ def show_hotmail_order(chat_id, qty=None, message=None):
 
 def gxp_summary_text(chat_id, qty):
     """GXP GPY order summary (Pre-Order, Sendy 3 Dec 2026).
-    Harga flat Rp1.590 setiap hari sejak 9 Des 2026 (promo Rp1.350
+    Harga flat Rp2.400 setiap hari sejak 9 Des 2026 (promo Rp1.350
     Jumat-Minggu + tier lama dihapus)."""
     product = find_product(get_products(force=False), "gxp_gpy")
     sell_each = gxp_sell_price()
@@ -15084,7 +15084,7 @@ def gxp_summary_text(chat_id, qty):
 
 def show_gxp_intro(chat_id, message=None):
     """GSUITE X PAYMENT GPY screen, supplier-style: pre-order info,
-    minimum order, price, pick a quantity. Harga flat Rp1.590 setiap
+    minimum order, price, pick a quantity. Harga flat Rp2.400 setiap
     hari sejak 9 Des 2026 (promo Rp1.350 Jumat-Minggu dihapus)."""
     sell_each = gxp_sell_price()
     price_line = "• 20+ akun: %s/akun" % rp(sell_each)
