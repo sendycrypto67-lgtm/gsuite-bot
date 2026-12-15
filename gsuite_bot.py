@@ -13051,7 +13051,8 @@ def _po_ahead_pids(orders=None):
                                     "placing_order")}
 
 
-def po_committed_modal(exclude_order_id=None, before_created_at=None):
+def po_committed_modal(exclude_order_id=None, before_created_at=None,
+                       orders=None):
     """Total modal (Rp) semua PO Regular yang menunggu (status
     preorder_waiting + po_regular). Cadangan modal PO (Sendy, 6 Des
     2026): saldo reseller yang bebas dipakai order baru = saldo live
@@ -13071,11 +13072,13 @@ def po_committed_modal(exclude_order_id=None, before_created_at=None):
     stok/saldo terakhir yang sama dan yang kedua gagal lalu jadi
     PO/kredit. awaiting_admin TANPA auto_paid tidak dihitung: itu
     QRIS Manual yang buktinya belum dikonfirmasi admin (uang belum
-    tentu masuk)."""
+    tentu masuk).
+    orders: daftar order eksplisit (mis. orders fresh VPS yang dibaca
+    giveaway dari VM, orders lokalnya basi); None = load_orders()."""
     total = 0
     _now = int(time.time())
     try:
-        for o in load_orders():
+        for o in (orders if orders is not None else load_orders()):
             if exclude_order_id and o.get("order_id") == exclude_order_id:
                 continue
             _modal = int(o.get("modal_total") or 0)
