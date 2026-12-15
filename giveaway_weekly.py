@@ -122,6 +122,66 @@ def _save_giveaways(data):
     b._save_json(GIVEAWAYS_FILE, data)
 
 
+# Lock antar-proses (audit mendalam 15 Des 2026): undian cron,
+# retry cron, dan jalan manual tidak boleh bersamaan — dulu tidak
+# ada lock sama sekali, dua proses bisa sama-sama lolos cek
+# already_drawn, membuat order hadiah, mengirim DM, dan mengumumkan
+# dua kali, plus lost-update giveaways.json. Flock non-blocking di
+# file sebelah giveaways.json; yang kalah lock melewati putaran ini.
+import threading as _threading
+_GIVEAWAY_LOCK_STATE = _threading.local()
+
+
+class _GiveawayLock:
+    """Context manager flock giveaway. acquired=False kalau proses/
+    thread lain sedang memegangnya. Reentrant untuk thread yang sama
+    (run_giveaway/retry_pending tidak saling memanggil, tapi aman)."""
+
+    def __enter__(self):
+        if getattr(_GIVEAWAY_LOCK_STATE, "depth", 0):
+            _GIVEAWAY_LOCK_STATE.depth += 1
+            self.acquired = True
+            self._fp = None
+            return self
+        self._fp = None
+        self.acquired = False
+        try:
+            fp = open(GIVEAWAYS_FILE + ".lock", "a+", encoding="utf-8")
+            try:
+                import fcntl
+                fcntl.flock(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except ImportError:
+                import msvcrt
+                fp.seek(0)
+                msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+            self._fp = fp
+            self.acquired = True
+            _GIVEAWAY_LOCK_STATE.depth = 1
+            _GIVEAWAY_LOCK_STATE.fp = fp
+        except Exception:
+            try:
+                fp.close()
+            except Exception:
+                pass
+            self.acquired = False
+        return self
+
+    def __exit__(self, *exc):
+        depth = getattr(_GIVEAWAY_LOCK_STATE, "depth", 0)
+        if depth > 1:
+            _GIVEAWAY_LOCK_STATE.depth = depth - 1
+            return False
+        _GIVEAWAY_LOCK_STATE.depth = 0
+        fp = getattr(_GIVEAWAY_LOCK_STATE, "fp", None) or self._fp
+        _GIVEAWAY_LOCK_STATE.fp = None
+        if fp:
+            try:
+                fp.close()  # menutup file melepas flock
+            except Exception:
+                pass
+        return False
+
+
 def last_winner(data=None):
     """chat_id pemenang undian TERAKHIR saja (atau None).
 
@@ -422,7 +482,7 @@ def fetch_orders_fresh():
     sumber). PENTING: orders.json lokal di folder ini sudah basi
     (tinggal 1 order dari zaman bot di VM), jadi JANGAN pernah pakai
     load_orders() langsung untuk hitung peserta."""
-    tmp = "/tmp/orders_fresh_giveaway.json"
+    tmp = "/tmp/orders_fresh_giveaway_%s.json" % os.getpid()
     r = subprocess.run(
         ["scp", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes",
          "-o", "ConnectTimeout=15",
@@ -443,7 +503,7 @@ def fetch_orders_fresh():
 def fetch_users_fresh():
     """users.json terbaru dari VPS via scp; fallback ke cadangan
     backup monitor. Balik (users_dict, sumber)."""
-    tmp = "/tmp/users_fresh_giveaway_broadcast.json"
+    tmp = "/tmp/users_fresh_giveaway_broadcast_%s.json" % os.getpid()
     r = subprocess.run(
         ["scp", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes",
          "-o", "ConnectTimeout=15",
@@ -462,7 +522,7 @@ def fetch_prefs_fresh():
     """prefs.json terbaru dari VPS via scp (untuk bahasa penerima
     pengumuman, mode EN 11 Des 2026); fallback ke prefs lokal.
     Balik dict prefs ({} kalau gagal semua = semua Indonesia)."""
-    tmp = "/tmp/prefs_fresh_giveaway.json"
+    tmp = "/tmp/prefs_fresh_giveaway_%s.json" % os.getpid()
     try:
         r = subprocess.run(
             ["scp", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes",
@@ -560,6 +620,15 @@ def _mm_error(res):
 
 # ---------------- alur utama ----------------
 def run_giveaway(now=None, rng=None, dry_run=False):
+    """Undian harian di bawah lock antar-proses (15 Des 2026)."""
+    with _GiveawayLock() as _lock:
+        if not _lock.acquired:
+            print("Giveaway lain sedang jalan, undian dilewati.")
+            return {"status": "locked"}
+        return _run_giveaway_inner(now=now, rng=rng, dry_run=dry_run)
+
+
+def _run_giveaway_inner(now=None, rng=None, dry_run=False):
     """Jalankan satu undian harian. Balik dict hasil.
 
     Status: "done" (pemenang dipilih + hadiah dibuat + akun
@@ -646,18 +715,26 @@ def run_giveaway(now=None, rng=None, dry_run=False):
     password = "Giveaway" + "".join(random.choice(string.digits)
                                      for _ in range(4))
     key = "GIVEAWAY-%s" % draw_id
+    # Klaim persisten SEBELUM order hadiah dibuat (15 Des 2026):
+    # crash sesudah ini meninggalkan record prize_creating yang
+    # dilanjutkan retry, bukan undian ulang dengan pemenang baru.
+    record = {"draw_id": draw_id, "date": draw_date,
+              "participants": len(peserta),
+              "winner_chat_id": winner, "trx_id": None,
+              "window_start": window_start, "window_end": window_end,
+              "product": PRIZE_PRODUCT, "quantity": PRIZE_QTY,
+              "prize_modal": PRIZE_MODAL, "status": "prize_creating",
+              "password": password, "idempotency_key": key,
+              "claimed_at": int(time.time())}
+    data["draws"].append(record)
+    _save_giveaways(data)
     res = b.mm_create_order(PRIZE_PRODUCT, PRIZE_QTY, key,
                             email_style="acak", password=password)
     res_data = (res.get("json") or {}).get("data") or {}
     trx = res_data.get("trx_id")
     mstatus = res_data.get("status")
     accounts = res_data.get("accounts") or []
-    record = {"draw_id": draw_id, "date": draw_date,
-              "participants": len(peserta),
-              "winner_chat_id": winner, "trx_id": trx,
-              "window_start": window_start, "window_end": window_end,
-              "product": PRIZE_PRODUCT, "quantity": PRIZE_QTY,
-              "prize_modal": PRIZE_MODAL}
+    record["trx_id"] = trx
     if not res.get("ok"):
         ecode, emsg = _mm_error(res)
         if b._is_mm_out_of_stock(ecode, emsg):
@@ -667,7 +744,6 @@ def run_giveaway(now=None, rng=None, dry_run=False):
             record["status"] = "pending_stock"
             record["error"] = str(emsg or ecode)[:200]
             record["stock_notified"] = True
-            data["draws"].append(record)
             _save_giveaways(data)
             msg = ("⏳ Giveaway %s: stok hadiah habis, hadiah untuk "
                    "pemenang %s TERTUNDA (bukan gagal). Bot akan coba "
@@ -680,7 +756,6 @@ def run_giveaway(now=None, rng=None, dry_run=False):
             return dict(record, participants=peserta)
         record["status"] = "failed"
         record["error"] = str(emsg or res)[:200]
-        data["draws"].append(record)
         _save_giveaways(data)
         msg = ("⚠️ Giveaway %s gagal: order hadiah ke supplier "
                "gagal (%s). Pemenang %s belum dapat akun. Cek dan "
@@ -693,7 +768,6 @@ def run_giveaway(now=None, rng=None, dry_run=False):
     if mstatus not in ("done", "success", "partial") or not accounts:
         record["status"] = "pending_delivery"
         record["mm_status"] = mstatus
-        data["draws"].append(record)
         _save_giveaways(data)
         msg = ("⚠️ Giveaway %s: order hadiah sudah dibuat (trx %s, "
                "status %s) tapi akun belum lengkap. Pemenang %s "
@@ -706,12 +780,15 @@ def run_giveaway(now=None, rng=None, dry_run=False):
     if len(accounts) < PRIZE_QTY:
         print("Peringatan: akun hadiah hanya %d dari %d, tetap "
               "dikirim apa adanya." % (len(accounts), PRIZE_QTY))
-    sent = deliver_prize(winner, accounts, draw_id, password)
-    record["status"] = "done" if sent else "delivery_failed"
     record["accounts"] = [b.format_account_line(a, password)
                           for a in accounts]
     record["accounts_sent"] = len(accounts)
-    data["draws"].append(record)
+    record["status"] = "prize_created"
+    _save_giveaways(data)
+    sent = deliver_prize(winner, accounts, draw_id, password)
+    record["status"] = "delivered_unannounced" if sent else "delivery_failed"
+    if sent:
+        record["delivered_at"] = int(time.time())
     _save_giveaways(data)
     if not sent:
         msg = ("⚠️ Giveaway %s: akun hadiah sudah dibuat (trx %s) "
@@ -723,6 +800,9 @@ def run_giveaway(now=None, rng=None, dry_run=False):
             b.send_message(b.ADMIN_CHAT_ID, msg)
         return dict(record, participants=peserta)
     ok, fail = _deliver_and_announce(record)
+    record["announced_at"] = int(time.time())
+    record["status"] = "done"
+    _save_giveaways(data)
     print("Pengumuman terkirim ke %d pengguna, gagal %d" % (ok, fail))
     return dict(record, participants=peserta,
                 announce_ok=ok, announce_fail=fail)
@@ -748,20 +828,67 @@ def _deliver_and_announce(record):
 
 
 def retry_pending(now=None):
-    """Coba lagi hadiah yang tertunda karena stok habis (status
-    pending_stock). Dipanggil cron tiap 30 menit. Diam kalau tidak
-    ada yang tertunda atau stok masih habis. Balik list hasil per
-    undian yang diproses.
+    """Retry hadiah tertunda di bawah lock antar-proses (15 Des 2026)."""
+    with _GiveawayLock() as _lock:
+        if not _lock.acquired:
+            print("Giveaway lain sedang jalan, retry dilewati.")
+            return [{"status": "locked"}]
+        return _retry_pending_inner(now=now)
+
+
+def _retry_pending_inner(now=None):
+    """Coba lagi hadiah yang tertunda. Dipanggil cron tiap 30 menit.
+    Status yang dilanjutkan (15 Des 2026): pending_stock dan
+    prize_creating (klaim crash) membuat order hadiah, prize_created
+    dan delivery_failed mengirim akun yang sudah tersimpan,
+    delivered_unannounced hanya mengumumkan. Tiap transisi disimpan
+    segera, bukan di akhir putaran. Balik list hasil per undian.
     """
     now = int(now if now is not None else time.time())
     data = _load_giveaways()
     results = []
     changed = False
     for rec in data.get("draws") or []:
-        if rec.get("status") != "pending_stock":
+        if rec.get("status") not in ("pending_stock", "prize_creating",
+                                     "prize_created",
+                                     "delivered_unannounced",
+                                     "delivery_failed"):
             continue
         draw_id = rec.get("draw_id")
         winner = rec.get("winner_chat_id")
+        # Hadiah sudah terkirim, pengumuman terputus crash: umumkan
+        # saja, jangan kirim DM hadiah lagi.
+        if rec.get("status") == "delivered_unannounced":
+            ok, fail = _deliver_and_announce(rec)
+            rec["announced_at"] = int(time.time())
+            rec["status"] = "done"
+            _save_giveaways(data)
+            results.append(dict(rec, participants=[],
+                                announce_ok=ok, announce_fail=fail))
+            continue
+        # Akun sudah dibuat dan tersimpan: kirim dari simpanan,
+        # jangan buat order hadiah kedua.
+        if rec.get("status") in ("prize_created", "delivery_failed") \
+                and rec.get("accounts"):
+            sent = deliver_prize(winner, rec["accounts"], draw_id,
+                                 rec.get("password") or "")
+            if not sent:
+                rec["status"] = "delivery_failed"
+                _save_giveaways(data)
+                results.append({"draw_id": draw_id,
+                                "status": "still_pending",
+                                "reason": "kirim_gagal"})
+                continue
+            rec["delivered_at"] = int(time.time())
+            rec["status"] = "delivered_unannounced"
+            _save_giveaways(data)
+            ok, fail = _deliver_and_announce(rec)
+            rec["announced_at"] = int(time.time())
+            rec["status"] = "done"
+            _save_giveaways(data)
+            results.append(dict(rec, participants=[],
+                                announce_ok=ok, announce_fail=fail))
+            continue
         _fresh_orders = fetch_orders_fresh()[0]
         if _prize_po_ahead(_fresh_orders):
             results.append({"draw_id": draw_id,
@@ -790,6 +917,15 @@ def retry_pending(now=None):
         password = "Giveaway" + "".join(random.choice(string.digits)
                                          for _ in range(4))
         key = "GIVEAWAY-%s" % draw_id
+        # Klaim persisten sebelum create; password klaim lama dipakai
+        # ulang supaya akun dari dedupe supplier tetap cocok.
+        if rec.get("password"):
+            password = rec["password"]
+        rec["status"] = "prize_creating"
+        rec["password"] = password
+        rec["idempotency_key"] = key
+        rec["claimed_at"] = int(time.time())
+        _save_giveaways(data)
         res = b.mm_create_order(PRIZE_PRODUCT, PRIZE_QTY, key,
                                 email_style="acak", password=password)
         res_data = (res.get("json") or {}).get("data") or {}
@@ -800,6 +936,8 @@ def retry_pending(now=None):
             ecode, emsg = _mm_error(res)
             if b._is_mm_out_of_stock(ecode, emsg):
                 # Stok masih habis: tetap tertunda, diam.
+                rec["status"] = "pending_stock"
+                _save_giveaways(data)
                 results.append({"draw_id": draw_id,
                                 "status": "still_pending",
                                 "reason": "stok"})
@@ -834,10 +972,12 @@ def retry_pending(now=None):
         rec["accounts"] = [b.format_account_line(a, password)
                            for a in accounts]
         rec["accounts_sent"] = len(accounts)
+        rec["status"] = "prize_created"
+        _save_giveaways(data)
         sent = deliver_prize(winner, accounts, draw_id, password)
         if not sent:
             rec["status"] = "delivery_failed"
-            changed = True
+            _save_giveaways(data)
             msg = ("⚠️ Giveaway %s: akun hadiah sudah dibuat (trx %s) "
                    "tapi GAGAL terkirim ke pemenang %s. Akun "
                    "tersimpan di giveaways.json, kirim manual." % (
@@ -847,9 +987,13 @@ def retry_pending(now=None):
                 b.send_message(b.ADMIN_CHAT_ID, msg)
             results.append(dict(rec))
             continue
-        rec["status"] = "done"
-        changed = True
+        rec["delivered_at"] = int(time.time())
+        rec["status"] = "delivered_unannounced"
+        _save_giveaways(data)
         ok, fail = _deliver_and_announce(rec)
+        rec["announced_at"] = int(time.time())
+        rec["status"] = "done"
+        _save_giveaways(data)
         print("Giveaway %s terkirim lewat retry ke pemenang %s; "
               "pengumuman ke %d pengguna, gagal %d"
               % (draw_id, winner, ok, fail))
