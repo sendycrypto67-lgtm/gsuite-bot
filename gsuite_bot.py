@@ -138,7 +138,22 @@ ORDERS_FILE = os.path.join(BASE_DIR, "orders.json")
 DAILY_COUNT_FILE = os.path.join(BASE_DIR, "daily_order_count.json")
 DAILY_CREATE_COUNT_FILE = os.path.join(BASE_DIR, "daily_create_count.json")
 KARUHUN_RECONCILE_FILE = os.path.join(BASE_DIR, "karuhun_reconcile_alerted.json")
-KARUHUN_RECONCILE_INTERVAL = 600
+# Ledger pembayaran Karuhun yatim (audit mendalam 15 Des 2026):
+# pembayaran sukses yang belum ketemu pemiliknya dicatat persisten di
+# sini dan dicocokkan ulang tiap siklus reconcile, bukan hanya
+# di-alert sekali lalu dilupakan (kasus Rp25.000 15 Des 02:24 WIB).
+KARUHUN_ORPHANS_FILE = os.path.join(BASE_DIR, "karuhun_orphans.json")
+# 180 detik (15 Des 2026, dulu 600): API /transactions hanya
+# mengembalikan 20 transaksi terakhir tanpa pagination, siklus yang
+# lebih rapat mengurangi risiko tx yatim terdorong keluar daftar
+# sebelum sempat diperiksa. Ledger yatim persisten menutup sisanya.
+KARUHUN_RECONCILE_INTERVAL = 180
+# Antrean broadcast persisten (audit mendalam 15 Des 2026): job
+# broadcast massal disimpan ke file ini SEBELUM dikirim, lengkap
+# dengan daftar penerima yang sudah terkirim, supaya restart/crash
+# di tengah broadcast melanjutkan ke sisa penerima, bukan hilang
+# atau mengulang dari awal.
+BROADCAST_QUEUE_FILE = os.path.join(BASE_DIR, "broadcast_queue.json")
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
 STOCK_FILE = os.path.join(BASE_DIR, "stock_snapshot.json")
 BALANCE_FILE = os.path.join(BASE_DIR, "balance_snapshot.json")
@@ -3102,10 +3117,23 @@ def karuhun_reconcile_once():
     for o in orders:
         if o.get("karuhun_transaction_id"):
             known_txids.add(o["karuhun_transaction_id"])
+        for _extra in (o.get("extra_payment_txids") or []):
+            known_txids.add(_extra)
     # Transaksi top up saldo yang sudah dikredit juga bukan yatim.
     for t in load_topups():
         if t.get("karuhun_transaction_id"):
             known_txids.add(t["karuhun_transaction_id"])
+        for _extra in (t.get("extra_payment_txids") or []):
+            known_txids.add(_extra)
+    # Ledger kredit pembayaran kedua juga bukti tx sudah ditangani.
+    try:
+        for _key in (_load_balances().get("credits") or {}):
+            if _key.startswith("karuhun_tx:"):
+                known_txids.add(_key.split(":", 1)[1])
+            elif _key.startswith("topup_tx:"):
+                known_txids.add(_key.split(":", 1)[1])
+    except Exception:
+        pass
     # Muat daftar transaksi yang sudah ditangani. Format baru dict
     # {"version": 1, "txids": [...]}; format lama (list) tetap dibaca.
     # Kalau file utama hilang tapi .bak ada, pulihkan dari .bak supaya
@@ -3175,131 +3203,140 @@ def karuhun_reconcile_once():
             log("karuhun reconcile gagal simpan baseline: %s" % e)
         log("karuhun reconcile baseline: %s transaksi lama ditandai sudah dilihat" % len(seeded))
         return
-    # Cari pemilik transaksi yatim berdasarkan nominal + jendela waktu
-    # pembayaran (order dibuat .. QRIS kedaluwarsa + grace).
-    # (audit 2 Des 2026, S5): sertakan nominal SEMUA token (aktif +
-    # lama). Regen membuat nominal baru (kode unik beda), jadi pembeli
-    # yang membayar QRIS LAMA punya nominal yang beda dari
-    # karuhun_amount saat ini — tanpa ini, reconcile tidak menemukan
-    # pemiliknya dan malah meng-alert yatim palsu.
-    def _find_owner_candidates(amt, ts):
-        cands = []
-        for o in orders:
-            try:
-                _amounts = set()
-                if o.get("karuhun_amount"):
-                    _amounts.add(int(o["karuhun_amount"]))
-                for _old in (o.get("karuhun_old_tokens") or []):
-                    if isinstance(_old, dict) and _old.get("amount"):
-                        _amounts.add(int(_old["amount"]))
-                if not _amounts or int(amt) not in _amounts:
-                    continue
-                if o.get("karuhun_transaction_id"):
-                    continue  # sudah punya transaksi sendiri
-                _created = int(o.get("created_at") or 0)
-                _exp = int(o.get("karuhun_expired_at") or (_created + KARUHUN_QRIS_TTL))
-                if ts and not (_created - 60 <= ts <= _exp + PAYMENT_GRACE_SECONDS):
-                    continue
-                cands.append(o)
-            except Exception:
-                continue
-        return cands
-
-    _RECOVERABLE = ("awaiting_karuhun", "awaiting_admin", "cancelled",
-                    "expired_karuhun", "failed_api", "placing_order",
-                    "awaiting_payment_choice", "awaiting_proof")
-    # Kalau handled dipulihkan dari .bak, tulis ulang file utama supaya
-    # tidak hilang lagi.
+    # Audit mendalam 15 Des 2026, rekonsiliasi Karuhun: kandidat
+    # pemilik order+topup digabung (nominal semua token + jendela
+    # 24 jam, lihat _karuhun_tx_candidates), pembayaran terlambat dan
+    # pembayaran kedua dipulihkan/dikredit, dan yatim yang belum
+    # ketemu pemiliknya dicatat PERSISTEN di karuhun_orphans.json
+    # lalu dicocokkan ulang tiap siklus (termasuk sesudah tx keluar
+    # dari 20 transaksi terakhir API), bukan di-alert sekali lalu
+    # dilupakan. Tx handled lama yang belum tertaut dan berumur
+    # <72 jam ikut diperiksa ulang sekali dengan aturan baru.
+    orphans = _load_json_with_backup(KARUHUN_ORPHANS_FILE, {})
+    if not isinstance(orphans, dict):
+        orphans = {}
+    _orphans_changed = False
     changed = _restore_changed
     _n_tx = 0
     _n_recovered = 0
     _n_alerted = 0
+
+    def _process_tx(tid, amt, ts, issuer):
+        """Satu transaksi yatim: pulihkan/kredit kalau kandidat
+        tepat satu, kalau tidak catat yatim persisten + alert sekali
+        (eskalasi sekali sesudah 24 jam belum tuntas)."""
+        nonlocal _orphans_changed, _n_recovered, _n_alerted, changed
+        cands = _karuhun_tx_candidates(amt, ts, tid)
+        if len(cands) == 1:
+            kind, record = cands[0]
+            if _karuhun_apply_candidate(kind, record, amt, tid):
+                handled.add(tid)
+                changed = True
+                _n_recovered += 1
+                if tid in orphans and not orphans[tid].get("resolved"):
+                    orphans[tid]["resolved"] = True
+                    orphans[tid]["resolved_at"] = now
+                    orphans[tid]["resolution"] = kind
+                    _orphans_changed = True
+                return
+        # Belum bisa dipulihkan: catat yatim persisten.
+        entry = orphans.get(tid)
+        if not isinstance(entry, dict):
+            entry = {"amount": amt, "ts": ts, "issuer": issuer,
+                     "first_seen": now, "alerted_at": None,
+                     "escalated_at": None, "resolved": False}
+            orphans[tid] = entry
+            _orphans_changed = True
+        entry["amount"] = amt
+        entry["ts"] = ts or entry.get("ts")
+        entry["candidates"] = [
+            "%s:%s" % (kind, rec.get("order_id") or rec.get("topup_id"))
+            for kind, rec in cands]
+        _orphans_changed = True
+        handled.add(tid)
+        changed = True
+        _need_alert = not entry.get("alerted_at")
+        _need_escalate = (entry.get("alerted_at")
+                          and not entry.get("escalated_at")
+                          and now - int(entry.get("first_seen") or now)
+                          >= 86400)
+        if not (_need_alert or _need_escalate) or not ADMIN_CHAT_ID:
+            return
+        if ts:
+            tstr = time.strftime("%Y-%m-%d %H:%M:%S WIB",
+                                 time.gmtime(ts + 7 * 3600))
+        else:
+            tstr = "-"
+        _owner_txt = ""
+        if len(cands) > 1:
+            _owner_txt = ("\nKandidat ambigu (nominal + waktu sama): %s"
+                          % ", ".join(entry["candidates"]))
+        _sent = send_message(
+            ADMIN_CHAT_ID,
+            "⚠️ Pembayaran Karuhun tanpa order!%s\n\n"
+            "Nominal: %s\nWaktu: %s\nVia: %s\n"
+            "ID transaksi: %s%s\n\n"
+            "Tidak ada order/topup bot yang cocok dengan pembayaran "
+            "ini. Bot mencatatnya sebagai yatim persisten dan "
+            "mencocokkan ulang tiap 10 menit; kalau pembeli melapor, "
+            "pakai ID transaksi ini sebagai bukti. Cek mutasi "
+            "ShopeePay/DANA untuk nama pengirimnya."
+            % (" (masih belum tuntas 24 jam)" if _need_escalate else "",
+               rp(amt), tstr, issuer or "-", tid, _owner_txt))
+        if _sent.get("ok"):
+            if _need_alert:
+                entry["alerted_at"] = now
+            if _need_escalate:
+                entry["escalated_at"] = now
+            _orphans_changed = True
+            _n_alerted += 1
+            log("karuhun reconcile: pembayaran yatim %s (%s)"
+                % (rp(amt), tid))
+        else:
+            log("karuhun reconcile: gagal kirim alert yatim %s, "
+                "coba lagi siklus berikut" % tid)
+
+    _seen_tids = set()
     for tx in txs:
         if (tx.get("status") or "") != "success":
             continue
         tid = tx.get("transactionId") or ""
-        if not tid or tid in known_txids or tid in handled:
+        if not tid or tid in known_txids:
             continue
         try:
             amt = int(tx.get("amount") or 0)
         except Exception:
             continue
         ts = _normalize_epoch_ts(tx.get("timestamp") or 0)
-        if ts and now - ts < 300:
+        if not ts or now - ts < 300:
+            continue
+        _is_orphan = tid in orphans and not orphans[tid].get("resolved")
+        if tid in handled and not _is_orphan:
+            # Handled lama: periksa ulang hanya yang berumur <72 jam
+            # dan belum pernah masuk ledger yatim (aturan baru bisa
+            # memulihkannya sekarang); yang lebih tua dianggap
+            # selesai ditangani manual.
+            if now - ts > 72 * 3600:
+                continue
+        _seen_tids.add(tid)
+        _n_tx += 1
+        _process_tx(tid, amt, ts, tx.get("issuer") or "")
+    # Yatim persisten yang sudah keluar dari daftar API tetap
+    # dicocokkan ulang dari catatan ledgernya.
+    for tid, entry in list(orphans.items()):
+        if tid in _seen_tids or tid in known_txids:
+            continue
+        if not isinstance(entry, dict) or entry.get("resolved"):
             continue
         _n_tx += 1
-        cands = _find_owner_candidates(amt, ts)
-        if len(cands) == 1:
-            o = cands[0]
-            if o.get("status") == "done":
-                # Ini pembayaran milik order yang sudah selesai (txid
-                # belum tersimpan karena order dibuat sebelum perbaikan
-                # ini). Tautkan saja, jangan alert dan jangan penuhi
-                # ulang.
-                o["karuhun_transaction_id"] = tid
-                save_one_order(o)
-                known_txids.add(tid)
-                handled.add(tid)
-                changed = True
-                log("karuhun reconcile: tx %s ternyata milik order done %s, ditautkan" % (tid, o["order_id"]))
-                continue
-            if o.get("status") in _RECOVERABLE:
-                # Pembayaran yatim yang pemiliknya ketemu: pulihkan
-                # otomatis supaya dipenuhi, bukan cuma di-alert.
-                o["karuhun_transaction_id"] = tid
-                o["status"] = "awaiting_admin"
-                o["auto_paid"] = True
-                o["paid_source"] = "karuhun"
-                save_one_order(o)
-                handled.add(tid)
-                changed = True
-                _n_recovered += 1
-                log("karuhun reconcile: pembayaran yatim Rp%s (%s) dipulihkan ke order %s" % (amt, tid, o["order_id"]))
-                if ADMIN_CHAT_ID:
-                    send_message(ADMIN_CHAT_ID,
-                                 "♻️ Pembayaran Karuhun yatim %s ditemukan dan dipulihkan ke order %s "
-                                 "(ID transaksi: %s). Bot akan buatkan akun otomatis." % (
-                                     rp(amt), o["order_id"], tid))
-                _queue_fulfill(o["order_id"], "karuhun")
-                continue
-        # Cek dulu apakah ini pembayaran top up saldo yang belum
-        # dikredit (poll belum sempat / bot restart): kredit, jangan
-        # alert yatim.
-        if _topup_recover_from_tx(tx):
-            handled.add(tid)
-            changed = True
-            continue
-        # Tidak ada / lebih dari satu kandidat, atau status tidak bisa
-        # dipulihkan: kabari admin sekali (simpan handled HANYA kalau
-        # kirim berhasil, supaya gagal kirim tidak menghilangkan alert).
-        if ts:
-            tstr = time.strftime("%Y-%m-%d %H:%M:%S WIB", time.gmtime(ts + 7 * 3600))
-        else:
-            tstr = tx.get("time") or ""
-        issuer = tx.get("issuer") or ""
-        _owner_txt = ""
-        if len(cands) > 1:
-            _owner_txt = "\nKandidat order (ambigu, nominal + waktu sama): %s" % (
-                ", ".join(c.get("order_id") or "?" for c in cands))
-        if ADMIN_CHAT_ID:
-            _sent = send_message(ADMIN_CHAT_ID,
-                         "⚠️ Pembayaran Karuhun tanpa order!\n\n"
-                         "Nominal: %s\n"
-                         "Waktu: %s\n"
-                         "Via: %s\n"
-                         "ID transaksi: %s%s\n\n"
-                         "Tidak ada order bot yang cocok dengan pembayaran ini. "
-                         "Kemungkinan ordernya hilang dari data bot "
-                         "seperti insiden D5E885. Cek DANA dan buat "
-                         "akunnya manual, atau refund pembeli." % (
-                             rp(amt), tstr, issuer, tid, _owner_txt))
-            if _sent.get("ok"):
-                handled.add(tid)
-                changed = True
-                _n_alerted += 1
-                log("karuhun reconcile: pembayaran yatim Rp%s (%s)" % (amt, tid))
-            else:
-                log("karuhun reconcile: gagal kirim alert yatim %s, coba lagi siklus berikut" % tid)
+        _process_tx(tid, int(entry.get("amount") or 0),
+                    int(entry.get("ts") or 0), entry.get("issuer") or "")
+    if _orphans_changed:
+        try:
+            _rotate_backup(KARUHUN_ORPHANS_FILE)
+            _save_json(KARUHUN_ORPHANS_FILE, orphans)
+        except Exception as e:
+            log("karuhun reconcile gagal simpan ledger yatim: %s" % e)
     if changed:
         try:
             _save_json(KARUHUN_RECONCILE_FILE, {"version": 1, "txids": sorted(handled)})
@@ -4231,13 +4268,20 @@ def _load_balances():
     lain saat penyimpanan berikutnya)."""
     d = _load_json_with_backup(USER_BALANCES_FILE, {})
     if not isinstance(d, dict):
-        return {"users": {}, "debits": {}, "credited_txids": []}
+        return {"users": {}, "debits": {}, "credited_txids": [],
+                "credits": {}}
     if not isinstance(d.get("users"), dict):
         d["users"] = {}
     if not isinstance(d.get("debits"), dict):
         d["debits"] = {}
     if not isinstance(d.get("credited_txids"), list):
         d["credited_txids"] = []
+    # Ledger kredit (audit mendalam 15 Des 2026): tiap kredit dompet
+    # yang harus tepat-sekali dicatat di sini dalam penyimpanan yang
+    # SAMA dengan kenaikan saldo, jadi crash di titik mana pun tidak
+    # bisa mengkredit dua kali atau menghilangkan kredit.
+    if not isinstance(d.get("credits"), dict):
+        d["credits"] = {}
     return d
 
 
@@ -4325,6 +4369,46 @@ def _credit_balance(chat_id, amount, reason=""):
     return new_bal
 
 
+def _credit_ledger_entry(key):
+    """Entri ledger kredit untuk kunci ini, atau None. Hanya baca."""
+    try:
+        return (_load_balances().get("credits") or {}).get(key)
+    except Exception:
+        return None
+
+
+def _credit_balance_once(key, chat_id, amount, reason=""):
+    """Kredit saldo TEPAT SEKALI per kunci ledger (audit mendalam
+    15 Des 2026, ledger refund atomik). Kenaikan saldo dan catatan
+    ledger ditulis dalam SATU _save_balances yang sama (pola debits
+    di _debit_balance_for_order), jadi tidak ada jendela crash yang
+    bisa mengkredit dua kali atau menandai selesai tanpa kredit.
+    Balik (True, saldo_baru) kalau kredit dilakukan sekarang,
+    (False, saldo_sekarang) kalau kunci sudah pernah dikredit.
+    Lempar RuntimeError kalau penyimpanan ditolak (kredit TIDAK
+    terjadi, pemanggil boleh mencoba lagi)."""
+    amount = int(amount or 0)
+    if amount <= 0 or not key:
+        return False, get_user_balance(chat_id)
+    with DATA_LOCK:
+        bals = _load_balances()
+        credits = bals.setdefault("credits", {})
+        if key in credits:
+            return False, get_user_balance(chat_id)
+        users = bals.setdefault("users", {})
+        rec = users.get(str(chat_id)) or {"balance": 0}
+        rec["balance"] = int(rec.get("balance") or 0) + amount
+        rec["updated_at"] = int(time.time())
+        users[str(chat_id)] = rec
+        credits[key] = {"chat_id": int(chat_id), "amount": amount,
+                        "at": int(time.time()), "reason": str(reason)[:200]}
+        if not _save_balances(bals):
+            raise RuntimeError("penyimpanan balances.json ditolak")
+        new_bal = rec["balance"]
+    log("saldo +%s ke %s (%s), saldo baru %s" % (rp(amount), chat_id, reason, rp(new_bal)))
+    return True, new_bal
+
+
 def _debit_balance_for_order(chat_id, order_id, amount):
     """Potong saldo untuk SATU order. Balik True kalau berhasil.
     Idempoten per order_id: jejak debit disimpan di balances.json,
@@ -4339,6 +4423,16 @@ def _debit_balance_for_order(chat_id, order_id, amount):
         bals = _load_balances()
         debits = bals.setdefault("debits", {})
         if order_id in debits:
+            _prev = debits.get(order_id) or {}
+            if (int(_prev.get("amount") or 0) != amount
+                    or int(_prev.get("chat_id") or 0) != int(chat_id)):
+                # Marker debit lama nominal/pembeli beda bukan bukti
+                # order ini lunas (audit mendalam 15 Des 2026).
+                log("debit %s ditolak: marker lama %s untuk %s, "
+                    "permintaan %s untuk %s"
+                    % (order_id, _prev.get("amount"),
+                       _prev.get("chat_id"), amount, chat_id))
+                return False
             return True
         users = bals.setdefault("users", {})
         rec = users.get(str(chat_id)) or {"balance": 0}
@@ -4357,6 +4451,45 @@ def _debit_balance_for_order(chat_id, order_id, amount):
             return False
     log("saldo -%s dari %s untuk order %s" % (rp(amount), chat_id, order_id))
     return True
+
+
+def _reverse_debit_for_order(order_id, chat_id, amount, reason=""):
+    """Kembalikan debit saldo satu order ATOMIK (audit mendalam
+    15 Des 2026): kenaikan saldo, entri ledger debit_refund, dan
+    penghapusan marker debit dalam SATU penyimpanan balances.json.
+    Dulu kredit balik dan pop marker adalah dua save terpisah; crash
+    di antaranya meninggalkan marker sehingga ketukan Bayar Saldo
+    berikutnya dianggap lunas tanpa memotong (order gratis).
+    Balik (True, saldo_baru) kalau dikembalikan sekarang,
+    (False, saldo) kalau sudah pernah dikembalikan."""
+    amount = int(amount or 0)
+    if amount <= 0:
+        return False, get_user_balance(chat_id)
+    _key = "debit_refund:%s" % order_id
+    with DATA_LOCK:
+        bals = _load_balances()
+        credits = bals.setdefault("credits", {})
+        if _key in credits:
+            # Sudah dikembalikan; pastikan marker debit ikut bersih.
+            if order_id in (bals.get("debits") or {}):
+                bals["debits"].pop(order_id, None)
+                _save_balances(bals)
+            return False, get_user_balance(chat_id)
+        users = bals.setdefault("users", {})
+        rec = users.get(str(chat_id)) or {"balance": 0}
+        rec["balance"] = int(rec.get("balance") or 0) + amount
+        rec["updated_at"] = int(time.time())
+        users[str(chat_id)] = rec
+        credits[_key] = {"chat_id": int(chat_id), "amount": amount,
+                         "at": int(time.time()),
+                         "reason": str(reason)[:200]}
+        bals.setdefault("debits", {}).pop(order_id, None)
+        if not _save_balances(bals):
+            raise RuntimeError("penyimpanan balances.json ditolak")
+        new_bal = rec["balance"]
+    log("saldo +%s ke %s (%s), saldo baru %s"
+        % (rp(amount), chat_id, reason, rp(new_bal)))
+    return True, new_bal
 
 
 def load_topups():
@@ -4457,56 +4590,139 @@ def _is_wallet_paid_order(order):
     return False
 
 
+# Klaim refund per order (audit mendalam 15 Des 2026): dua pemanggil
+# bersamaan (fulfill parsial + sapuan kredit) tidak boleh sama-sama
+# menganggap dirinya yang mengkredit lalu mengirim pesan dobel.
+# Uang sendiri sudah tepat-sekali lewat ledger; klaim ini menjaga
+# pesan/status penutupnya. Di memori saja: crash melepas klaim dan
+# jalur ledger di bawah yang melanjutkan.
+_REFUND_IN_PROGRESS = set()
+_REFUND_IN_PROGRESS_LOCK = threading.Lock()
+
+
 def _refund_balance_order(order, amount, reason):
-    """Kredit ke dompet/saldo pembeli, CUMA SEKALI per order (flag
-    balance_refunded / wallet_credited, seperti contoh Shorca).
-    Balik True kalau kredit dilakukan. Berlaku untuk SEMUA order
-    berbayar, saldo maupun QRIS (Sendy 2 Des 2026 23:09: tidak ada
-    retry lagi, order gagal langsung dikredit ke dompet; untuk QRIS
-    ini kredit toko, BUKAN refund tunai ShopeePay). Flag ditandai
-    DULU baru kredit, supaya panggilan ganda (poll + sapuan +
-    restock) tidak mengkredit 2x. Kalau kredit gagal setelah flag
-    ditandai, log keras + kabari admin supaya dikoreksi manual."""
+    _oid = (order or {}).get("order_id")
+    if not _oid:
+        return False
+    with _REFUND_IN_PROGRESS_LOCK:
+        if _oid in _REFUND_IN_PROGRESS:
+            return False
+        _REFUND_IN_PROGRESS.add(_oid)
+    try:
+        return _refund_balance_order_inner(order, amount, reason)
+    finally:
+        with _REFUND_IN_PROGRESS_LOCK:
+            _REFUND_IN_PROGRESS.discard(_oid)
+
+
+def _refund_balance_order_inner(order, amount, reason):
+    """Kredit ke dompet/saldo pembeli, CUMA SEKALI per order.
+    Balik True kalau kredit dilakukan sekarang ATAU kredit sudah
+    masuk tapi flag order belum sempat ditandai (crash di antaranya:
+    pemanggil tetap harus menutup order + kabari pembeli).
+    Berlaku untuk SEMUA order berbayar, saldo maupun QRIS (Sendy
+    2 Des 2026 23:09: tidak ada retry lagi, order gagal langsung
+    dikredit ke dompet; untuk QRIS ini kredit toko, BUKAN refund
+    tunai ShopeePay).
+
+    Audit mendalam 15 Des 2026, ledger refund atomik: dulu flag
+    balance_refunded disimpan ke orders.json DULU baru kredit ke
+    balances.json — crash di antara keduanya membuat flag menempel
+    selamanya, kredit tidak pernah masuk, dan sapuan berikutnya
+    langsung balik False (uang pembeli hilang diam-diam). Sekarang
+    kredit dicatat di ledger balances.json dalam penyimpanan yang
+    sama dengan kenaikan saldo (_credit_balance_once, kunci
+    refund:<order_id>), flag order hanya cermin sesudahnya:
+    - flag ada + ledger ada  = selesai, balik False.
+    - flag ada, ledger tidak ada = crash lama, kredit sekarang.
+    - flag tidak ada, ledger ada = kredit sudah masuk, tandai flag.
+    - keduanya tidak ada = kredit, lalu tandai flag."""
     if not order or not _is_wallet_paid_order(order):
         return False
     amount = int(amount or 0)
     if amount <= 0:
         return False
-    with DATA_LOCK:
-        fresh = find_order(load_orders(), order.get("order_id"))
-        if not fresh or fresh.get("balance_refunded") or fresh.get("wallet_credited"):
-            return False
-        fresh["balance_refunded"] = amount
-        fresh["wallet_credited"] = amount
-        fresh["balance_refund_reason"] = reason
-        save_one_order(fresh)
-    try:
-        _credit_balance(order["buyer_chat_id"], amount,
-                        "refund %s: %s" % (order.get("order_id"), reason))
-    except Exception as e:
-        log("REFUND GAGAL kredit %s order %s ke %s: %s"
-            % (rp(amount), order.get("order_id"), order.get("buyer_chat_id"), e))
-        if ADMIN_CHAT_ID:
-            send_message(ADMIN_CHAT_ID,
-                         "⚠️ Refund saldo order %s (%s) SUDAH ditandai tapi gagal masuk "
-                         "ke saldo pembeli %s. Kredit manual ke saldonya." % (
-                             order.get("order_id"), rp(amount), order.get("buyer_chat_id")))
-        # Audit mendalam 7 Des 2026, F9/S4: HAPUS flag supaya sapuan
-        # kredit bisa mencoba lagi nanti. Sebelumnya flag menempel dan
-        # uang nyangkut permanen tanpa retry (panggilan berikutnya
-        # langsung balik False di cek flag).
-        try:
-            with DATA_LOCK:
-                _fresh2 = find_order(load_orders(), order.get("order_id"))
-                if _fresh2:
-                    _fresh2.pop("balance_refunded", None)
-                    _fresh2.pop("wallet_credited", None)
-                    _fresh2.pop("balance_refund_reason", None)
-                    save_one_order(_fresh2)
-        except Exception:
-            pass
+    _oid = order.get("order_id")
+    _key = "refund:%s" % _oid
+    fresh = find_order(load_orders(), _oid)
+    if not fresh:
         return False
-    log("refund saldo %s order %s (%s)" % (rp(amount), order.get("order_id"), reason))
+    _flagged = bool(fresh.get("balance_refunded")
+                    or fresh.get("wallet_credited"))
+    if _flagged:
+        # Nominal yang sudah ditandai sebelum crash adalah nominal
+        # yang dijanjikan ke pembeli; pakai itu, bukan hitungan ulang.
+        amount = int(fresh.get("balance_refunded")
+                     or fresh.get("wallet_credited") or amount)
+    _entry = _credit_ledger_entry(_key)
+    if _flagged and _entry:
+        return False
+    if _flagged and not fresh.get("balance_refund_at"):
+        # Flag dari sebelum ledger ada (sebelum 15 Des 2026): kredit
+        # lamanya tidak bisa dibuktikan dari data, dan mengkredit
+        # ulang jauh lebih berbahaya daripada membiarkannya. Seed
+        # entri ledger TANPA memindahkan uang supaya panggilan
+        # berikutnya berhenti di sini.
+        with DATA_LOCK:
+            _bals = _load_balances()
+            _bals.setdefault("credits", {})[_key] = {
+                "chat_id": int(order.get("buyer_chat_id") or 0),
+                "amount": amount, "at": int(time.time()),
+                "reason": "seed flag refund lama", "seeded": True}
+            _save_balances(_bals)
+        log("refund %s: flag lama di-seed ke ledger tanpa kredit ulang"
+            % _oid)
+        return False
+    if _entry:
+        # Kredit sudah masuk (crash sebelum flag tersimpan): pakai
+        # nominal ledger, tandai flag, pemanggil lanjut menutup order.
+        amount = int(_entry.get("amount") or amount)
+    else:
+        # Intent persisten SEBELUM kredit: crash sebelum kredit
+        # meninggalkan intent yang diselesaikan sapuan rekonsiliasi
+        # ledger, termasuk refund parsial order done dan batal PO
+        # yang tidak punya sapuan status sendiri.
+        with DATA_LOCK:
+            _fresh_i = find_order(load_orders(), _oid)
+            if _fresh_i and not _fresh_i.get("wallet_credit_intent"):
+                _fresh_i["wallet_credit_intent"] = {
+                    "amount": amount, "reason": str(reason)[:200],
+                    "at": int(time.time())}
+                save_one_order(_fresh_i)
+        try:
+            _credited, _bal = _credit_balance_once(
+                _key, order["buyer_chat_id"], amount,
+                "refund %s: %s" % (_oid, reason))
+        except Exception as e:
+            log("REFUND GAGAL kredit %s order %s ke %s: %s"
+                % (rp(amount), _oid, order.get("buyer_chat_id"), e))
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID,
+                             "⚠️ Refund saldo order %s (%s) gagal masuk "
+                             "ke saldo pembeli %s. Sapuan akan mencoba "
+                             "lagi otomatis." % (
+                                 _oid, rp(amount),
+                                 order.get("buyer_chat_id")))
+            return False
+        if not _credited:
+            # Balapan dengan pemanggil lain yang baru saja mengkredit:
+            # nominal ledger yang berlaku.
+            _entry = _credit_ledger_entry(_key) or {}
+            amount = int(_entry.get("amount") or amount)
+    with DATA_LOCK:
+        _fresh2 = find_order(load_orders(), _oid)
+        if _fresh2:
+            _fresh2["balance_refunded"] = amount
+            _fresh2["wallet_credited"] = amount
+            _fresh2["balance_refund_reason"] = reason
+            _fresh2["balance_refund_at"] = int(time.time())
+            _fresh2.pop("wallet_credit_intent", None)
+            save_one_order(_fresh2)
+    # Cerminkan ke dict pemanggil juga (dipakai sesudahnya).
+    order["balance_refunded"] = amount
+    order["wallet_credited"] = amount
+    order["balance_refund_reason"] = reason
+    log("refund saldo %s order %s (%s)" % (rp(amount), _oid, reason))
     return True
 
 
@@ -4775,7 +4991,39 @@ def _settle_mm_success(order, data):
     return True
 
 
+# Klaim atomik resolver order gagal (audit mendalam 15 Des 2026):
+# _resolve_preorder_waiting sudah punya klaim sejak 7 Des, tapi
+# resolver ini belum — sapuan kredit (loop 60 detik), sapuan restock,
+# dan paid_waiting_resume (failed_balance) bisa menyelesaikan order
+# yang sama bersamaan: poll dobel, akun terkirim dobel lewat
+# _settle_mm_success, adopsi trx yang sama. Klaim di memori (satu
+# proses, dijaga single-instance lock) seperti FULFILL_IN_PROGRESS;
+# crash melepas klaim dan sapuan berikut melanjutkan dari status
+# persisten + ledger kredit.
+_FAILED_RESOLVING = set()
+_FAILED_RESOLVING_LOCK = threading.Lock()
+
+
 def _resolve_failed_paid_order(order):
+    """Klaim atomik + selesaikan order gagal (lihat
+    _resolve_failed_paid_order_inner). Balik False kalau resolver
+    lain sedang memproses order ini."""
+    _oid = order.get("order_id") if isinstance(order, dict) else None
+    if not _oid:
+        return False
+    with _FAILED_RESOLVING_LOCK:
+        if _oid in _FAILED_RESOLVING:
+            log("sapuan %s dilewati: resolver lain sedang memproses" % _oid)
+            return False
+        _FAILED_RESOLVING.add(_oid)
+    try:
+        return _resolve_failed_paid_order_inner(order)
+    finally:
+        with _FAILED_RESOLVING_LOCK:
+            _FAILED_RESOLVING.discard(_oid)
+
+
+def _resolve_failed_paid_order_inner(order):
     """Selesaikan order berbayar yang gagal TANPA membuat order MM baru
     (Sendy 2 Des 2026 23:09: tidak ada retry lagi — kalau order gagal,
     uangnya langsung masuk dompet pembeli). Balik True kalau order
@@ -4797,10 +5045,19 @@ def _resolve_failed_paid_order(order):
     if fresh.get("status") not in ("failed_api", "failed_stock", "failed_balance"):
         return False
     if fresh.get("balance_refunded") or fresh.get("wallet_credited"):
-        if fresh.get("status") != "refunded":
-            fresh["status"] = "refunded"
-            save_one_order(fresh)
-        return True
+        # Audit mendalam 15 Des 2026: flag saja tidak membuktikan
+        # kredit masuk (crash lama: flag tersimpan, kredit belum).
+        # Ledger balances.json yang jadi bukti; tanpa entri ledger,
+        # kredit sekarang lewat jalur terminal.
+        if (_credit_ledger_entry("refund:%s" % fresh.get("order_id"))
+                or not fresh.get("balance_refund_at")):
+            if fresh.get("status") != "refunded":
+                fresh["status"] = "refunded"
+                save_one_order(fresh)
+            return True
+        return bool(_refund_balance_order_terminal(
+            fresh, fresh.get("balance_refund_reason")
+            or fresh.get("api_error") or "gagal supplier"))
     trx = fresh.get("trx_id")
     if not trx:
         try:
@@ -4810,8 +5067,8 @@ def _resolve_failed_paid_order(order):
             return False
         if existing:
             trx = existing.get("trx_id")
-            fresh["trx_id"] = trx
-            save_one_order(fresh)
+            if not _adopt_mm_trx(fresh, trx):
+                return False
             log("sapuan %s: adopsi order MM %s" % (fresh["order_id"], trx))
     if trx:
         # Audit mendalam kedua 7 Des 2026, S-E: deadline keras per
@@ -5054,11 +5311,8 @@ def pay_with_balance(chat_id, order_id):
             # saldo sudah terpotong tapi order tidak jadi bayar-saldo.
             # Kembalikan potongan supaya pembeli tidak kehilangan uang
             # (jejak debit tetap tercatat, jadi pemotongan ulang aman).
-            _credit_balance(chat_id, charge, "batal bayar-saldo %s" % order_id)
-            with DATA_LOCK:
-                _bals = _load_balances()
-                _bals.setdefault("debits", {}).pop(order_id, None)
-                _save_balances(_bals)
+            _reverse_debit_for_order(order_id, chat_id, charge,
+                                     "batal bayar-saldo %s" % order_id)
             send_message(chat_id, "Pesanan ini sudah tidak bisa dibayar pakai saldo. Saldo sudah dikembalikan.")
             return False
         fresh["paid_via_balance"] = True
@@ -5084,6 +5338,156 @@ def pay_with_balance(chat_id, order_id):
     finally:
         with _PAY_BALANCE_LOCK:
             _PAY_BALANCE_IN_PROGRESS.discard(order_id)
+
+
+def _reconcile_wallet_credits_once():
+    """Selesaikan intent kredit dompet yang menggantung karena crash
+    (audit mendalam 15 Des 2026). Memindai SEMUA status order, bukan
+    hanya failed_*: refund parsial order done dan batal Pre-Order
+    tidak punya sapuan status sendiri. Intent tanpa entri ledger =
+    kredit sekarang; intent/flag baru dengan entri ledger = finalisasi
+    flag. Flag lama tanpa intent/timestamp tidak disentuh (kredit
+    historis, lihat seed di _refund_balance_order_inner).
+    Balik jumlah intent yang diselesaikan."""
+    fixed = 0
+    try:
+        orders = load_orders()
+    except Exception:
+        return 0
+    for order in list(orders):
+        intent = order.get("wallet_credit_intent")
+        if not isinstance(intent, dict):
+            continue
+        _oid = order.get("order_id")
+        try:
+            amount = int(intent.get("amount") or 0)
+            reason = intent.get("reason") or "kredit dompet"
+            if amount <= 0 or not _oid:
+                continue
+            if _refund_balance_order(order, amount, reason):
+                fixed += 1
+                log("rekonsiliasi ledger: intent kredit %s %s selesai"
+                    % (_oid, rp(amount)))
+                fresh = find_order(load_orders(), _oid)
+                if (fresh and fresh.get("status") == "preorder_waiting"
+                        and "dibatalkan pembeli" in str(reason)):
+                    fresh["status"] = "refunded"
+                    save_one_order(fresh)
+                send_message(order["buyer_chat_id"],
+                             "%s sudah masuk ke dompet kamu untuk "
+                             "pesanan %s. Saldo dompet sekarang: %s."
+                             % (rp(amount), _oid,
+                                rp(get_user_balance(
+                                    order["buyer_chat_id"]))))
+                if ADMIN_CHAT_ID:
+                    send_message(ADMIN_CHAT_ID,
+                                 "♻️ Kredit dompet order %s (%s) yang "
+                                 "menggantung sudah diselesaikan."
+                                 % (_oid, rp(amount)))
+        except Exception as e:
+            log("rekonsiliasi ledger %s error %s" % (_oid, e))
+    return fixed
+
+
+def _reconcile_balance_debits_once(now=None):
+    """Pulihkan debit saldo yang menggantung karena crash (audit
+    mendalam 15 Des 2026, debit tahan crash). _debit_balance_for_order
+    mencatat debit + memotong saldo atomik di balances.json, tapi
+    penandaan order berbayar adalah penyimpanan terpisah sesudahnya:
+    crash di antaranya meninggalkan pembeli terpotong saldo dengan
+    order masih awaiting_payment_choice, lalu sapuan order basi
+    membatalkannya dan uang hilang. Sapuan ini (loop kredit tiap
+    60 detik) memeriksa jejak debit:
+    - order masih awaiting_payment_choice dan belum ditandai bayar:
+      tandai bayar-saldo + antre fulfill (rute PO anti-nyalip di
+      _queue_fulfill tetap berlaku).
+    - order cancelled/expired: kembalikan potongan tepat sekali
+      (ledger debit_refund:<order_id>) dan hapus jejak debit.
+    - order hilang dari data: kembalikan ke pembeli di jejak debit.
+    Debit yang baru (<2 menit) atau sedang diproses pay_with_balance
+    dilewati supaya tidak balapan dengan jalur normal.
+    Balik jumlah debit yang dipulihkan/dikembalikan."""
+    now = int(time.time()) if now is None else int(now)
+    try:
+        bals = _load_balances()
+    except Exception:
+        return 0
+    debits = bals.get("debits") or {}
+    if not debits:
+        return 0
+    orders = load_orders()
+    fixed = 0
+    for order_id, debit in list(debits.items()):
+        try:
+            if not isinstance(debit, dict):
+                continue
+            if now - int(debit.get("at") or 0) < 120:
+                continue
+            with _PAY_BALANCE_LOCK:
+                if order_id in _PAY_BALANCE_IN_PROGRESS:
+                    continue
+            order = find_order(orders, order_id)
+            amount = int(debit.get("amount") or 0)
+            chat_id = debit.get("chat_id")
+            if amount <= 0 or not chat_id:
+                continue
+            if order is None or order.get("status") in (
+                    "cancelled", "expired_karuhun"):
+                if order is not None and (
+                        order.get("balance_refunded")
+                        or order.get("wallet_credited")):
+                    continue
+                _credited, _bal = _reverse_debit_for_order(
+                    order_id, chat_id, amount,
+                    "debit menggantung %s" % order_id)
+                if _credited:
+                    fixed += 1
+                    log("debit menggantung %s dikembalikan %s ke %s"
+                        % (order_id, rp(amount), chat_id))
+                    send_message(chat_id,
+                                 "Saldo %s yang sempat terpotong untuk "
+                                 "pesanan %s sudah dikembalikan. Saldo "
+                                 "sekarang: %s."
+                                 % (rp(amount), order_id, rp(_bal)))
+                    if ADMIN_CHAT_ID:
+                        send_message(ADMIN_CHAT_ID,
+                                     "♻️ Debit saldo menggantung order %s "
+                                     "(%s) dikembalikan ke pembeli %s."
+                                     % (order_id, rp(amount), chat_id))
+                continue
+            if (order.get("status") == "awaiting_payment_choice"
+                    and not order.get("paid_via_balance")):
+                fresh = find_order(load_orders(), order_id)
+                if not fresh or fresh.get("status") != "awaiting_payment_choice":
+                    continue
+                fresh["paid_via_balance"] = True
+                fresh["payment_method"] = "balance"
+                fresh["balance_paid"] = amount
+                fresh["status"] = "awaiting_admin"
+                fresh["auto_paid"] = True
+                fresh["paid_source"] = "balance"
+                save_one_order(fresh)
+                fixed += 1
+                log("debit menggantung %s: order ditandai bayar-saldo, "
+                    "antre fulfill" % order_id)
+                if fresh.get("is_po") and fresh.get("product") in PO_REGULAR_PRODUCTS:
+                    _set_po_regular_waiting(fresh)
+                else:
+                    send_message(chat_id,
+                                 "Saldo %s terpotong untuk pesanan %s. "
+                                 "Bot sedang buatkan akun ke supplier, "
+                                 "tunggu 1-4 menit, jangan buat pesanan "
+                                 "baru." % (rp(amount), order_id))
+                    _queue_fulfill(order_id, "balance")
+                if ADMIN_CHAT_ID:
+                    send_message(ADMIN_CHAT_ID,
+                                 "♻️ Debit saldo order %s (%s) ditemukan "
+                                 "menggantung, order dipulihkan dan "
+                                 "diproses otomatis."
+                                 % (order_id, rp(amount)))
+        except Exception as e:
+            log("rekonsiliasi debit %s error %s" % (order_id, e))
+    return fixed
 
 
 def create_topup(chat_id, username, amount):
@@ -5282,13 +5686,18 @@ def fade_topup_qris(topup):
 
 
 def _credit_topup(topup, txid):
-    """Kredit saldo dari top up yang terbayar. CUMA SEKALI per
-    transactionId Karuhun (cek daftar credited_txids di balances.json,
-    seperti reconcile): poll + reconcile yang menemukan pembayaran
-    yang sama tidak mengkredit 2x. Saldo yang dikredit = nominal
-    top up (BUKAN total bayar). Balik True kalau dikredit."""
+    """Kredit saldo dari top up yang terbayar. CUMA SEKALI per topup
+    DAN per transactionId Karuhun: marker ledger topup:<topup_id> +
+    topup_tx:<txid> + credited_txids ditulis dalam save balances.json
+    yang sama dengan kenaikan saldo (audit mendalam 15 Des 2026;
+    marker topup_id menutup kredit dobel saat txid kosong dan crash
+    di antara save saldo dan save status topup). Status expired/
+    cancelled yang terbayar terlambat tetap dikredit di sini.
+    Saldo yang dikredit = nominal top up (BUKAN total bayar).
+    Balik True kalau dikredit sekarang."""
     _amount = 0
     _credited = False
+    _late = False
     with DATA_LOCK:
         topups = load_topups()
         fresh = find_topup(topups, topup.get("topup_id"))
@@ -5296,16 +5705,20 @@ def _credit_topup(topup, txid):
             return False
         bals = _load_balances()
         credited = set(bals.get("credited_txids") or [])
-        if txid and txid in credited:
-            # Sudah dikredit sebelumnya (misal reconcile duluan):
-            # tandai done saja, jangan kredit lagi.
+        credits = bals.setdefault("credits", {})
+        _topup_key = "topup:%s" % fresh.get("topup_id")
+        if _topup_key in credits or (txid and txid in credited):
+            # Sudah dikredit sebelumnya (misal reconcile duluan, atau
+            # crash sesudah save saldo): tandai done saja.
             fresh["status"] = "done"
-            fresh["karuhun_transaction_id"] = txid
+            if txid:
+                fresh["karuhun_transaction_id"] = txid
             save_one_topup(fresh)
             return False
         _amount = int(fresh.get("amount") or 0)
         if _amount <= 0:
             return False
+        _late = fresh.get("status") in ("expired_karuhun", "cancelled")
         users = bals.setdefault("users", {})
         rec = users.get(str(fresh["buyer_chat_id"])) or {"balance": 0}
         rec["balance"] = int(rec.get("balance") or 0) + _amount
@@ -5314,13 +5727,23 @@ def _credit_topup(topup, txid):
         if txid:
             credited.add(txid)
             bals["credited_txids"] = sorted(credited)
+            credits["topup_tx:%s" % txid] = {
+                "chat_id": int(fresh["buyer_chat_id"]),
+                "amount": _amount, "at": int(time.time()),
+                "reason": "topup %s" % fresh.get("topup_id")}
+        credits[_topup_key] = {
+            "chat_id": int(fresh["buyer_chat_id"]), "amount": _amount,
+            "at": int(time.time()),
+            "reason": "topup %s" % fresh.get("topup_id")}
         if not _save_balances(bals):
             # Audit mendalam 7 Des 2026, K2: penyimpanan ditolak =
             # kredit TIDAK terjadi. Jangan tandai topup done supaya
-            # poll bisa mencoba lagi nanti.
+            # poll/reconcile bisa mencoba lagi nanti.
             return False
         fresh["status"] = "done"
         fresh["karuhun_transaction_id"] = txid
+        if _late:
+            fresh["credited_late"] = True
         save_one_topup(fresh)
         _credited = True
     if not _credited:
@@ -5333,10 +5756,106 @@ def _credit_topup(topup, txid):
         _label = ("@" + fresh.get("buyer_username")) if fresh.get("buyer_username") \
             else str(fresh.get("buyer_chat_id") or "-")
         send_message(ADMIN_CHAT_ID,
-                     "💰 Top Up Saldo\nPembeli: %s\nNominal: %s\nSaldo baru: %s" % (
+                     "💰 Top Up Saldo%s\nPembeli: %s\nNominal: %s\nSaldo baru: %s" % (
+                         " (terlambat)" if _late else "",
                          _label, rp(_amount), rp(bal)))
-    log("topup %s dikredit %s ke %s (tx %s)" % (
-        fresh["topup_id"], rp(_amount), fresh["buyer_chat_id"], txid))
+    log("topup %s dikredit %s ke %s (tx %s%s)" % (
+        fresh["topup_id"], rp(_amount), fresh["buyer_chat_id"], txid,
+        ", terlambat" if _late else ""))
+    return True
+
+
+def _credit_topup_extra(topup, txid, paid_amount):
+    """Kredit pembayaran KEDUA ke QRIS topup yang sama (audit
+    mendalam 15 Des 2026): topup sudah done, pembeli membayar lagi
+    nominal yang sama. Uangnya nyata masuk, jadi saldo ditambah
+    nominal topup tepat sekali per txid (ledger topup_tx:<txid>),
+    bukan dibiarkan jadi yatim. Balik True kalau dikredit."""
+    if not txid:
+        return False
+    fresh = find_topup(load_topups(), topup.get("topup_id"))
+    if not fresh:
+        return False
+    _amount = int(fresh.get("amount") or 0)
+    if _amount <= 0:
+        return False
+    try:
+        _credited, _bal = _credit_balance_once(
+            "topup_tx:%s" % txid, fresh["buyer_chat_id"], _amount,
+            "topup kedua %s" % fresh.get("topup_id"))
+    except Exception as e:
+        log("topup kedua %s gagal kredit: %s" % (fresh.get("topup_id"), e))
+        return False
+    if not _credited:
+        return False
+    with DATA_LOCK:
+        _fresh = find_topup(load_topups(), fresh.get("topup_id"))
+        if _fresh:
+            _extra = _fresh.setdefault("extra_payment_txids", [])
+            if txid not in _extra:
+                _extra.append(txid)
+            save_one_topup(_fresh)
+    send_message(fresh["buyer_chat_id"],
+                 "✅ Pembayaran top up kedua %s diterima. Saldo bertambah "
+                 "%s. Saldo kamu sekarang: %s."
+                 % (fresh.get("topup_id"), rp(_amount), rp(_bal)))
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "♻️ Pembayaran kedua topup %s (%s) dikredit ke saldo "
+                     "pembeli %s." % (fresh.get("topup_id"),
+                                       rp(paid_amount or _amount),
+                                       fresh.get("buyer_chat_id")))
+    log("topup kedua %s dikredit %s (tx %s)"
+        % (fresh.get("topup_id"), rp(_amount), txid))
+    return True
+
+
+def cancel_pending_topup(chat_id, topup_id=None):
+    """Batalkan topup yang menunggu bayar (audit mendalam 15 Des
+    2026: dulu tombol Batalkan//batal hanya menyentuh order, topup
+    tidak bisa dibatalkan). Cek bayar fail-closed seperti order:
+    sudah bayar = kredit saldo, tidak bisa dicek = tolak batal.
+    Kirim pesan hasilnya sendiri. Balik True kalau ada topup yang
+    ditangani."""
+    topups = load_topups()
+    topup = None
+    for t in topups:
+        if t.get("buyer_chat_id") != chat_id:
+            continue
+        if t.get("status") != "awaiting_karuhun":
+            continue
+        if topup_id and t.get("topup_id") != topup_id:
+            continue
+        topup = t
+        break
+    if not topup:
+        return False
+    state, txid, _amt = _karuhun_check_any_paid(topup)
+    if state == "paid":
+        _credit_topup(topup, txid)
+        send_message(chat_id,
+                     "Pembayaran top up %s sudah masuk, saldo sudah "
+                     "bertambah. Top up tidak bisa dibatalkan lagi."
+                     % topup.get("topup_id"))
+        return True
+    if state == "unknown":
+        send_message(chat_id,
+                     "Pembayaran top up %s tidak bisa dicek sekarang, "
+                     "coba batalkan lagi sebentar lagi."
+                     % topup.get("topup_id"))
+        return True
+    with DATA_LOCK:
+        fresh = find_topup(load_topups(), topup.get("topup_id"))
+        if not fresh or fresh.get("status") != "awaiting_karuhun":
+            return True
+        fresh["status"] = "cancelled"
+        fresh["cancelled_at"] = int(time.time())
+        save_one_topup(fresh)
+        topup = fresh
+    fade_topup_qris(topup)
+    send_message(chat_id,
+                 "Top up %s dibatalkan. QRIS-nya sudah dihapus, jangan "
+                 "transfer lagi." % topup.get("topup_id"))
     return True
 
 
@@ -5396,11 +5915,183 @@ def topup_poll_once():
                                      parse_mode="HTML")
 
 
+# Jendela pembayaran terlambat yang masih dipulihkan otomatis
+# (audit mendalam 15 Des 2026): QRIS kedaluwarsa 15 menit + grace
+# 5 menit adalah jendela poll; pembayaran yang mendarat sesudah itu
+# (screenshot QR lama, notifikasi terlambat) tetap uang pembeli dan
+# dipulihkan reconcile sampai 24 jam sesudah kedaluwarsa, selama
+# kandidat pemiliknya tepat satu. Sesudah itu yatim persisten +
+# alert admin, bukan hilang.
+KARUHUN_LATE_PAYMENT_WINDOW = 86400
+
+
+def _karuhun_tx_candidates(amt, ts, tid, orders=None, topups=None):
+    """Semua kandidat pemilik satu transaksi Karuhun yatim, order dan
+    topup DIGABUNG (audit mendalam 15 Des 2026: dulu order dicek
+    dulu dan topup belakangan, pembayaran bisa diserap kandidat
+    yang salah). Balik list (jenis, record) dengan jenis:
+    order_recover / order_second / topup_recover / topup_second.
+    Pencocokan nominal semua token + jendela dibuat-60dtk ..
+    kedaluwarsa+24jam. Tanpa timestamp, tidak ada kandidat
+    (nominal saja tidak cukup bukti)."""
+    if not amt or not ts:
+        return []
+    orders = load_orders() if orders is None else orders
+    topups = load_topups() if topups is None else topups
+    cands = []
+    for o in orders:
+        try:
+            _amounts = set()
+            if o.get("karuhun_amount"):
+                _amounts.add(int(o["karuhun_amount"]))
+            for _old in (o.get("karuhun_old_tokens") or []):
+                if isinstance(_old, dict) and _old.get("amount"):
+                    _amounts.add(int(_old["amount"]))
+            if amt not in _amounts:
+                continue
+            _created = int(o.get("created_at") or 0)
+            _exp = int(o.get("karuhun_expired_at")
+                       or (_created + KARUHUN_QRIS_TTL))
+            if not (_created - 60 <= ts
+                    <= _exp + KARUHUN_LATE_PAYMENT_WINDOW):
+                continue
+            if o.get("karuhun_transaction_id") == tid:
+                continue  # transaksi ini sendiri, sudah tertaut
+            if o.get("karuhun_transaction_id"):
+                # Order sudah punya pembayaran sendiri: transaksi ini
+                # hanya bisa pembayaran kedua untuk order itu.
+                if o.get("status") in ("done", "refunded",
+                                       "preorder_waiting",
+                                       "placing_order", "awaiting_admin",
+                                       "delivery_failed"):
+                    cands.append(("order_second", o))
+                continue
+            if o.get("status") in ("awaiting_karuhun", "awaiting_admin",
+                                   "cancelled", "expired_karuhun",
+                                   "failed_api", "placing_order",
+                                   "awaiting_payment_choice",
+                                   "awaiting_proof", "done"):
+                cands.append(("order_recover", o))
+        except Exception:
+            continue
+    for t in topups:
+        try:
+            if int(t.get("karuhun_amount") or 0) != amt:
+                continue
+            _created = int(t.get("created_at") or 0)
+            _exp = int(t.get("karuhun_expired_at")
+                       or (_created + KARUHUN_QRIS_TTL))
+            if not (_created - 60 <= ts
+                    <= _exp + KARUHUN_LATE_PAYMENT_WINDOW):
+                continue
+            if t.get("karuhun_transaction_id") == tid:
+                continue
+            if t.get("status") == "done":
+                cands.append(("topup_second", t))
+            elif t.get("status") in ("awaiting_karuhun",
+                                     "expired_karuhun", "cancelled",
+                                     "awaiting_payment_choice"):
+                cands.append(("topup_recover", t))
+        except Exception:
+            continue
+    return cands
+
+
+def _karuhun_apply_candidate(kind, record, amt, tid):
+    """Terapkan satu kandidat tunggal transaksi yatim. Balik True
+    kalau transaksi selesai ditangani (dipulihkan/dikredit)."""
+    if kind == "order_recover":
+        fresh = find_order(load_orders(), record.get("order_id"))
+        if not fresh:
+            return False
+        if fresh.get("status") == "done":
+            # Order selesai tanpa txid tersimpan: tautkan saja.
+            fresh["karuhun_transaction_id"] = tid
+            fresh["karuhun_paid_amount"] = amt
+            save_one_order(fresh)
+            log("karuhun reconcile: tx %s milik order done %s, ditautkan"
+                % (tid, fresh["order_id"]))
+            return True
+        if fresh.get("status") in ("failed_api", "failed_stock",
+                                   "failed_balance", "refunded"):
+            # Order sudah ditutup/dikredit: pembayaran ini masuk
+            # dompet pembeli, jangan penuhi ulang.
+            return _credit_order_second_payment(fresh, amt, tid)
+        fresh["karuhun_transaction_id"] = tid
+        fresh["karuhun_paid_amount"] = amt
+        fresh["status"] = "awaiting_admin"
+        fresh["auto_paid"] = True
+        fresh["paid_source"] = "karuhun"
+        save_one_order(fresh)
+        log("karuhun reconcile: pembayaran yatim %s (%s) dipulihkan "
+            "ke order %s" % (rp(amt), tid, fresh["order_id"]))
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID,
+                         "♻️ Pembayaran Karuhun yatim %s ditemukan dan "
+                         "dipulihkan ke order %s (ID transaksi: %s). "
+                         "Bot akan buatkan akun otomatis."
+                         % (rp(amt), fresh["order_id"], tid))
+        _queue_fulfill(fresh["order_id"], "karuhun")
+        return True
+    if kind == "order_second":
+        return _credit_order_second_payment(record, amt, tid)
+    if kind == "topup_recover":
+        if _credit_topup(record, tid):
+            log("karuhun reconcile: pembayaran top up %s %s dipulihkan "
+                "(tx %s)" % (record.get("topup_id"), rp(amt), tid))
+            return True
+        # Kredit gagal (mis. save ditolak): jangan anggap selesai,
+        # yatim persisten akan mencoba lagi siklus berikut.
+        return False
+    if kind == "topup_second":
+        return _credit_topup_extra(record, tid, amt)
+    return False
+
+
+def _credit_order_second_payment(order, amt, tid):
+    """Kredit pembayaran kedua/terlambat untuk order yang sudah
+    selesai/ditutup ke dompet pembeli, tepat sekali per txid
+    (ledger karuhun_tx:<txid>). Balik True kalau dikredit."""
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh:
+        return False
+    try:
+        _credited, _bal = _credit_balance_once(
+            "karuhun_tx:%s" % tid, fresh["buyer_chat_id"], amt,
+            "pembayaran kedua order %s" % fresh.get("order_id"))
+    except Exception as e:
+        log("pembayaran kedua order %s gagal kredit: %s"
+            % (fresh.get("order_id"), e))
+        return False
+    if not _credited:
+        return False
+    with DATA_LOCK:
+        _fresh = find_order(load_orders(), fresh.get("order_id"))
+        if _fresh:
+            _extra = _fresh.setdefault("extra_payment_txids", [])
+            if tid not in _extra:
+                _extra.append(tid)
+            save_one_order(_fresh)
+    send_message(fresh["buyer_chat_id"],
+                 "✅ Pembayaran %s untuk pesanan %s diterima dan sudah "
+                 "masuk ke dompet kamu. Saldo dompet sekarang: %s."
+                 % (rp(amt), fresh.get("order_id"), rp(_bal)))
+    if ADMIN_CHAT_ID:
+        send_message(ADMIN_CHAT_ID,
+                     "♻️ Pembayaran kedua order %s (%s) dikredit ke "
+                     "dompet pembeli %s."
+                     % (fresh.get("order_id"), rp(amt),
+                        fresh.get("buyer_chat_id")))
+    log("pembayaran kedua order %s dikredit %s (tx %s)"
+        % (fresh.get("order_id"), rp(amt), tid))
+    return True
+
+
 def _topup_recover_from_tx(tx):
-    """Cocokkan satu transaksi Karuhun yatim dengan top up yang
-    menunggu (dipanggil reconcile sebelum meng-alert yatim): nominal
-    + jendela waktu (dibuat .. kedaluwarsa + grace), tepat satu
-    kandidat. Balik True kalau berhasil dikredit/ditautkan."""
+    """Cocokkan satu transaksi Karuhun yatim dengan topup (jalur
+    lama, dipertahankan): hanya pulihkan kalau kandidat gabungan
+    order+topup tepat satu dan itu topup. Balik True kalau
+    dikredit/ditautkan."""
     try:
         amt = int(tx.get("amount") or 0)
         tid = tx.get("transactionId") or ""
@@ -5409,29 +6100,13 @@ def _topup_recover_from_tx(tx):
         return False
     if not amt or not tid:
         return False
-    cands = []
     for t in load_topups():
-        if t.get("status") == "done":
-            if t.get("karuhun_transaction_id") == tid:
-                return True  # sudah tertaut
-            continue
-        if t.get("status") != "awaiting_karuhun":
-            continue
-        if int(t.get("karuhun_amount") or 0) != amt:
-            continue
-        _created = int(t.get("created_at") or 0)
-        _exp = int(t.get("karuhun_expired_at") or (_created + KARUHUN_QRIS_TTL))
-        if ts and not (_created - 60 <= ts <= _exp + PAYMENT_GRACE_SECONDS):
-            continue
-        cands.append(t)
-    if len(cands) != 1:
+        if t.get("karuhun_transaction_id") == tid:
+            return True  # sudah tertaut
+    cands = _karuhun_tx_candidates(amt, ts, tid)
+    if len(cands) != 1 or not cands[0][0].startswith("topup"):
         return False
-    t = cands[0]
-    if _credit_topup(t, tid):
-        log("karuhun reconcile: pembayaran top up %s %s dipulihkan (tx %s)"
-            % (t["topup_id"], rp(amt), tid))
-        return True
-    return False
+    return _karuhun_apply_candidate(cands[0][0], cands[0][1], amt, tid)
 
 
 # ---------------- Sinkronisasi stok + jeda jualan ----------------
@@ -6186,9 +6861,17 @@ def _maybe_fire_preorder_done_broadcast(all_buyable, eff_stocks=None):
     if any(isinstance(o, dict) and o.get("status") == "preorder_waiting"
            for o in (orders or [])):
         return False
-    # Tandai terkirim SEBELUM antre: restart di tengah pengiriman
-    # tidak boleh mengulang broadcast satu kali ini. Kalau state
-    # gagal disimpan, jangan kirim (putaran berikut mencoba lagi).
+    # Antrekan job PERSISTEN dulu (audit mendalam 15 Des 2026): dulu
+    # state sent disimpan sebelum enqueue in-memory, restart di
+    # antaranya menghilangkan broadcast satu kali ini permanen.
+    # Sekarang job tercatat di broadcast_queue.json sebelum state
+    # ditandai; dedupe mencegah job kedua kalau state gagal simpan.
+    enqueue_broadcast(
+        "preorder-done", broadcast_preorder_done,
+        job=("preorder-done",
+             {"text": PREORDER_DONE_BROADCAST_TEXT,
+              "en_text": PREORDER_DONE_BROADCAST_TEXT_EN},
+             "preorder-done"))
     try:
         _save_json(PREORDER_DONE_BROADCAST_STATE_FILE, {
             "armed": False,
@@ -6196,13 +6879,12 @@ def _maybe_fire_preorder_done_broadcast(all_buyable, eff_stocks=None):
             "sent_at": int(time.time()),
         })
     except Exception as e:
-        log("broadcast preorder-selesai: simpan state gagal %s" % e)
-        return False
+        log("broadcast preorder-selesai: simpan state gagal %s "
+            "(job persisten sudah antre, dedupe menjaga)" % e)
     _LAST_RESTOCK_BROADCAST_AT[0] = time.time()
     _PENDING_RESTOCK_BROADCAST[0] = False
     _PENDING_RESTOCK_1D[0] = False
     _save_restock_broadcast_state()
-    enqueue_broadcast("preorder-done", broadcast_preorder_done)
     log("broadcast preorder-selesai terkirim (satu kali, pantauan mati)")
     return True
 
@@ -6414,6 +7096,17 @@ def _sync_stock_once_inner(_first):
          for pid in PREORDER_DONE_MIN_EFF_STOCK})
 
     def _fire_general_broadcast():
+        all_names = [
+            STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
+            for pid in _BROADCAST_READY_PRODUCTS if pid in snap]
+        # Job persisten diantrekan SEBELUM timer/pending ditandai
+        # (15 Des 2026): restart sesudah ini melanjutkan job, bukan
+        # menghilangkan kabar ready dan menekannya 6 jam.
+        _text, _en_text = _stock_ready_broadcast_texts(products, all_names)
+        enqueue_broadcast(
+            "restock", lambda: broadcast_stock_ready(products, all_names),
+            job=("restock", {"text": _text, "en_text": _en_text},
+                 "restock"))
         _now = time.time()
         _LAST_RESTOCK_BROADCAST_AT[0] = _now
         _PENDING_RESTOCK_BROADCAST[0] = False
@@ -6421,15 +7114,6 @@ def _sync_stock_once_inner(_first):
         # 1 Hari yang tertunda tidak perlu dikirim dobel sesudah ini.
         _PENDING_RESTOCK_1D[0] = False
         _save_restock_broadcast_state()
-        all_names = [
-            STOCK_EMPTY_DISPLAY_NAMES.get(pid) or snap[pid]["name"]
-            for pid in _BROADCAST_READY_PRODUCTS if pid in snap]
-        # Audit mendalam kedua 7 Des 2026, S-F: broadcast ke
-        # ~200 pengguna di thread sendiri (0,05 detik/pesan =
-        # ~10 detik + retry 429) — dulu di dalam putaran sync,
-        # putaran berikut tertahan dan sapuan restock tertunda.
-        enqueue_broadcast(
-            "restock", lambda: broadcast_stock_ready(products, all_names))
         return True
 
     # Broadcast khusus yang baru terkirim dihitung sebagai kabar ready
@@ -6503,10 +7187,15 @@ def _sync_stock_once_inner(_first):
             and not _first and not _general_fired):
         _now = time.time()
         if _now - _LAST_RESTOCK_1D_BROADCAST_AT[0] >= RESTOCK_1D_BROADCAST_DEBOUNCE:
+            enqueue_broadcast(
+                "restock-1d", broadcast_restock_1d,
+                job=("restock-1d",
+                     {"text": RESTOCK_1D_ABUNDANT_TEXT,
+                      "en_text": RESTOCK_1D_ABUNDANT_TEXT_EN},
+                     "restock-1d"))
             _LAST_RESTOCK_1D_BROADCAST_AT[0] = _now
             _PENDING_RESTOCK_1D[0] = False
             _save_restock_broadcast_state()
-            enqueue_broadcast("restock-1d", broadcast_restock_1d)
         else:
             log("broadcast khusus 1 Hari di-debounce (terakhir %ss lalu)"
                 % int(_now - _LAST_RESTOCK_1D_BROADCAST_AT[0]))
@@ -6523,10 +7212,15 @@ def _sync_stock_once_inner(_first):
         # Kabar khusus 1 Hari yang tertunda: stok 1 Hari masih melimpah
         # dan debounce sudah lewat, tapi putaran ini tidak melihat
         # transisi baru.
+        enqueue_broadcast(
+            "restock-1d", broadcast_restock_1d,
+            job=("restock-1d",
+                 {"text": RESTOCK_1D_ABUNDANT_TEXT,
+                  "en_text": RESTOCK_1D_ABUNDANT_TEXT_EN},
+                 "restock-1d"))
         _LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time()
         _PENDING_RESTOCK_1D[0] = False
         _save_restock_broadcast_state()
-        enqueue_broadcast("restock-1d", broadcast_restock_1d)
         log("broadcast khusus 1 Hari tertunda terkirim")
     if restocked_pids:
         # Sapuan order gagal saat restock (Sendy 2 Des 2026 23:09:
@@ -6762,42 +7456,248 @@ _BROADCAST_WORKER_STARTED = [False]
 _BROADCAST_WORKER_LOCK = threading.Lock()
 
 
+def _load_broadcast_queue():
+    jobs = _load_json_with_backup(BROADCAST_QUEUE_FILE, [])
+    return jobs if isinstance(jobs, list) else []
+
+
+def _save_broadcast_queue(jobs):
+    _save_json(BROADCAST_QUEUE_FILE, jobs)
+
+
+def _broadcast_job_update(job_id, **fields):
+    """Perbarui satu job antrean broadcast persisten di bawah lock."""
+    with DATA_LOCK:
+        jobs = _load_broadcast_queue()
+        for job in jobs:
+            if job.get("id") == job_id:
+                job.update(fields)
+                _save_broadcast_queue(jobs)
+                return job
+    return None
+
+
+def _broadcast_job_remove(job_id):
+    with DATA_LOCK:
+        jobs = [j for j in _load_broadcast_queue()
+                if j.get("id") != job_id]
+        _save_broadcast_queue(jobs)
+
+
+def _broadcast_job_mark_sent(job_id, chat_id):
+    """Catat satu penerima selesai untuk job ini (persisten, tiap
+    penerima): crash sesudah ini tidak mengirimi dia lagi."""
+    with DATA_LOCK:
+        jobs = _load_broadcast_queue()
+        for job in jobs:
+            if job.get("id") == job_id:
+                sent = job.setdefault("sent_to", [])
+                if str(chat_id) not in sent:
+                    sent.append(str(chat_id))
+                    _save_broadcast_queue(jobs)
+                return
+
+
+def _run_broadcast_job(job_id):
+    """Jalankan satu job broadcast persisten. Job dihapus dari file
+    hanya sesudah selesai; error menaikkan attempts dan job dicoba
+    lagi (maks 3x) dengan progres penerima yang sudah tersimpan."""
+    jobs = _load_broadcast_queue()
+    job = next((j for j in jobs if j.get("id") == job_id), None)
+    if not job:
+        return
+    label = job.get("label") or job.get("kind") or "broadcast"
+    kind = job.get("kind")
+    payload = job.get("payload") or {}
+    # Kabar stok ready yang antre terlalu lama (restart panjang)
+    # bisa menipu pembeli: buang job restock berumur >1 jam, dan
+    # kalau antrean Pre-Order berbayar sudah terbentuk lagi, tahan
+    # kabarnya sebagai pending seperti aturan biasa.
+    if kind in ("restock", "restock-1d"):
+        if time.time() - int(job.get("created_at") or 0) > 3600:
+            log("broadcast %s dibuang: antre lebih dari 1 jam, "
+                "kabar stok sudah basi" % label)
+            _broadcast_job_remove(job_id)
+            return
+        _ahead = _po_ahead_pids()
+        if (kind == "restock" and _ahead & set(_BROADCAST_READY_PRODUCTS)) or \
+                (kind == "restock-1d" and "regular_1d" in _ahead):
+            if kind == "restock":
+                _PENDING_RESTOCK_BROADCAST[0] = True
+            else:
+                _PENDING_RESTOCK_1D[0] = True
+            _save_restock_broadcast_state()
+            log("broadcast %s ditahan: antrean Pre-Order terbentuk "
+                "lagi, kembali pending" % label)
+            _broadcast_job_remove(job_id)
+            return
+    _broadcast_job_update(job_id, status="sending",
+                          started_at=int(time.time()))
+    try:
+        if kind in ("restock", "restock-1d", "preorder-done", "text"):
+            broadcast_message(payload.get("text") or "",
+                              reply_markup=payload.get("reply_markup"),
+                              en_text=payload.get("en_text"),
+                              _job_id=job_id)
+        elif kind == "manual":
+            ok, fail = broadcast_message(payload.get("text") or "",
+                                         _job_id=job_id)
+            if payload.get("admin_chat_id"):
+                send_message(payload["admin_chat_id"],
+                             "📣 Broadcast terkirim ke %s pengguna, "
+                             "gagal %s." % (ok, fail))
+        elif kind == "voting":
+            data = _load_votes()
+            poll = _vote_find_poll(payload.get("poll_id"), data)
+            if poll is None:
+                log("broadcast voting: poll %s tidak ketemu, job dibuang"
+                    % payload.get("poll_id"))
+            else:
+                ok, fail = broadcast_message(
+                    vote_message_text(poll),
+                    reply_markup=vote_keyboard(poll), _job_id=job_id)
+                with DATA_LOCK:
+                    data = _load_votes()
+                    saved = _vote_find_poll(payload.get("poll_id"), data)
+                    if saved is not None:
+                        saved["sent_ok"] = ok
+                        saved["sent_fail"] = fail
+                        _save_votes(data)
+                if payload.get("admin_chat_id"):
+                    send_message(payload["admin_chat_id"],
+                                 "🗳 Voting terkirim ke %s pengguna, "
+                                 "gagal %s.\nLihat hasil di /admin → "
+                                 "📊 Hasil Voting." % (ok, fail))
+                log("voting %s terkirim: ok %s, gagal %s"
+                    % (payload.get("poll_id"), ok, fail))
+        elif kind == "pagi":
+            send_morning_broadcast(_job_id=job_id)
+        else:
+            log("broadcast job %s kind tidak dikenal %r, dibuang"
+                % (job_id, kind))
+    except Exception as e:
+        attempts = int(job.get("attempts") or 0) + 1
+        log("broadcast %s error %s (percobaan %s)" % (label, e, attempts))
+        if attempts >= 3:
+            _broadcast_job_remove(job_id)
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID,
+                             "⚠️ Broadcast %s gagal 3x dan dibuang dari "
+                             "antrean. Cek log bot." % label)
+        else:
+            _broadcast_job_update(job_id, status="queued",
+                                  attempts=attempts)
+            _timer = threading.Timer(
+                60, lambda: _BROADCAST_QUEUE.put(("__job__", job_id)))
+            _timer.daemon = True
+            _timer.start()
+        return
+    _broadcast_job_remove(job_id)
+
+
 def _broadcast_worker():
     while True:
         label, fn = _BROADCAST_QUEUE.get()
         try:
-            fn()
+            if label == "__job__":
+                _run_broadcast_job(fn)
+            else:
+                fn()
         except Exception as e:
             log("broadcast %s error %s" % (label, e))
         finally:
             _BROADCAST_QUEUE.task_done()
 
 
-def enqueue_broadcast(label, fn):
-    """Antrekan satu broadcast massal ke thread latar serial.
-    Kembalikan True. fn dijalankan apa adanya (termasuk pencatatan
-    state sesudah kirim di dalam fn), jadi aturan debounce/pending/
-    rotasi tidak berubah; yang berubah hanya thread-nya."""
+def _start_broadcast_worker():
     with _BROADCAST_WORKER_LOCK:
         if not _BROADCAST_WORKER_STARTED[0]:
             threading.Thread(target=_broadcast_worker, daemon=True,
                              name="broadcast-worker").start()
             _BROADCAST_WORKER_STARTED[0] = True
+
+
+def enqueue_broadcast(label, fn=None, job=None):
+    """Antrekan satu broadcast massal ke thread latar serial.
+    Kembalikan True.
+
+    Audit mendalam 15 Des 2026, antrean broadcast persisten: pemanggil
+    yang memberi job=(kind, payload, dedupe_key) mendapat antrean
+    PERSISTEN — job ditulis ke broadcast_queue.json sebelum fungsi
+    ini kembali, progres per penerima dicatat, dan restart/crash
+    melanjutkannya dari penerima berikutnya (lihat
+    _recover_broadcast_queue). Dedupe_key yang sama dengan job aktif
+    tidak membuat job kedua. fn dipertahankan sebagai jalur lama
+    (tes yang men-stub enqueue_broadcast menjalankan fn sinkron);
+    di produksi job yang dijalankan, bukan fn."""
+    if job is not None:
+        kind, payload, dedupe_key = job
+        with DATA_LOCK:
+            jobs = _load_broadcast_queue()
+            if dedupe_key:
+                for existing in jobs:
+                    if existing.get("dedupe_key") == dedupe_key:
+                        log("broadcast %s sudah antre (job %s), "
+                            "tidak dobel" % (label, existing.get("id")))
+                        _start_broadcast_worker()
+                        return True
+            job_id = "BC-%s-%s" % (int(time.time()),
+                                   secrets.token_hex(3))
+            jobs.append({"id": job_id, "label": label, "kind": kind,
+                         "payload": payload, "dedupe_key": dedupe_key,
+                         "status": "queued",
+                         "created_at": int(time.time()),
+                         "attempts": 0, "sent_to": []})
+            _save_broadcast_queue(jobs)
+        _start_broadcast_worker()
+        _BROADCAST_QUEUE.put(("__job__", job_id))
+        return True
+    _start_broadcast_worker()
     _BROADCAST_QUEUE.put((label, fn))
     return True
 
 
-def broadcast_message(text, reply_markup=None, en_text=None):
+def _recover_broadcast_queue():
+    """Pulihkan job broadcast persisten sesudah restart: semua job
+    queued/sending di file diantrekan lagi ke worker, penerima yang
+    sudah tercatat terkirim dilewati broadcast_message. Dipanggil
+    main() saat bot nyala."""
+    try:
+        jobs = _load_broadcast_queue()
+    except Exception as e:
+        log("pulihkan antrean broadcast gagal: %s" % e)
+        return 0
+    if not jobs:
+        return 0
+    _start_broadcast_worker()
+    for job in jobs:
+        _BROADCAST_QUEUE.put(("__job__", job.get("id")))
+    log("antrean broadcast dipulihkan: %s job" % len(jobs))
+    return len(jobs)
+
+
+def broadcast_message(text, reply_markup=None, en_text=None, _job_id=None):
     """Kirim pesan ke semua pengguna di users.json. Jeda antar pesan
     supaya tidak kena rate limit; gagal ke satu user tidak menghentikan
     yang lain. Kembalikan (sukses, gagal). reply_markup opsional:
     dipakai broadcast stok habis untuk tombol GXP. en_text: versi
     Inggris untuk penerima berbahasa EN (mode bahasa, 11 Des 2026);
     tanpa en_text, penerima EN menerima teks yang sama diterjemahkan
-    per frasa di jalur kirim."""
+    per frasa di jalur kirim. _job_id: job antrean persisten —
+    penerima yang sudah tercatat terkirim dilewati (dihitung sukses)
+    dan tiap kiriman sukses dicatat persisten sebelum lanjut."""
     users = load_users()
+    _already = set()
+    if _job_id:
+        for _job in _load_broadcast_queue():
+            if _job.get("id") == _job_id:
+                _already = set(_job.get("sent_to") or [])
+                break
     ok = fail = 0
     for cid in list(users.keys()):
+        if str(cid) in _already:
+            ok += 1
+            continue
         try:
             _text = en_text if (en_text and user_lang(int(cid)) == "en") else text
             res = send_message(int(cid), _text, reply_markup=reply_markup,
@@ -6807,6 +7707,8 @@ def broadcast_message(text, reply_markup=None, en_text=None):
             res = {"ok": False}
         if res.get("ok"):
             ok += 1
+            if _job_id:
+                _broadcast_job_mark_sent(_job_id, cid)
         else:
             fail += 1
             log("broadcast ke %s gagal: %s" % (cid, res.get("description")))
@@ -6831,12 +7733,19 @@ def broadcast_stock_ready(products, ready_names=None):
 
     Channel TIDAK ikut dipost lagi (Sendy 8 Des 2026 19:12 WIB:
     channel hanya untuk pengumuman pemenang giveaway)."""
+    text, en_text = _stock_ready_broadcast_texts(products, ready_names)
+    return broadcast_message(text, en_text=en_text)
+
+
+def _stock_ready_broadcast_texts(products, ready_names=None):
+    """Teks broadcast stok ready (ID + EN) ditangkap saat enqueue,
+    supaya job antrean persisten cukup menyimpan teksnya."""
     text = format_stock_ready_broadcast(products, ready_names)
     _joined_en = _en_stock_names(ready_names)
     _tpl_en = STOCK_READY_TEMPLATES_EN[
         _stock_template_day_index() % len(STOCK_READY_TEMPLATES_EN)]
     en_text = _tpl_en.replace("{produk}", _joined_en or "GSuite Regular")
-    return broadcast_message(text, en_text=en_text)
+    return text, en_text
 
 
 def broadcast_restock_1d():
@@ -7204,7 +8113,7 @@ def _morning_stock_ready():
     return False, "stok Regular di bawah %s: %s" % (MORNING_MIN_STOCK, stocks)
 
 
-def send_morning_broadcast(now=None):
+def send_morning_broadcast(now=None, _job_id=None):
     """Kirim ucapan pagi hari ini (07.00 WIB) ke semua pembeli.
     Pilih template dari nomor urutan tersimpan, lalu majukan nomor
     (bungkus 30 -> 1). Pengaman tanggal: kalau hari ini sudah
@@ -7230,7 +8139,8 @@ def send_morning_broadcast(now=None):
         idx = 0
     text = morning_template_for_index(idx)
     ok, fail = broadcast_message(
-        text, en_text=MORNING_TEMPLATES_EN[idx % len(MORNING_TEMPLATES_EN)])
+        text, en_text=MORNING_TEMPLATES_EN[idx % len(MORNING_TEMPLATES_EN)],
+        _job_id=_job_id)
     state["next_index"] = (idx + 1) % len(MORNING_TEMPLATES)
     state["last_sent_date"] = today
     _save_morning_state(state)
@@ -7248,7 +8158,8 @@ def morning_broadcast_loop():
                 step = min(wait, 60)
                 time.sleep(step)
                 wait -= step
-            enqueue_broadcast("pagi", send_morning_broadcast)
+            enqueue_broadcast("pagi", send_morning_broadcast,
+                              job=("pagi", {}, "pagi"))
         except Exception as e:
             log("broadcast pagi error %s" % e)
             time.sleep(60)
@@ -7612,6 +8523,33 @@ def _find_unclaimed_mm_order(order, orders):
     return best if _cands == 1 else None
 
 
+def _adopt_mm_trx(order, trx):
+    """Adopsi trx MM ke order ini, cek ulang di bawah DATA_LOCK
+    (audit mendalam 15 Des 2026): _find_unclaimed_mm_order bekerja
+    dari snapshot, dua order produk+jumlah sama yang resolve
+    bersamaan bisa sama-sama melihat trx yang sama sebagai belum
+    diklaim lalu akun yang sama terkirim ke dua pembeli. Di sini
+    klaim diperiksa ulang terhadap data segar tepat sebelum simpan.
+    Balik True kalau trx sekarang milik order ini."""
+    if not trx:
+        return False
+    with DATA_LOCK:
+        orders = load_orders()
+        for o in orders:
+            if (o.get("trx_id") == trx
+                    and o.get("order_id") != order.get("order_id")):
+                log("adopsi trx %s ditolak: sudah diklaim order %s"
+                    % (trx, o.get("order_id")))
+                return False
+        fresh = find_order(orders, order.get("order_id"))
+        if not fresh:
+            return False
+        fresh["trx_id"] = trx
+        save_one_order(fresh)
+        order["trx_id"] = trx
+        return True
+
+
 def _poll_mm_order_once(trx_id):
     """Sekali GET /orders/{trx}. Balik (status, data): 'done' kalau
     success/partial + ada akun, 'processing' kalau masih diproses,
@@ -7780,10 +8718,19 @@ def _resolve_preorder_waiting_inner(order):
     if not fresh or fresh.get("status") != "preorder_waiting":
         return False
     if fresh.get("balance_refunded") or fresh.get("wallet_credited"):
-        if fresh.get("status") != "refunded":
-            fresh["status"] = "refunded"
-            save_one_order(fresh)
-        return True
+        # Audit mendalam 15 Des 2026: flag saja tidak membuktikan
+        # kredit masuk (crash lama: flag tersimpan, kredit belum).
+        # Ledger balances.json yang jadi bukti; tanpa entri ledger,
+        # kredit sekarang lewat jalur terminal.
+        if (_credit_ledger_entry("refund:%s" % fresh.get("order_id"))
+                or not fresh.get("balance_refund_at")):
+            if fresh.get("status") != "refunded":
+                fresh["status"] = "refunded"
+                save_one_order(fresh)
+            return True
+        return bool(_refund_balance_order_terminal(
+            fresh, fresh.get("balance_refund_reason")
+            or fresh.get("api_error") or "gagal supplier"))
     trx = fresh.get("trx_id")
     if fresh.get("po_regular") and not trx:
         # PO Regular tanpa trx: TIDAK adopsi order MM — PO yang belum
@@ -7801,8 +8748,8 @@ def _resolve_preorder_waiting_inner(order):
             return False
         if existing:
             trx = existing.get("trx_id")
-            fresh["trx_id"] = trx
-            save_one_order(fresh)
+            if not _adopt_mm_trx(fresh, trx):
+                return False
             log("sapuan preorder %s: adopsi order MM %s" % (fresh["order_id"], trx))
         else:
             log("sapuan preorder %s: order MM belum ketemu, tunggu berikut" % fresh["order_id"])
@@ -7925,6 +8872,11 @@ def failed_order_credit_loop():
                     # loop ini (selalu jalan, walau QRIS dinamis mati) supaya
                     # PO tetap terpenuhi — sekali per putaran, dijaga kunci
                     # in-progress supaya tidak bentrok dengan loop 60 detik.
+                    # Debit saldo menggantung karena crash (15 Des
+                    # 2026): pulihkan sebelum sapuan PO supaya order
+                    # yang baru ditandai bayar ikut antre dengan benar.
+                    _reconcile_wallet_credits_once()
+                    _reconcile_balance_debits_once()
                     po_regular_resume_once()
                     # S-G: reaper placing_order yatim (restart/pkill di
                     # tengah mm_create_order) — pulihkan tanpa menunggu
@@ -9926,6 +10878,106 @@ def _subscription_expected_charge(chat_id, product_id, quantity, product):
     return loyalty_discounted_total(chat_id, sell_each * quantity)
 
 
+def _subscription_resume_firing(sub, now):
+    """Lanjutkan siklus langganan yang diklaim sebelum crash (audit
+    mendalam 15 Des 2026). Klaim sub["firing"] disimpan persisten
+    sebelum order dibuat; di sini order siklus itu dicari dan
+    diselesaikan apa adanya:
+    - order sudah berbayar: siklus dicatat selesai, next_due maju
+      dari waktu klaim, TIDAK ada order/debit kedua.
+    - order masih awaiting_payment_choice: bayar order yang sama
+      (debit idempoten per order), bukan buat order baru.
+    - order batal/kedaluwarsa: siklus dilewati, next_due maju.
+    - order tidak ketemu: create tidak pernah mendarat; klaim
+      dilepas dan siklus dicoba lagi sapuan berikut, maks 3x,
+      sesudah itu dilewati supaya tidak macet selamanya.
+    Balik True kalau siklus berakhir berbayar."""
+    buyer = sub.get("pemilik")
+    pid = sub.get("product")
+    qty = int(sub.get("quantity") or 0)
+    interval = int(sub.get("interval_days")
+                   or SUBSCRIPTION_DUR_DAYS.get(pid, 7))
+    firing = sub.get("firing") or {}
+    started = int(firing.get("started_at") or now)
+    orders = load_orders()
+    order = None
+    if firing.get("order_id"):
+        order = find_order(orders, firing["order_id"])
+    if order is None:
+        # Crash di tengah create sebelum klaim tertaut: cari order
+        # pembeli ini yang lahir sesudah klaim (tag langganan atau
+        # produk+jumlah sama, masih menunggu bayar/diproses).
+        _cands = [o for o in orders
+                  if o.get("buyer_chat_id") == buyer
+                  and int(o.get("created_at") or 0) >= started - 120
+                  and (o.get("subscription_id") == sub.get("id")
+                       or (o.get("product") == pid
+                           and int(o.get("quantity") or 0) == qty
+                           and o.get("status") in (
+                               "awaiting_payment_choice",
+                               "awaiting_admin", "preorder_waiting",
+                               "placing_order")))]
+        if len(_cands) == 1:
+            order = _cands[0]
+    if order is None:
+        attempts = int(firing.get("attempts") or 1)
+        sub.pop("firing", None)
+        if attempts >= 3:
+            sub.pop("firing_attempts", None)
+            sub["next_due"] = int(now) + interval * 86400
+            log("langganan %s: klaim siklus tanpa order %sx, dilewati"
+                % (sub.get("id"), attempts))
+        else:
+            sub["firing_attempts"] = attempts
+            log("langganan %s: klaim siklus tanpa order, coba lagi "
+                "sapuan berikut (percobaan %s)" % (sub.get("id"), attempts))
+        return False
+    status = order.get("status")
+    if status in ("cancelled", "expired_karuhun"):
+        sub.pop("firing", None)
+        sub.pop("firing_attempts", None)
+        sub["next_due"] = started + interval * 86400
+        log("langganan %s: order siklus %s batal, siklus dilewati"
+            % (sub.get("id"), order.get("order_id")))
+        return False
+    if status == "awaiting_payment_choice":
+        # Order siklus sudah dibuat tapi belum dibayar (crash sebelum
+        # pay_with_balance): bayar order yang sama sekarang.
+        if not pay_with_balance(buyer, order["order_id"]):
+            fresh = find_order(load_orders(), order["order_id"])
+            if fresh and fresh.get("status") == "awaiting_payment_choice":
+                fresh["status"] = "cancelled"
+                fresh["cancelled_at"] = int(time.time())
+                save_one_order(fresh)
+            sub.pop("firing", None)
+            sub.pop("firing_attempts", None)
+            sub["next_due"] = started + interval * 86400
+            send_message(buyer,
+                         "🔁 Langganan %s (%s akun) dilewati siklus ini: "
+                         "tidak bisa diproses. Dicoba lagi di siklus "
+                         "berikutnya." % (_sub_label(sub), qty))
+            return False
+        order = find_order(load_orders(), order["order_id"]) or order
+    # Order siklus sudah berbayar: catat selesai tanpa order kedua.
+    _actual = int(order.get("balance_paid")
+                  or order.get("manual_total") or 0)
+    sub["terakhir"] = started
+    sub["last_order_id"] = order.get("order_id")
+    if _actual:
+        sub["last_charge"] = _actual
+    sub.pop("firing", None)
+    sub.pop("firing_attempts", None)
+    sub["next_due"] = started + interval * 86400
+    log("langganan %s: siklus pulih dari klaim, order %s sudah berbayar"
+        % (sub.get("id"), order.get("order_id")))
+    send_message(buyer,
+                 "🔁 Langganan jalan: %s • %s akun sudah dipesan otomatis "
+                 "dan dibayar dari saldo kamu (%s). Akun menyusul begitu "
+                 "dibuat supplier."
+                 % (_sub_label(sub), qty, rp(_actual)))
+    return True
+
+
 def _subscription_fire(sub, now):
     """Satu langganan jatuh tempo: buatkan order + bayar dari saldo.
     next_due SELALU maju ke siklus berikut (dari sekarang, bukan dari
@@ -9954,8 +11006,16 @@ def _subscription_fire(sub, now):
                              "🔁 Langganan %s (%s akun) dilewati siklus ini: %s "
                              "Dicoba lagi di siklus berikutnya."
                              % (_sub_label(sub), qty, reason))
+        sub.pop("firing", None)
         _advance()
         return False
+
+    # Audit mendalam 15 Des 2026, langganan tahan crash: siklus yang
+    # sempat diklaim tapi bot crash sebelum next_due tersimpan
+    # dilanjutkan dari klaimnya, BUKAN ditembak ulang sebagai siklus
+    # baru (dulu: order + debit kedua untuk siklus yang sama).
+    if sub.get("firing"):
+        return _subscription_resume_firing(sub, now)
 
     products = get_products(force=True)
     product = find_product(products, pid) if products else None
@@ -10001,6 +11061,12 @@ def _subscription_fire(sub, now):
         # show_payment=False: layar pilih bayar tidak ditampilkan — order
         # langsung dibayar dari saldo di bawah.
         # Langganan: harga list (diskon lama dihapus 9 Des 2026).
+        # Klaim siklus persisten SEBELUM order dibuat: crash sesudah
+        # ini dilanjutkan _subscription_resume_firing dari klaim ini.
+        sub["firing"] = {"cycle_due": int(sub.get("next_due") or now),
+                         "started_at": int(now), "order_id": None,
+                         "attempts": int(sub.get("firing_attempts") or 0) + 1}
+        _subscription_save_one(sub)
         created = create_order_and_show_qris(
             buyer, username, is_po=True, show_payment=False)
         if not created or created.get("status") != "awaiting_payment_choice":
@@ -10008,6 +11074,20 @@ def _subscription_fire(sub, now):
             # di sana, mis. produk dijeda / stok habis tanpa PO).
             return _skip("order tidak bisa dibuat.", "create", notify=False)
         _created_id[0] = created.get("order_id")
+        # Tautkan order ke klaim siklus sebelum bayar, di order dan
+        # di langganan, supaya resume sesudah crash menemukan order
+        # yang sama dan tidak membuat order kedua.
+        try:
+            _tag = find_order(load_orders(), created["order_id"])
+            if _tag:
+                _tag["subscription_id"] = sub.get("id")
+                _tag["subscription_cycle"] = sub["firing"]["cycle_due"]
+                save_one_order(_tag)
+            sub["firing"]["order_id"] = created["order_id"]
+            _subscription_save_one(sub)
+        except Exception as e:
+            log("langganan %s: tautkan klaim siklus gagal %s"
+                % (sub.get("id"), e))
         _actual = int(created.get("manual_total") or expected)
         if not pay_with_balance(buyer, created["order_id"]):
             # Saldo berubah di antara cek dan bayar, atau gerbang gagal:
@@ -10025,6 +11105,8 @@ def _subscription_fire(sub, now):
         # sukses (persetujuan pra-bayar tidak mungkin di auto-renew).
         _prev_charge = sub.get("last_charge")
         sub["last_charge"] = _actual
+        sub.pop("firing", None)
+        sub.pop("firing_attempts", None)
         _advance()
         _msg = ("🔁 Langganan jalan: %s • %s akun sudah dipesan otomatis "
                 "dan dibayar dari saldo kamu (%s). Akun menyusul begitu "
@@ -10112,7 +11194,7 @@ def _subscription_sweep_once_inner(now=None):
     data = _load_subscriptions()
     due = [s for s in data.get("subscriptions") or []
            if s.get("status") == "aktif"
-           and int(s.get("next_due") or 0) <= now]
+           and (int(s.get("next_due") or 0) <= now or s.get("firing"))]
     if not due:
         return 0
     paid = 0
@@ -10162,6 +11244,14 @@ def _set_order_done(order):
     pemanggil tetap save_one_order seperti biasa."""
     order["status"] = "done"
     order["delivered_at"] = int(time.time())
+    # Audit mendalam 15 Des 2026: status done disimpan SEBELUM akun
+    # dikirim; crash di antaranya dulu membuat akun tidak pernah
+    # sampai dan tidak ada sapuan yang tahu. delivery_pending
+    # menandai kewajiban kirim yang belum terbukti selesai;
+    # deliver_accounts membersihkannya sesudah kirim berhasil, dan
+    # sapuan delivery_failed ikut menggarap done+delivery_pending.
+    if not order.get("accounts_delivered_at"):
+        order["delivery_pending"] = True
 
 
 def _order_expiry_epoch(order):
@@ -11334,7 +12424,11 @@ def vote_send_broadcast(chat_id):
         log("voting %s terkirim: ok %s, gagal %s"
             % (poll.get("poll_id"), ok, fail))
 
-    enqueue_broadcast("voting", _kirim_voting)
+    enqueue_broadcast("voting", _kirim_voting,
+                      job=("voting",
+                           {"poll_id": poll.get("poll_id"),
+                            "admin_chat_id": chat_id},
+                           "voting:%s" % poll.get("poll_id")))
     send_message(chat_id,
                  "🗳 Voting sedang dikirim di belakang layar, "
                  "hasilnya dikabari begitu selesai.")
@@ -15687,6 +16781,12 @@ def deliver_accounts(order):
     # Upsell 7 Hari (Sendy 4 Des 2026): satu pesan tawaran setelah
     # akun 1 Hari terkirim (hanya regular_1d, sekali per order).
     _send_upsell_7d_after_delivery(order)
+    order["accounts_delivered_at"] = int(time.time())
+    order["delivery_pending"] = False
+    try:
+        save_one_order(order)
+    except Exception:
+        pass
     return True
 
 
@@ -15704,10 +16804,17 @@ def delivery_failed_resend_once():
     dan tiap 5 menit oleh delivery_failed_resend_loop."""
     orders = load_orders()
     for o in list(orders):
-        if o.get("status") != "delivery_failed":
+        # done+delivery_pending = crash sesudah status done tersimpan
+        # tapi sebelum akun terbukti terkirim (15 Des 2026).
+        if not (o.get("status") == "delivery_failed"
+                or (o.get("status") == "done"
+                    and o.get("delivery_pending")
+                    and o.get("accounts"))):
             continue
         fresh = find_order(load_orders(), o["order_id"])
-        if not fresh or fresh.get("status") != "delivery_failed":
+        if not fresh or not (fresh.get("status") == "delivery_failed"
+                             or (fresh.get("status") == "done"
+                                 and fresh.get("delivery_pending"))):
             continue
         o = fresh
         tries = int(o.get("delivery_retry_count") or 0) + 1
@@ -16971,7 +18078,10 @@ def handle_message(msg):
         if order and order.get("status") == "cancelled":
             send_message(chat_id, "Pesanan %s dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi." % order["order_id"])
         elif not order:
-            send_message(chat_id, "Tidak ada pesanan aktif.")
+            # Tidak ada order aktif: mungkin yang menunggu adalah
+            # topup saldo (15 Des 2026).
+            if not cancel_pending_topup(chat_id):
+                send_message(chat_id, "Tidak ada pesanan aktif.")
         return
     if cmd == "/saldo":
         if not _is_admin_message(msg):
@@ -17991,7 +19101,10 @@ def handle_callback(query):
             ok, fail = broadcast_message(pesan)
             send_message(chat_id, "📣 Broadcast terkirim ke %s pengguna, gagal %s." % (ok, fail))
 
-        enqueue_broadcast("manual", _kirim_manual)
+        enqueue_broadcast("manual", _kirim_manual,
+                          job=("manual",
+                               {"text": pesan, "admin_chat_id": chat_id},
+                               None))
         send_message(chat_id,
                      "📣 Broadcast sedang dikirim di belakang layar, "
                      "bot tetap merespon. Hasilnya dikabari begitu selesai.")
@@ -18232,13 +19345,27 @@ def handle_callback(query):
                      ]))
         return
     if data == "batalkan":
+        # Tombol Batalkan di pesan QRIS topup membatalkan topup-nya,
+        # bukan order lain yang kebetulan aktif (15 Des 2026).
+        _topup_btn = None
+        for _t in load_topups():
+            if (_t.get("buyer_chat_id") == chat_id
+                    and _t.get("status") == "awaiting_karuhun"
+                    and message_id in (_t.get("qris_buttons_message_id"),
+                                       _t.get("qris_message_id"))):
+                _topup_btn = _t
+                break
+        if _topup_btn and cancel_pending_topup(
+                chat_id, topup_id=_topup_btn.get("topup_id")):
+            return
         order = cancel_pending_order(chat_id, button_message_id=message_id)
         if order and order.get("status") == "cancelled":
             send_message(chat_id, "Pesanan %s dibatalkan. QRIS-nya sudah dihapus, jangan transfer lagi." % order["order_id"],
                          reply_markup=main_menu_keyboard(chat_id))
         elif not order:
-            send_message(chat_id, "Tidak ada pesanan aktif.",
-                         reply_markup=main_menu_keyboard(chat_id))
+            if not cancel_pending_topup(chat_id):
+                send_message(chat_id, "Tidak ada pesanan aktif.",
+                             reply_markup=main_menu_keyboard(chat_id))
         return
     if data.startswith("emails:"):
         send_emails_only(chat_id, data.split(":", 1)[1])
@@ -18446,6 +19573,12 @@ def main():
         log("init state tier setia gagal: %s" % e)
     _start_fulfill_worker()
     log("fulfill worker jalan (antrean)")
+    # Antrean broadcast persisten: lanjutkan job yang belum selesai
+    # dari proses sebelumnya (15 Des 2026).
+    try:
+        _recover_broadcast_queue()
+    except Exception as e:
+        log("pulihkan antrean broadcast gagal: %s" % e)
     # Heartbeat dari thread terpisah (S6): tetap maju walau loop utama
     # sedang sibuk, supaya watchdog tidak me-restart bot yang sehat.
     threading.Thread(target=_heartbeat_loop, daemon=True, name="heartbeat").start()
