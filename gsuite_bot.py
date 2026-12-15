@@ -7062,7 +7062,7 @@ def _sync_stock_once_inner(_first):
     # broadcast (ini kabar yang mereka minta sendiri, bukan broadcast).
     # Sengaja tidak kena aturan _FIRST_SYNC: yang daftar tunggu memang
     # menunggu kabar ini, dan stoknya memang sudah ready.
-    _po_waiting_pids = _po_ahead_pids()
+    _po_waiting_pids = _po_broadcast_blocking_pids()
     for _pid in restocked_pids:
         # Antrean Pre-Order didahulukan (14 Des 2026): jangan undang
         # pembeli baru selama antrean lama belum terpenuhi.
@@ -7519,7 +7519,7 @@ def _run_broadcast_job(job_id):
                 "kabar stok sudah basi" % label)
             _broadcast_job_remove(job_id)
             return
-        _ahead = _po_ahead_pids()
+        _ahead = _po_broadcast_blocking_pids()
         if (kind == "restock" and _ahead & set(_BROADCAST_READY_PRODUCTS)) or \
                 (kind == "restock-1d" and "regular_1d" in _ahead):
             if kind == "restock":
@@ -8128,7 +8128,7 @@ def send_morning_broadcast(now=None, _job_id=None):
     state = _load_morning_state()
     if state.get("last_sent_date") == today:
         return None
-    if _po_ahead_pids():
+    if _po_broadcast_blocking_pids():
         return None
     ready, _reason = _morning_stock_ready()
     if not ready:
@@ -14143,6 +14143,31 @@ def _po_ahead_pids(orders=None):
             if o.get("po_regular") and not o.get("wallet_credited")
             and o.get("status") in ("preorder_waiting", "awaiting_admin",
                                     "placing_order")}
+
+
+def _po_broadcast_blocking_pids(orders=None):
+    """Produk yang antrean PO-nya menahan broadcast stok ready.
+
+    PO domain terkunci yang domainnya terbukti kering (cap segar di
+    bawah jumlah order) tidak bisa memakai stok umum yang diumumkan,
+    jadi tidak menahan broadcast selamanya (anomali 15 Des 2026:
+    3 PO priceinuk/kutleas menahan kabar ready padahal stok umum
+    ribuan). PO domain otomatis dan PO yang sudah diklaim sapuan
+    tetap menahan, prioritas stoknya tidak berubah."""
+    blocking = set()
+    for o in (orders if orders is not None else load_orders()):
+        if not (o.get("po_regular") and not o.get("wallet_credited")
+                and o.get("status") in ("preorder_waiting",
+                                        "awaiting_admin",
+                                        "placing_order")):
+            continue
+        if (o.get("status") == "preorder_waiting"
+                and _domain_cap_blocks(o.get("product"),
+                                       o.get("domain") or "otomatis",
+                                       o.get("quantity") or 0)):
+            continue
+        blocking.add(o.get("product"))
+    return blocking
 
 
 def po_committed_modal(exclude_order_id=None, before_created_at=None,
