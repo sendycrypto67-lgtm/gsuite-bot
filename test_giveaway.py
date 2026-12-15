@@ -369,10 +369,12 @@ check("C5 saldo kurang -> tidak ada undian baru tercatat",
 check("C6 saldo kurang -> orders.json tidak berubah",
       load_orders_file() == BASE_ORDERS)
 
+# PO produk lain (3 Hari): cadangan modal tetap dihitung, tapi
+# antrean hadiah 1 Hari tidak tertunda, jadi jalur saldo yang diuji.
 reset_files(orders=BASE_ORDERS + [
     {"order_id": "GSB-PO1", "buyer_chat_id": USER2,
      "status": "preorder_waiting", "po_regular": True,
-     "product": "regular_1d", "quantity": 10,
+     "product": "regular_3d", "quantity": 10,
      "created_at": NOW - 86400, "modal_total": 500}],
     giveaways=GIVEAWAYS_WITH_LAST_WINNER, users=USERS_FIXTURE)
 install_stubs()
@@ -557,10 +559,15 @@ check("H3 teks pengguna: tanpa kata 'aku', tanpa em-dash",
       "got %r" % (_user_texts,))
 
 # ================= I. stok habis -> pending + retry =================
-STOCK_ERR = {"ok": False,
-             "error": {"code": "out_of_stock",
-                       "message": "stok regular 1 hari tidak cukup "
-                                 "(tersedia 0)"}}
+# Bentuk ASLI penolakan 4xx MM (terbukti 12 Des 2026): error ada di
+# res["json"]["error"], BUKAN res["error"]. Mock bentuk lama membuat
+# out_of_stock tidak dikenali dan undian tercatat failed.
+STOCK_ERR = {"ok": False, "status": 409,
+             "json": {"success": False,
+                      "error": {"code": "out_of_stock",
+                                "message": "Stok Regular 1 Hari tidak "
+                                           "cukup (tersedia 1).",
+                                "available": 1}}}
 reset_files(orders=BASE_ORDERS, giveaways=GIVEAWAYS_WITH_LAST_WINNER,
             users=USERS_FIXTURE)
 install_stubs()
@@ -619,6 +626,81 @@ res_retry = gw.retry_pending(now=NOW + 3600)
 check("I9 tidak ada yang tertunda -> retry diam, hasil kosong",
       res_retry == [] and sent == [] and mm_calls == [],
       "got %r" % (res_retry,))
+
+# ================= J. PO diklaim sapuan + cadangan fresh =================
+# Perawatan 15 Des 2026 skenario (b)+(c): PO yang sudah diklaim
+# sapuan berubah status jadi placing_order/awaiting_admin, prioritas
+# antreannya TIDAK hilang. Giveaway jalan di VM dengan orders lokal
+# basi, jadi antrean + cadangan modal wajib dihitung dari orders
+# fresh VPS (fetch_orders_fresh), bukan load_orders lokal.
+for _claimed_status in ("placing_order", "awaiting_admin"):
+    reset_files(orders=BASE_ORDERS + [
+        {"order_id": "GSB-PO-CLAIMED", "buyer_chat_id": USER2,
+         "status": _claimed_status, "po_regular": True,
+         "auto_paid": True, "product": "regular_1d", "quantity": 500,
+         "created_at": NOW - 86400, "modal_total": 75000}],
+        giveaways=GIVEAWAYS_WITH_LAST_WINNER, users=USERS_FIXTURE)
+    install_stubs()
+    b.load_orders = lambda: []  # orders lokal VM basi
+    res = gw.run_giveaway(now=NOW, rng=random.Random(7))
+    check("J PO diklaim %s -> hadiah tertunda, tidak menyalip"
+          % _claimed_status,
+          res.get("status") == "pending_stock" and mm_calls == [],
+          "got %r mm=%r" % (res, mm_calls))
+
+reset_files(orders=BASE_ORDERS + [
+    {"order_id": "GSB-PO-CLAIMED", "buyer_chat_id": USER2,
+     "status": "placing_order", "po_regular": True, "auto_paid": True,
+     "product": "regular_1d", "quantity": 500,
+     "created_at": NOW - 86400, "modal_total": 75000}],
+    giveaways={"draws": [{"draw_id": "GW-20261213",
+                          "date": "2026-12-13 20:00 WIB",
+                          "participants": 3, "winner_chat_id": USER1,
+                          "window_start": WS, "window_end": WE,
+                          "trx_id": None, "product": "regular_1d",
+                          "quantity": 10, "prize_modal": 1500,
+                          "status": "pending_stock",
+                          "stock_notified": True}]},
+    users=USERS_FIXTURE)
+install_stubs()
+b.load_orders = lambda: []
+res_retry = gw.retry_pending(now=NOW + 1800)
+check("J retry saat PO diklaim sapuan -> tetap tertunda antrean",
+      res_retry[0].get("status") == "still_pending"
+      and res_retry[0].get("reason") == "antrean_preorder"
+      and mm_calls == [],
+      "got %r mm=%r" % (res_retry, mm_calls))
+
+reset_files(orders=BASE_ORDERS + [
+    {"order_id": "GSB-PO-3D", "buyer_chat_id": USER2,
+     "status": "preorder_waiting", "po_regular": True,
+     "product": "regular_3d", "quantity": 10,
+     "created_at": NOW - 86400, "modal_total": 500}],
+    giveaways=GIVEAWAYS_WITH_LAST_WINNER, users=USERS_FIXTURE)
+install_stubs()
+b.load_orders = lambda: []  # cadangan wajib dari orders fresh
+BALANCE[0] = 1600
+res = gw.run_giveaway(now=NOW, rng=random.Random(7))
+check("J cadangan modal PO dari orders fresh, bukan lokal basi",
+      res.get("status") == "skipped_low_balance"
+      and res.get("reserve") == 500 and res.get("free") == 1100
+      and mm_calls == [],
+      "got %r mm=%r" % (res, mm_calls))
+
+reset_files(orders=BASE_ORDERS + [
+    {"order_id": "GSB-PO-CLAIMED", "buyer_chat_id": USER2,
+     "status": "placing_order", "po_regular": True, "auto_paid": True,
+     "product": "regular_1d", "quantity": 500,
+     "created_at": NOW - 86400, "modal_total": 75000}],
+    giveaways=GIVEAWAYS_WITH_LAST_WINNER, users=USERS_FIXTURE)
+install_stubs()
+b.load_orders = lambda: []
+BALANCE[0] = 1000
+res = gw.run_giveaway(now=NOW, rng=random.Random(7))
+check("J antrean PO + saldo kurang -> pemenang tetap tercatat tertunda",
+      res.get("status") == "pending_stock" and mm_calls == []
+      and load_giveaways()["draws"][1].get("status") == "pending_stock",
+      "got %r mm=%r" % (res, mm_calls))
 
 # restore module-level file paths + admin id
 for _k, _v in _ORIG.items():
