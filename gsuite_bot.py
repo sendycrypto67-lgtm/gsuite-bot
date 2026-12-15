@@ -209,6 +209,7 @@ KARUHUN_PROVIDER_NAMES = {"shopee:shopee-1": "ShopeePay",
 # Penanda laporan mingguan/bulanan yang sudah dikirim (review 2 Des 2026).
 PERIOD_REPORT_FILE = os.path.join(BASE_DIR, "period_report_sent.json")
 PAUSED_FILE = os.path.join(BASE_DIR, "paused.json")
+PRICE_CHECK_STATE_FILE = os.path.join(BASE_DIR, "price_check_state.json")
 # Batas stok belajar dari supplier (Sendy 4 Des 2026): kalau MM menolak
 # buat order dengan "tersedia N", angka N itu stok asli yang bisa dibuat
 # (katalog /products bisa menampilkan angka lebih besar, terbukti 27 vs 9
@@ -6315,6 +6316,72 @@ def is_paused(product_id):
     return bool(load_paused().get(product_id))
 
 
+PRICE_CHECK_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d",
+                        "hotmail", "gxp_gpy")
+
+
+def check_supplier_prices(products=None, now=None):
+    """Cek harga modal supplier vs modal bot (Sendy 16 Des 2026).
+    Jalan dari sync stok, alert admin saja, TIDAK memakai antrean
+    broadcast pembeli dan tidak mengubah jadwal broadcast pagi.
+    Harga jual tidak diubah sendiri. Kalau harga sesudah diskon
+    tier tertinggi tidak menutup modal+biaya topup, produk dijeda
+    sementara supaya tidak ada order rugi. Balik daftar perubahan."""
+    now = int(time.time()) if now is None else int(now)
+    if products is None:
+        products = get_products(force=True)
+    if not products:
+        return []
+    state = _load_json(PRICE_CHECK_STATE_FILE, {})
+    if not isinstance(state, dict):
+        state = {}
+    changes = []
+    for pid in PRICE_CHECK_PRODUCTS:
+        prod = find_product(products, pid)
+        if not prod:
+            continue
+        live = _safe_int(prod.get("price_per_account"), 0)
+        known = MODAL_PER_ACCOUNT.get(pid) or 0
+        if not live or not known:
+            continue
+        if live == known:
+            if state.pop(pid, None) is not None:
+                _save_json(PRICE_CHECK_STATE_FILE, state)
+            continue
+        if state.get(pid) == live:
+            continue
+        sell = SELL_PRICE_PER_ACCOUNT.get(pid) or 0
+        worst_sell = sell * 90 // 100
+        cost = live * 101 // 100
+        profit = sell - cost
+        proposed = int(-(-live * sell // known // 10) * 10) if known else sell
+        paused_now = False
+        if worst_sell <= cost and not is_paused(pid):
+            paused = load_paused()
+            paused[pid] = True
+            save_paused(paused)
+            paused_now = True
+        state[pid] = live
+        _save_json(PRICE_CHECK_STATE_FILE, state)
+        changes.append({"product": pid, "old_modal": known,
+                        "new_modal": live, "sell": sell,
+                        "profit": profit, "proposed_sell": proposed,
+                        "paused": paused_now})
+        msg = ("⚠️ HARGA MODAL SUPPLIER BERUBAH: %s modal %s -> %s. "
+               "Harga jual sekarang %s, sisa untung sekitar %s/akun "
+               "sebelum diskon tier. Usulan harga jual baru %s. %s"
+               % (prod.get("name") or pid, rp(known), rp(live),
+                  rp(sell), rp(profit), rp(proposed),
+                  "Produk dijeda sementara karena harga sesudah "
+                  "diskon tier tertinggi bisa rugi."
+                  if paused_now else
+                  "Harga jual belum diubah, menunggu keputusan admin."))
+        log(msg)
+        if ADMIN_CHAT_ID:
+            send_message(ADMIN_CHAT_ID, msg)
+    return changes
+
+
 # Batas stok belajar dari supplier (Sendy 4 Des 2026, lihat
 # STOCK_CEILING_FILE): katalog /products MM bisa menampilkan stok lebih
 # besar dari yang benar-benar bisa dibuat (27 vs 9 pada 4 Des 2026),
@@ -7065,6 +7132,7 @@ def _sync_stock_once_inner(_first):
     # padahal stok supplier besar — bukan broadcast ke pembeli, jadi
     # tidak kena aturan _FIRST_SYNC.
     _check_stock_anomaly(products)
+    check_supplier_prices(products)
     if not prev:
         return
     changes = []
