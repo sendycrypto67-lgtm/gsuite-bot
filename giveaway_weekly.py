@@ -281,10 +281,25 @@ def pilih_pemenang(peserta, rng=None):
 # ---------------- saldo ----------------
 def _prize_po_ahead(orders):
     """True kalau masih ada PO berbayar produk hadiah yang belum
-    terpenuhi, TERMASUK yang sudah diklaim sapuan (status berubah
-    jadi awaiting_admin/placing_order). Prioritas antrean tidak
-    hilang hanya karena statusnya berubah (perawatan 15 Des 2026)."""
-    return PRIZE_PRODUCT in b._po_ahead_pids(orders)
+    terpenuhi dan bisa memakai stok umum, TERMASUK yang sudah
+    diklaim sapuan. PO domain terkunci yang domainnya kering tidak
+    menahan hadiah (anomali 15 Des 2026, sama seperti broadcast):
+    cap domain dibaca segar dari VPS karena giveaway jalan di VM."""
+    if not any(o.get("status") == "preorder_waiting"
+               and o.get("domain") not in (None, "", "otomatis")
+               for o in (orders or [])):
+        return PRIZE_PRODUCT in b._po_broadcast_blocking_pids(orders)
+    tmp = "/tmp/domain_caps_fresh_giveaway_%s.json" % os.getpid()
+    r = subprocess.run(
+        ["scp", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes",
+         "-o", "ConnectTimeout=15",
+         "-o", "UserKnownHostsFile=/home/hatch/.ssh/known_hosts",
+         "-P", "20200", VPS + ":/root/gsuite-bot/domain_caps.json", tmp],
+        capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+        b.DOMAIN_CAP_FILE = tmp
+        b._DOMAIN_CAP_CACHE["at"] = 0
+    return PRIZE_PRODUCT in b._po_broadcast_blocking_pids(orders)
 
 
 def reseller_free_balance(orders=None):
