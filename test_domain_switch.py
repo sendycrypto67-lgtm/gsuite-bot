@@ -343,6 +343,25 @@ b.clear_domain_cap("regular_1d", "galrut.com")
 check("regresi -012: sukses di domain itu hapus cap",
       b.get_domain_cap("regular_1d", "galrut.com") is None)
 
+# --- 8. Arahkan ke otomatis saat stok umum cukup (15 Des 2026) ---
+_fresh_caps()
+b.record_domain_cap("regular_1d", "priceinuk.com", 1)
+_prod = {"id": "regular_1d", "stock": 3000, "raw_stock": 3000,
+         "available": True, "price_per_account": 150,
+         "min_quantity": 10,
+         "stock_by_email_style": {"acak": 3000, "berurut": 0}}
+check("domain kering + stok umum cukup -> arahkan otomatis",
+      b._domain_auto_available(_prod, "priceinuk.com", 50, 100000)
+      is True)
+check("domain kering + saldo/stok umum kurang -> tidak arahkan",
+      b._domain_auto_available(_prod, "priceinuk.com", 50, 1000)
+      is False)
+check("domain otomatis tidak diarahkan",
+      b._domain_auto_available(_prod, "otomatis", 50, 100000) is False)
+check("teks arahan menyebut domain dan stok otomatis ready",
+      "priceinuk.com" in b._domain_auto_text("priceinuk.com", 50)
+      and "otomatis" in b._domain_auto_text("priceinuk.com", 50))
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
