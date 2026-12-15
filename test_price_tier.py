@@ -1,7 +1,7 @@
 """Tests for FLAT pricing (Sendy 9 Des 2026): grandfathering ENDED,
-promo GXP Rp1.350 + promo 10 pcs REMOVED, 7 Hari Rp880, GXP Rp1.590.
+promo GXP Rp1.350 + promo 10 pcs REMOVED, 7 Hari Rp880, GXP Rp2.400.
 One list price for every user: 1d 240, 3d 560, 7d 880, Hotmail 1270,
-GXP 1590, YouTube B 2100. No 7% topup fee on any order.
+GXP 2400, YouTube B 2100. No 7% topup fee on any order.
 
 Mock-based, no RDP, no network, no Telegram. Run: python3 test_price_tier.py
 
@@ -12,7 +12,7 @@ Rules under test:
   tier_sell_price returns the flat table for any tier argument.
 - sell_price_for_user / order_price_lines / format_catalog /
   gxp_price_line / upsell are identical for new and returning users.
-- GXP is flat Rp1.590 every day (Saturday = Monday).
+- GXP is flat Rp2.400 every day (Saturday = Monday).
 - Orders store price_tier="new" at creation and keep it.
 - OLD stored orders (fixtures with price_tier "old", sell 200,
   manual 4210) keep their stored totals: pay_with_balance still
@@ -70,7 +70,7 @@ CATALOG = [
     {"id": "hotmail", "name": "Hotmail", "stock": 500, "raw_stock": 500,
      "available": True, "price_per_account": 800},
     {"id": "gxp_gpy", "name": "GSuite X Payment GPY", "stock": 0, "raw_stock": 0,
-     "available": True, "price_per_account": 1000, "pre_order": True},
+     "available": True, "price_per_account": 1500, "pre_order": True},
 ]
 
 
@@ -191,20 +191,20 @@ check("A2 tier_sell_price flat: old = new, produk tak dikenal -> None",
       b.tier_sell_price("regular_1d", "new") == 240
       and b.tier_sell_price("regular_1d", "old") == 240
       and b.tier_sell_price("regular_1d") == 240
-      and b.tier_sell_price("gxp_gpy", "new") == 1590
-      and b.tier_sell_price("gxp_gpy", "old") == 1590
+      and b.tier_sell_price("gxp_gpy", "new") == 2400
+      and b.tier_sell_price("gxp_gpy", "old") == 2400
       and b.tier_sell_price("tidak_ada", "new") is None)
 
 # ================= B. tabel harga flat =================
-check("B1 tabel flat 240/560/880/1270/1590/2100",
+check("B1 tabel flat 240/560/880/1270/2400/2100",
       b.SELL_PRICE_PER_ACCOUNT["regular_1d"] == 240
       and b.SELL_PRICE_PER_ACCOUNT["regular_3d"] == 560
       and b.SELL_PRICE_PER_ACCOUNT["regular_7d"] == 880
       and b.SELL_PRICE_PER_ACCOUNT["hotmail"] == 1270
-      and b.SELL_PRICE_PER_ACCOUNT["gxp_gpy"] == 1590
+      and b.SELL_PRICE_PER_ACCOUNT["gxp_gpy"] == 2400
       and b.SELL_PRICE_PER_ACCOUNT["youtube_b_35d"] == 2100)
-check("B2 GXP_LIST_PRICE flat 1590, tanpa konstanta promo",
-      b.GXP_LIST_PRICE == 1590
+check("B2 GXP_LIST_PRICE flat 2400, tanpa konstanta promo",
+      b.GXP_LIST_PRICE == 2400
       and not hasattr(b, "GXP_LIST_PRICE_OLD")
       and not hasattr(b, "GXP_PROMO_PRICE")
       and not hasattr(b, "GXP_PROMO_WEEKDAYS")
@@ -233,19 +233,19 @@ check("C3 qty 10 harga list juga (bukan promo): 240/560/880",
 install_stubs(orders_with("done"))
 check("C4 pengguna lama qty 10: 240 (sama seperti baru)",
       b.sell_price_for_user("regular_1d", 10, OLD) == 240)
-check("C5 GXP flat 1590 Sabtu dan Senin, baru = lama",
-      b.sell_price_for_user("gxp_gpy", 20, NEW) == 1590
-      and b.sell_price_for_user("gxp_gpy", 20, OLD) == 1590
-      and b.gxp_sell_price(_MON) == 1590
-      and b.gxp_sell_price(_SAT) == 1590)
+check("C5 GXP flat 2400 Sabtu dan Senin, baru = lama",
+      b.sell_price_for_user("gxp_gpy", 20, NEW) == 2400
+      and b.sell_price_for_user("gxp_gpy", 20, OLD) == 2400
+      and b.gxp_sell_price(_MON) == 2400
+      and b.gxp_sell_price(_SAT) == 2400)
 
 # ================= D. baris harga GXP flat =================
-check("D1 gxp_price_line Sabtu: list polos Rp1.590, tanpa coret/hemat",
+check("D1 gxp_price_line Sabtu: list polos Rp2.400, tanpa coret/hemat",
       b.gxp_price_line(_SAT) ==
-      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp1.590</b> (Pre-Order)")
+      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)")
 check("D2 gxp_price_line Senin: sama persis dengan Sabtu",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp1.590</b> (Pre-Order)"
+      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)"
       and b.gxp_price_line(_MON) == b.gxp_price_line(_SAT))
 
 # ================= E. layar Order flat =================
@@ -322,17 +322,17 @@ check("F4 qty 10 1d: 240/2400, topup 0, tier new",
       and o.get("manual_total") == 2400 and o.get("price_tier") == "new",
       "got %s" % (o or None))
 
-# F5: GXP 20pcs -> 1590/31800/0/31800, tier new.
+# F5: GXP 20pcs -> 2400/48000/0/48000, tier new.
 reset_files()
 setup_create([])
 state_store[str(NEW)] = {"draft": {"product": "gxp_gpy", "quantity": 20,
                                    "dur": None, "tipe": "urut"}}
 b.create_order_and_show_qris(NEW, "newuser")
 o = created_order(NEW)
-check("F5 GXP 20pcs: 1590/31800, topup 0, tier new",
-      o is not None and o.get("sell_each") == 1590
-      and o.get("sell_total") == 31800 and o.get("topup_cost") == 0
-      and o.get("manual_total") == 31800 and o.get("price_tier") == "new",
+check("F5 GXP 20pcs: 2400/48000, topup 0, tier new",
+      o is not None and o.get("sell_each") == 2400
+      and o.get("sell_total") == 48000 and o.get("topup_cost") == 0
+      and o.get("manual_total") == 48000 and o.get("price_tier") == "new",
       "got %s" % (o or None))
 
 # ================= G. order LAMA price_tier old: tidak di-reprice =================
