@@ -2,7 +2,7 @@
 GXP push Sendy 5 Des 2026; harga baru Sendy 6 Des 2026; harga lengkap
 PINDAH dari /start ke layar Order, Sendy 7 Des 2026 22:00 WIB):
 3 Hari + 7 Hari menonjolkan hemat persen (tebal + miring). Aturan baru
-9 Des 2026: baris GXP PALING ATAS (list Rp1.590 flat setiap hari),
+9 Des 2026: baris GXP PALING ATAS (list Rp2.400 flat setiap hari),
 emoji Regular (⚡) dan Hotmail (📬) dihapus SEMENTARA
 supaya GXP menonjol, baris lembut GXP di bawah Harga, caption tetap
 <= 1024 karakter supaya /start tetap terkirim sebagai foto banner.
