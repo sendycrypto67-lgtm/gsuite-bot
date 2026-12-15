@@ -204,6 +204,17 @@ check("M15 besok stok ada lagi -> terkirim template 6",
       and _sent[0] == b.MORNING_TEMPLATES[5],
       "res=%r sent=%r" % (res15, _sent))
 
+# M16: jendela susulan pagi 07.00-08.59 (15 Des 2026)
+_reset_morning(idx=7)
+check("M16 jam 07.10 belum terkirim -> jendela terbuka",
+      b._morning_window_open(wib_epoch(2026, 12, 16, 7, 10)) is True)
+check("M16 jam 08.59 belum terkirim -> jendela terbuka",
+      b._morning_window_open(wib_epoch(2026, 12, 16, 8, 59)) is True)
+check("M16 jam 09.00 -> jendela tutup",
+      b._morning_window_open(wib_epoch(2026, 12, 16, 9, 0)) is False)
+check("M16 malam -> jendela tutup, tidak kirim susulan",
+      b._morning_window_open(wib_epoch(2026, 12, 16, 23, 0)) is False)
+
 print("---")
 print("PASS %d FAIL %d" % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)
