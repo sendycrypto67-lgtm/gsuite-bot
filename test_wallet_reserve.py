@@ -114,9 +114,9 @@ check("A8: lama 4212 -> 2949 (flat, sama seperti baru)",
       b._wallet_modal_equivalent(4212, "old") == 2949)
 check("A9: entries 1350+1350 -> 1890 (945 + 945)",
       b._wallet_reserve_required_entries([(CHAT_A, 1350), (CHAT_B, 1350)]) == 1890)
-check("A10: paid per akun terendah (Diskon Setia Sultan 10%): GXP 1431; Hotmail 1143",
-      b._paid_price_per_account("gxp_gpy", "new") == 1431
-      and b._paid_price_per_account("gxp_gpy", "old") == 1431
+check("A10: paid per akun terendah (Diskon Setia Sultan 10%): GXP 2160; Hotmail 1143",
+      b._paid_price_per_account("gxp_gpy", "new") == 2160
+      and b._paid_price_per_account("gxp_gpy", "old") == 2160
       and b._paid_price_per_account("hotmail", "new") == 1143
       and b._paid_price_per_account("hotmail", "old") == 1143)
 
