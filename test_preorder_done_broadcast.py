@@ -47,7 +47,7 @@ b.RESTOCK_BROADCAST_STATE_FILE = _PIN_RB
 b.REFERRALS_FILE = "/tmp/test_preorder_done_referrals.json"
 
 # --- stub jalur sync + broadcast (sinkron, tercatat) ---
-b.enqueue_broadcast = lambda label, fn: fn() or True
+b.enqueue_broadcast = lambda label, fn=None, job=None: fn() or True
 b.refresh_balance_snapshot = lambda: 200000
 b._check_stock_anomaly = lambda products: None
 b._check_wallet_reserve_warn = lambda: None
