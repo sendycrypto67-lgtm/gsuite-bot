@@ -8165,6 +8165,8 @@ def send_morning_broadcast(now=None, _job_id=None):
     if state.get("last_sent_date") == today:
         return None
     if _po_broadcast_blocking_pids():
+        log("broadcast pagi ditahan: antrean Pre-Order otomatis "
+            "belum terpenuhi, dicoba lagi dalam jendela pagi")
         return None
     ready, _reason = _morning_stock_ready()
     if not ready:
@@ -8184,11 +8186,31 @@ def send_morning_broadcast(now=None, _job_id=None):
     return ok, fail
 
 
+def _morning_window_open(now=None):
+    """True jam 07.00-08.59 WIB dan broadcast pagi hari ini belum
+    terkirim. Jendela susulan supaya restart / antrean Pre-Order
+    sesaat jam 07.00 tidak menghilangkan broadcast hari itu
+    (Sendy 15 Des 2026: broadcast harian 07.00 saat stok ada)."""
+    now = int(time.time()) if now is None else int(now)
+    t = time.gmtime(now + WIB_OFFSET)
+    if t.tm_hour not in (7, 8):
+        return False
+    today = time.strftime("%Y-%m-%d", t)
+    return _load_morning_state().get("last_sent_date") != today
+
+
 def morning_broadcast_loop():
-    """Thread latar: kirim ucapan pagi tiap 07.00 WIB, pakai jadwal
-    yang sama dengan ringkasan harian."""
+    """Thread latar: kirim ucapan pagi tiap 07.00 WIB. Kalau jam
+    07.00 tertahan antrean Pre-Order / stok belum siap / bot baru
+    restart, coba lagi tiap 10 menit sampai 09.00 WIB; gate stok
+    dan Pre-Order di send_morning_broadcast tetap berlaku."""
     while True:
         try:
+            if _morning_window_open():
+                enqueue_broadcast("pagi", send_morning_broadcast,
+                                  job=("pagi", {}, "pagi"))
+                time.sleep(600)
+                continue
             wait = _seconds_until_next_0700_wib()
             while wait > 0:
                 step = min(wait, 60)
@@ -8196,6 +8218,7 @@ def morning_broadcast_loop():
                 wait -= step
             enqueue_broadcast("pagi", send_morning_broadcast,
                               job=("pagi", {}, "pagi"))
+            time.sleep(600)
         except Exception as e:
             log("broadcast pagi error %s" % e)
             time.sleep(60)
