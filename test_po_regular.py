@@ -524,6 +524,12 @@ check("I3 po_committed_modal before_created_at: PO sesudah waktu itu tidak dihit
       and b.po_committed_modal(before_created_at=1001) == 1500)
 check("I4 po_committed_modal: order done/refunded tidak dihitung",
       b.po_committed_modal() == 1500)
+check("I4b po_committed_modal orders eksplisit mengabaikan orders lokal",
+      b.po_committed_modal(orders=[
+          {"order_id": "GSB-PO-FRESH", "status": "placing_order",
+           "po_regular": True, "auto_paid": True, "created_at": 900,
+           "modal_total": 75000}]) == 75000
+      and b.po_committed_modal(orders=[]) == 0)
 # Order biasa ditolak kalau saldo bebas (live - cadangan) < modal.
 reset_ceiling()
 install_stubs([
