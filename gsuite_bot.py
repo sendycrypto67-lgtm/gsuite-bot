@@ -5237,6 +5237,13 @@ def pay_with_balance(chat_id, order_id):
             if _resolved is not None and _domain_cap_blocks(
                     order.get("product"), order.get("domain"),
                     _qty):
+                if _domain_auto_available(_product, order.get("domain"),
+                                          _qty, _mm_free):
+                    order["status"] = "awaiting_payment_choice"
+                    save_one_order(order)
+                    _send_domain_auto_direction(
+                        chat_id, order_id, order.get("domain"), _qty)
+                    return False
                 _resolved = None
                 _balance_short = False
             if _resolved is not None:
@@ -6619,6 +6626,35 @@ def _domain_cap_blocks(product_id, domain, qty):
         return int(qty or 0) > int(cap)
     except (TypeError, ValueError):
         return False
+
+
+def _domain_auto_available(product, domain, qty, balance=None):
+    """True kalau domain spesifik pembeli terbukti habis untuk qty
+    ini, tapi stok umum (domain otomatis) cukup. Aturan Sendy
+    15 Des 2026: arahkan pembeli ke domain otomatis yang stoknya
+    cukup, jangan tampilkan Habis / paksa Pre-Order."""
+    if not product:
+        return False
+    if not _domain_cap_blocks(product.get("id"), domain, qty):
+        return False
+    return effective_stock(product, balance) >= int(qty or 0)
+
+
+def _domain_auto_text(domain, qty):
+    return ("Domain %s yang dipilih sedang habis untuk %s akun ini. "
+            "Stok domain otomatis lagi ready dan cukup. Pindah ke "
+            "Otomatis saja biar akun langsung dikirim?" % (domain, qty))
+
+
+def _send_domain_auto_direction(chat_id, order_id, domain, qty):
+    send_message(
+        chat_id, _domain_auto_text(domain, qty),
+        reply_markup=inline_keyboard([
+            [("🔄 Ganti ke Otomatis",
+              "domain_auto:%s" % order_id, "success")],
+            [("⏳ Tetap tunggu %s" % domain,
+              "domain_keep:%s" % order_id, "primary")],
+        ]))
 
 
 def _is_mm_out_of_stock(code, msg):
@@ -9211,6 +9247,32 @@ def po_regular_resume_once():
             # 6 Des 2026 03:08 WIB) sudah fleksibel sejak awal.
             if _domain_cap_blocks(o.get("product"),
                                   o.get("domain") or "otomatis", qty):
+                # PO domain spesifik kering dilewati, fokus pembeli
+                # lain (Sendy 15 Des 2026). Kalau stok otomatis
+                # cukup, arahkan lagi pindah otomatis maks 1x/24 jam
+                # selama belum menolak.
+                if (not o.get("domain_offer_declined")
+                        and _domain_auto_available(
+                            product, o.get("domain"), qty, _free)):
+                    _offer_at = int(o.get("domain_offer_at") or 0)
+                    if not _offer_at:
+                        _fresh_o = find_order(load_orders(),
+                                              o.get("order_id"))
+                        if _fresh_o:
+                            _fresh_o["domain_offer_at"] = int(time.time())
+                            save_one_order(_fresh_o)
+                    elif time.time() - _offer_at >= 86400:
+                        _fresh_o = find_order(load_orders(),
+                                              o.get("order_id"))
+                        if (_fresh_o and _fresh_o.get("status")
+                                == "preorder_waiting"):
+                            _fresh_o["domain_offer_at"] = int(time.time())
+                            _fresh_o["domain_offer_sent"] = True
+                            save_one_order(_fresh_o)
+                            _send_domain_auto_direction(
+                                _fresh_o["buyer_chat_id"],
+                                _fresh_o["order_id"],
+                                _fresh_o.get("domain"), qty)
                 continue
             _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
             _po_tipe, _sw = _resolve_tipe(product, qty, _sel, _free)
@@ -14409,6 +14471,7 @@ def _maybe_offer_domain_switch(order, code="", msg=""):
               "po_domain:keep:%s" % order_id, "primary")],
         ]))
     fresh["domain_offer_sent"] = True
+    fresh["domain_offer_at"] = int(time.time())
     save_one_order(fresh)
     log("tawaran pindah domain dikirim ke pembeli order %s (domain %s)"
         % (order_id, domain))
@@ -14882,6 +14945,7 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
     _selected_tipe = tipe
     _resolved_tipe = tipe if tipe in ("urut", "acak") else "urut"
     _switch_line = None
+    _domain_direction = False
     if _po_pid in PO_REGULAR_PRODUCTS:
         _po_prod = find_product(get_products(), _po_pid)
         if (_po_prod and _po_prod.get("available")
@@ -14895,8 +14959,15 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
             # kering untuk jumlah ini -> layar tampil Habis + Pre-Order.
             if (_resolved_tipe is not None and _domain_cap_blocks(
                     _po_pid, prefs.get("domain"), qty)):
-                _resolved_tipe = None
-                _switch_line = None
+                # Domain spesifik habis tapi stok otomatis cukup:
+                # arahkan pindah otomatis, bukan Habis/Pre-Order
+                # (Sendy 15 Des 2026).
+                if _domain_auto_available(
+                        _po_prod, prefs.get("domain"), qty, _po_bal):
+                    _domain_direction = True
+                else:
+                    _resolved_tipe = None
+                    _switch_line = None
             if ((_po_prod.get("stock") or 0) < qty
                     or _resolved_tipe is None):
                 _po_mode = True
@@ -14913,6 +14984,8 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
         po_mode=_po_mode, tipe_label=_tipe_label,
         tipe_switch_line=_switch_line,
         show_otomatis_note=(_selected_tipe == "otomatis"))
+    if _domain_direction:
+        text += "\n\n" + _domain_auto_text(prefs.get("domain"), qty)
     # Baris upsell 7 Hari (💡) DIHAPUS dari layar ini 5 Des 2026 atas
     # kata Sendy — fungsi upsell_7d_nudge_text ikut dihapus. Pesan
     # tawaran 7 Hari SETELAH akun terkirim TIDAK disentuh
@@ -14975,6 +15048,13 @@ def show_gsuite_order(chat_id, qty=None, dur=None, tipe=None, message=None):
             if _po_mode else
             [("✦ Bayar • %s" % rp(pay_total), "bayar", "success")],
             [("« Kembali", "order")]]
+    if _domain_direction:
+        rows.insert(len(rows) - 2,
+                    [("🔄 Ganti ke Otomatis", "domain_auto_screen",
+                      "success")])
+        rows.insert(len(rows) - 2,
+                    [("⏳ Tetap tunggu %s" % prefs.get("domain"),
+                      "domain_keep_screen", "primary")])
     # Kabari saya kalau ready (Sendy, 7 Des 2026: tiru MM): di layar
     # order yang habis, pembeli boleh minta dikabari gratis tanpa
     # bayar dulu. Tombol tampil beda kalau dia sudah terdaftar.
@@ -15386,6 +15466,14 @@ def show_dynamic_qris(chat_id, order, orders):
                 if _resolved is not None and _domain_cap_blocks(
                         product_id, order.get("domain"),
                         quantity):
+                    if _domain_auto_available(
+                            product, order.get("domain"), quantity, _free):
+                        order["status"] = "awaiting_payment_choice"
+                        save_one_order(order)
+                        _send_domain_auto_direction(
+                            chat_id, order_id, order.get("domain"),
+                            quantity)
+                        return False
                     _resolved = None
                     _switched = None
                 if _resolved is not None:
@@ -15839,6 +15927,15 @@ def show_static_qris(chat_id, order, orders):
                 if _resolved is not None and _domain_cap_blocks(
                         order.get("product"),
                         order.get("domain"), quantity):
+                    if _domain_auto_available(
+                            _product, order.get("domain"), quantity,
+                            _free):
+                        order["status"] = "awaiting_payment_choice"
+                        save_one_order(order)
+                        _send_domain_auto_direction(
+                            chat_id, order_id, order.get("domain"),
+                            quantity)
+                        return
                     _resolved = None
                     _switched = None
                 if _resolved is None:
@@ -16358,6 +16455,19 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         if (_resolved_tipe is not None and _domain_cap_blocks(
                 product_id,
                 prefs.get("domain") or "otomatis", quantity)):
+            if _domain_auto_available(
+                    product, prefs.get("domain"), quantity,
+                    _available_reseller_balance()):
+                send_message(
+                    chat_id,
+                    _domain_auto_text(prefs.get("domain"), quantity),
+                    reply_markup=inline_keyboard([
+                        [("🔄 Ganti ke Otomatis", "domain_auto_screen",
+                          "success")],
+                        [("⏳ Tetap tunggu %s" % prefs.get("domain"),
+                          "domain_keep_screen", "primary")],
+                    ]))
+                return
             _resolved_tipe = None
             _switched_from = None
         if _resolved_tipe is None:
@@ -18812,6 +18922,56 @@ def handle_callback(query):
         if message_id:
             delete_message(chat_id, message_id)
         send_message(chat_id, "Oke, pre-order kamu tetap antre. Begitu stok kembali, akun langsung dikirim.")
+        return
+    if data == "domain_auto_screen":
+        # Arahkan domain spesifik habis -> otomatis (15 Des 2026).
+        save_pref(chat_id, "domain", "otomatis")
+        _draft = get_state(chat_id).get("draft") or {}
+        show_gsuite_order(chat_id, qty=_draft.get("quantity"),
+                          dur=_draft.get("dur"),
+                          tipe=_draft.get("tipe"))
+        return
+    if data == "domain_keep_screen":
+        _dom = get_prefs(chat_id).get("domain")
+        send_message(chat_id,
+                     "Siap, tetap tunggu %s. Tekan Pre-Order untuk antre "
+                     "sampai domain itu restock." % _dom)
+        return
+    if data.startswith("domain_auto:"):
+        # Gerbang bayar: order belum bayar, ganti domain order +
+        # prefs ke otomatis lalu tampilkan pilihan bayar lagi.
+        order_id = data.split(":", 1)[1]
+        with DATA_LOCK:
+            orders = load_orders()
+            order = find_order(orders, order_id)
+            if not order or order.get("buyer_chat_id") != chat_id:
+                return
+            if order.get("status") == "preorder_waiting":
+                order["domain_original"] = order.get("domain")
+                order["domain"] = "otomatis"
+                order["domain_switched"] = True
+                save_one_order(order)
+                send_message(chat_id, "Siap, domain diganti ke Otomatis. Bot coba lagi sebentar lagi, akun dikirim begitu dapat dari domain lain.")
+                return
+            order["domain_original"] = order.get("domain")
+            order["domain"] = "otomatis"
+            order["domain_switched"] = True
+            order["status"] = "awaiting_payment_choice"
+            save_one_order(order)
+        save_pref(chat_id, "domain", "otomatis")
+        show_payment_choice(chat_id, order, load_orders())
+        return
+    if data.startswith("domain_keep:"):
+        order_id = data.split(":", 1)[1]
+        orders = load_orders()
+        order = find_order(orders, order_id)
+        if not order or order.get("buyer_chat_id") != chat_id:
+            return
+        send_message(chat_id,
+                     "Siap, tetap tunggu %s. Pesanan bisa dilanjutkan "
+                     "sebagai Pre-Order dari layar order." % (
+                         order.get("domain") or "domain pilihanmu"))
+        _show_order_screen_for_order(chat_id, order)
         return
     if data.startswith("po_domain:auto:"):
         # Pembeli mau pindah ke Otomatis (tawaran 7 Des 2026): ganti
