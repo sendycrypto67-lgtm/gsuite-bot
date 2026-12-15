@@ -195,7 +195,7 @@ check("D7 hotmail + GSuite Special + regular ikut dihitung",
 # ---------- 3. contoh harga preview persis ----------
 seed_orders(base_orders())
 for _base, _e3, _e5 in ((2400, 2328, 2280), (12000, 11640, 11400),
-                        (8800, 8536, 8360), (31800, 30846, 30210)):
+                        (8800, 8536, 8360), (48000, 46560, 45600)):
     check("D8 contoh preview %d -> %d (3%%) / %d (5%%)" % (_base, _e3, _e5),
           b.loyalty_discounted_total(USER3, _base) == _e3
           and b.loyalty_discounted_total(USER10, _base) == _e5
@@ -244,8 +244,8 @@ check("D14 ringkasan Regular coret + tombol Bayar total diskon",
 check("D15 ringkasan Hotmail coret (200 x 1270 -> 3%)",
       "<s>Rp254.000</s> <b>Rp246.380</b> (🥉 Perunggu · Diskon Setia 3%)"
       in b.hotmail_summary_text(USER3, 200))
-check("D16 ringkasan GSuite Special coret (20 x 1590 -> 5%)",
-      "<s>Rp31.800</s> <b>Rp30.210</b> (🥇 Emas · Diskon Setia 5%)"
+check("D16 ringkasan GSuite Special coret (20 x 2400 -> 5%)",
+      "<s>Rp48.000</s> <b>Rp45.600</b> (🥇 Emas · Diskon Setia 5%)"
       in b.gxp_summary_text(USER10, 20))
 check("D16b jumlah manual 13 akun: 3120 -> 3026 (3%)",
       "<s>Rp3.120</s> <b>Rp3.026</b> (🥉 Perunggu · Diskon Setia 3%)"
@@ -393,7 +393,7 @@ check("D31 upsell tanpa chat_id tetap angka list lama",
 check("D32 cadangan dompet Sultan 10%: worst pair Hotmail (800, 1143)",
       b._wallet_worst_modal_paid_pair("new") == (800, 1143)
       and b._paid_price_per_account("hotmail", "new") == 1143
-      and b._paid_price_per_account("gxp_gpy", "new") == 1431)
+      and b._paid_price_per_account("gxp_gpy", "new") == 2160)
 
 # ---------- 14. EN tidak bocor untuk teks baru ----------
 seed_orders([done_order(EN_USER, i) for i in range(9)])
