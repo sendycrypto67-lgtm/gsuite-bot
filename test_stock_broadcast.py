@@ -653,6 +653,24 @@ check("pending-1d: broadcast umum jalan -> pending 1 Hari ikut bersih",
       and b._PENDING_RESTOCK_1D[0] is False,
       repr((ready_calls, one_d_calls, b._PENDING_RESTOCK_1D[0])))
 
+# 21. PO domain terkunci yang kering tidak menahan broadcast ready
+# (anomali 15 Des 2026), PO domain otomatis tetap menahan.
+b.DOMAIN_CAP_FILE = "/tmp/test_stock_broadcast_domain_caps.json"
+b._DOMAIN_CAP_CACHE["at"] = 0
+b._save_json(b.DOMAIN_CAP_FILE, {
+    "regular_1d:priceinuk.com": {"n": 1, "at": int(time.time())}})
+_po_pinned = [{"product": "regular_1d", "po_regular": True,
+               "status": "preorder_waiting", "domain": "priceinuk.com",
+               "quantity": 50}]
+_po_auto = [{"product": "regular_1d", "po_regular": True,
+             "status": "preorder_waiting", "domain": "otomatis",
+             "quantity": 50}]
+check("PO domain kering tidak menahan broadcast",
+      b._po_broadcast_blocking_pids(_po_pinned) == set()
+      and b._po_ahead_pids(_po_pinned) == {"regular_1d"})
+check("PO domain otomatis tetap menahan broadcast",
+      b._po_broadcast_blocking_pids(_po_auto) == {"regular_1d"})
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
