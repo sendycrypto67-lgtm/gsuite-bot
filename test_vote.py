@@ -19,7 +19,7 @@ import gsuite_bot as b
 # ini antrean dijalankan sinkron supaya asersi lama tetap memeriksa
 # hasil akhir yang sama. Perilaku antrean aslinya dites di
 # test_broadcast_background.py.
-b.enqueue_broadcast = lambda label, fn: fn() or True
+b.enqueue_broadcast = lambda label, fn=None, job=None: fn() or True
 
 PASS = []
 FAIL = []
