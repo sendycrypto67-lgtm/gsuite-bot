@@ -392,7 +392,7 @@ def t_rlog():
 
 # ================= GXP tengah malam WIB =================
 def t_gxp_midnight():
-    # Harga GXP FLAT Rp1.590 setiap hari sejak 9 Des 2026 (promo
+    # Harga GXP FLAT Rp2.400 setiap hari sejak 9 Des 2026 (promo
     # Rp1.350 Jumat-Minggu dihapus): Kamis 23:59 dan Jumat 00:00
     # WIB harganya sama.
     import datetime as _dt
@@ -401,10 +401,10 @@ def t_gxp_midnight():
     fri = _dt.datetime(2026, 12, 4, 0, 0, tzinfo=_wib)
     check("GXP tengah malam: tidak ada lagi gxp_promo_day",
           not hasattr(b, "gxp_promo_day"))
-    check("GXP tengah malam: Kamis 23:59 harga flat 1590",
-          b.gxp_sell_price(int(thu.timestamp())) == 1590)
-    check("GXP tengah malam: Jumat 00:00 harga flat 1590",
-          b.gxp_sell_price(int(fri.timestamp())) == 1590)
+    check("GXP tengah malam: Kamis 23:59 harga flat 2400",
+          b.gxp_sell_price(int(thu.timestamp())) == 2400)
+    check("GXP tengah malam: Jumat 00:00 harga flat 2400",
+          b.gxp_sell_price(int(fri.timestamp())) == 2400)
 
 
 # ================= S-B1/S2: tagihan langganan = harga list =================
