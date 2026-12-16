@@ -362,6 +362,40 @@ check("teks arahan menyebut domain dan stok otomatis ready",
       "priceinuk.com" in b._domain_auto_text("priceinuk.com", 50)
       and "otomatis" in b._domain_auto_text("priceinuk.com", 50))
 
+# --- 9. Peringatan otomatis saat restock (16 Des 2026 malam) ---
+_fresh_caps()
+b.record_domain_cap("regular_1d", "priceinuk.com", 1)
+_po = dict(ORDER)
+_po.update({"domain": "priceinuk.com", "quantity": 50,
+            "domain_offer_at": int(time.time()) - 90000,
+            "domain_offer_auto_ready": False})
+_save_order(_po)
+_SENT.clear()
+check("restock stok otomatis -> peringatan PO terkirim",
+      b._maybe_warn_po_domain_restock(_po, _prod, 100000) is True
+      and len(_SENT) == 1
+      and "melimpah" in _SENT[0][1]["text"]
+      and "po_domain:auto:" in str(_SENT[0][1]["reply_markup"]))
+_SENT.clear()
+check("stok otomatis tetap ready -> tidak spam peringatan",
+      b._maybe_warn_po_domain_restock(
+          b.find_order(b.load_orders(), _po["order_id"]), _prod, 100000)
+      is False and not _SENT)
+check("stok otomatis habis lagi -> transisi restock direset",
+      b._maybe_warn_po_domain_restock(
+          b.find_order(b.load_orders(), _po["order_id"]), _prod, 1000)
+      is False
+      and b.find_order(b.load_orders(), _po["order_id"])
+      .get("domain_offer_auto_ready") is False)
+_SENT.clear()
+# Lewati jeda anti-dobel 1 jam untuk membuktikan restock berikutnya.
+_saved = b.find_order(b.load_orders(), _po["order_id"])
+_saved["domain_offer_at"] = int(time.time()) - 7200
+b.save_one_order(_saved)
+check("restock berikutnya -> peringatan terkirim lagi",
+      b._maybe_warn_po_domain_restock(_saved, _prod, 100000) is True
+      and len(_SENT) == 1)
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
