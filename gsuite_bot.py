@@ -1461,14 +1461,25 @@ def fade_qris(chat_id, order, button_message_id=None):
     tidak bisa diklik, 1 Des 2026), jadi hapus juga pesan itu."""
     if not order:
         return
+    qris_id = order.get("qris_message_id")
+    # Idempoten per pesan (perawatan 16 Des 2026): order PO yang
+    # dicoba sapuan berulang memanggil fade_qris tiap percobaan, foto
+    # yang sudah terhapus gagal dihapus lagi ("message to delete not
+    # found") dan log/API Telegram dihantam ratusan kali. Pesan yang
+    # sama cukup di-fade sekali; QRIS regen punya message_id baru,
+    # jadi fade berikutnya tetap jalan.
+    if (order.get("qris_faded") and qris_id
+            and order.get("qris_faded_message_id") == qris_id):
+        return
     # Tandai QR sudah di-fade supaya countdown tidak lagi mengedit
     # caption pesan ini (audit 2 Des 2026, S13), dan simpan flagnya.
     order["qris_faded"] = True
+    if qris_id:
+        order["qris_faded_message_id"] = qris_id
     try:
         save_one_order(order)
     except Exception:
         pass
-    qris_id = order.get("qris_message_id")
     if qris_id:
         res = delete_message(chat_id, qris_id)
         if not res.get("ok"):
@@ -9427,8 +9438,17 @@ def po_regular_resume_once():
                     # Percobaan ulang: worker fulfill mengabaikan batas
                     # belajar di pra-cek stok (create supplier yang
                     # memutuskan). Flag dipakai sekali saja.
+                    # po_retest_at dicatat DI SINI, dalam save klaim yang
+                    # sama sebelum _queue_fulfill (perawatan 16 Des
+                    # 2026): dulu dicatat sesudah queue, kalah race versi
+                    # dengan worker fulfill yang menyimpan berkali-kali,
+                    # save-nya dibuang diam-diam oleh penjaga _v, jeda
+                    # 5 menit tidak pernah berlaku, dan sapuan
+                    # menghantam create supplier tiap ~8 detik
+                    # (order PO 10 akun, 224x fade_qris gagal).
                     _f2["po_retest"] = True
                     _f2["po_retest_tipe"] = _po_tipe
+                    _f2["po_retest_at"] = int(time.time())
                 _f2["po_balance_warned"] = False
                 if not _f2.get("paid_source"):
                     _f2["paid_source"] = "po_sweep"
@@ -9437,11 +9457,8 @@ def po_regular_resume_once():
             if _queue_fulfill(fresh["order_id"], "po_sweep"):
                 _committed_units[_key] = _committed_units.get(_key, 0) + qty
                 _committed_this_sweep += _need
-                if _is_retest:
-                    _fresh2 = find_order(load_orders(), fresh["order_id"])
-                    if _fresh2:
-                        _fresh2["po_retest_at"] = int(time.time())
-                        save_one_order(_fresh2)
+                # po_retest_at sudah dicatat saat klaim di atas, jangan
+                # tulis lagi di sini (race versi dengan worker).
                 # Tipe yang dapat tidak sesuai pilihan pembeli: kirim
                 # permintaan maaf saja (Sendy, 6 Des 2026 17:32 WIB),
                 # sekali per order (flag tipe_switch_noted dipakai
@@ -16956,7 +16973,17 @@ def deliver_accounts(order):
     pw = order.get("password") or order.get("req_password") or ""
     lines = [format_account_line(a, pw) for a in accounts]
     sent_file = False
-    if accounts:
+    # Progres chunk persisten (perawatan 16 Des 2026, skenario h):
+    # kalau pengiriman teks sebagian gagal di tengah chunk, retry
+    # hanya mengirim chunk yang belum sampai. Dulu retry mengulang
+    # semua chunk (dan file) dari awal, pembeli menerima akun dobel.
+    _chunks_sent = set()
+    for _ci in (order.get("delivery_chunks_sent") or []):
+        try:
+            _chunks_sent.add(int(_ci))
+        except (TypeError, ValueError):
+            pass
+    if accounts and not _chunks_sent:
         fname = "gsuite_%s.txt" % order["order_id"]
         fpath = os.path.join(BASE_DIR, fname)
         # Retry 3x dengan backoff (T3): glitch Telegram sesaat tidak
@@ -16983,13 +17010,24 @@ def deliver_accounts(order):
                 break
             if _attempt < 2:
                 time.sleep((5, 15)[_attempt])
-    if not sent_file:
+    if not sent_file and accounts:
         # Fallback: kirim akun per chunk agar tidak kena batas 4096 karakter.
+        # Chunk yang sudah terkirim (delivery_chunks_sent) dilewati dan
+        # progres disimpan tiap chunk berhasil, tahan crash/retry.
         chunk_size = 5 if order["product"] == "hotmail" else 10
         chunk_ok = True
-        for i in range(0, len(lines), chunk_size):
+        for _idx, i in enumerate(range(0, len(lines), chunk_size)):
+            if _idx in _chunks_sent:
+                continue
             r = send_message(chat_id, "\n".join(lines[i:i + chunk_size]))
-            if not r.get("ok"):
+            if r.get("ok"):
+                _chunks_sent.add(_idx)
+                order["delivery_chunks_sent"] = sorted(_chunks_sent)
+                try:
+                    save_one_order(order)
+                except Exception:
+                    pass
+            else:
                 chunk_ok = False
         sent_file = chunk_ok
     if not accounts:
@@ -19245,6 +19283,10 @@ def handle_callback(query):
                                  "at": int(time.time())})
                 order["karuhun_old_tokens"] = old_list[-3:]
             order["karuhun_regen_count"] = int(order.get("karuhun_regen_count") or 0) + 1
+            # QRIS baru belum di-fade: tanpa reset ini countdown QRIS
+            # regen tidak pernah jalan (qris_faded masih True dari
+            # QRIS lama yang kedaluwarsa, perawatan 16 Des 2026).
+            order["qris_faded"] = False
             save_orders(orders)
             if show_dynamic_qris(chat_id, order, orders):
                 return
