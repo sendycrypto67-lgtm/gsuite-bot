@@ -279,44 +279,16 @@ def pilih_pemenang(peserta, rng=None):
 
 
 # ---------------- saldo ----------------
-def _prize_po_ahead(orders):
-    """True kalau masih ada PO berbayar produk hadiah yang belum
-    terpenuhi dan bisa memakai stok umum, TERMASUK yang sudah
-    diklaim sapuan. PO domain terkunci yang domainnya kering tidak
-    menahan hadiah (anomali 15 Des 2026, sama seperti broadcast):
-    cap domain dibaca segar dari VPS karena giveaway jalan di VM."""
-    if not any(o.get("status") == "preorder_waiting"
-               and o.get("domain") not in (None, "", "otomatis")
-               for o in (orders or [])):
-        return PRIZE_PRODUCT in b._po_broadcast_blocking_pids(orders)
-    tmp = "/tmp/domain_caps_fresh_giveaway_%s.json" % os.getpid()
-    r = subprocess.run(
-        ["scp", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes",
-         "-o", "ConnectTimeout=15",
-         "-o", "UserKnownHostsFile=/home/hatch/.ssh/known_hosts",
-         "-P", "20200", VPS + ":/root/gsuite-bot/domain_caps.json", tmp],
-        capture_output=True, text=True, timeout=60)
-    if r.returncode == 0:
-        b.DOMAIN_CAP_FILE = tmp
-        b._DOMAIN_CAP_CACHE["at"] = 0
-    return PRIZE_PRODUCT in b._po_broadcast_blocking_pids(orders)
-
 
 def reseller_free_balance(orders=None):
     """(saldo, cadangan, saldo_bebas).
 
-    saldo dari mm_get_account, cadangan dari po_committed_modal
-    (modal PO + order berbayar yang menunggu) dihitung dari orders
-    fresh VPS yang diberikan pemanggil — giveaway jalan di VM dan
-    orders lokalnya basi, cadangan dari lokal selalu Rp0 (perawatan
-    15 Des 2026). saldo None kalau saldo tidak bisa dicek
-    (fail-closed: pemanggil harus lewati undian).
+    Khusus giveaway didahulukan (Sendy 16 Des 2026): hadiah tidak
+    menunggu antrean Pre-Order dan modalnya tidak dikurangi cadangan
+    PO. Saldo supplier utuh yang jadi patokan; saldo None kalau tidak
+    bisa dicek (fail-closed: pemanggil harus lewati undian).
     """
     reserve = 0
-    try:
-        reserve = int(b.po_committed_modal(orders=orders))
-    except Exception:
-        reserve = 0
     acc = b.mm_get_account()
     if not acc.get("ok"):
         return None, reserve, None
@@ -680,31 +652,8 @@ def _run_giveaway_inner(now=None, rng=None, dry_run=False):
         print("DRY-RUN: tidak kirim apa pun, tidak buat akun di MM.")
         return {"status": "dry_run", "draw_id": draw_id,
                 "participants": peserta, "winner_chat_id": winner}
-    # Antrean Pre-Order berbayar didahulukan (14 Des 2026, diperluas
-    # 15 Des 2026 ke PO yang sudah diklaim sapuan): hadiah tidak
-    # mengambil stok/saldo selama antrean Regular 1 Hari belum
-    # terpenuhi. Dicek SEBELUM saldo supaya pemenang tetap tercatat
-    # tertunda walau saldo sedang pas-pasan, bukan undian dilewati
-    # dan pemenang hilang.
-    if _prize_po_ahead(orders):
-        record = {"draw_id": draw_id, "date": draw_date,
-                  "participants": len(peserta),
-                  "winner_chat_id": winner, "trx_id": None,
-                  "window_start": window_start, "window_end": window_end,
-                  "product": PRIZE_PRODUCT, "quantity": PRIZE_QTY,
-                  "prize_modal": PRIZE_MODAL, "status": "pending_stock",
-                  "error": "antrean Pre-Order didahulukan",
-                  "stock_notified": True}
-        data["draws"].append(record)
-        _save_giveaways(data)
-        msg = ("⏳ Giveaway %s: hadiah TERTUNDA, antrean Pre-Order "
-               "pembeli didahulukan. Retry otomatis jalan begitu "
-               "antrean kosong." % draw_id)
-        print(msg)
-        if b.ADMIN_CHAT_ID:
-            b.send_message(b.ADMIN_CHAT_ID, msg)
-        return {"status": "pending_stock", "draw_id": draw_id,
-                "participants": peserta, "winner_chat_id": winner}
+    # Khusus giveaway didahulukan (Sendy 16 Des 2026): tidak menunggu
+    # antrean Pre-Order, langsung cek saldo lalu buat hadiah.
     balance, reserve, free = reseller_free_balance(orders)
     if free is None:
         msg = ("⚠️ Giveaway %s dilewati: saldo supplier tidak bisa "
@@ -905,11 +854,7 @@ def _retry_pending_inner(now=None):
                                 announce_ok=ok, announce_fail=fail))
             continue
         _fresh_orders = fetch_orders_fresh()[0]
-        if _prize_po_ahead(_fresh_orders):
-            results.append({"draw_id": draw_id,
-                            "status": "still_pending",
-                            "reason": "antrean_preorder"})
-            continue
+        # Giveaway didahulukan: retry tidak menunggu Pre-Order.
         balance, reserve, free = reseller_free_balance(_fresh_orders)
         if free is None or free < PRIZE_MODAL:
             # Saldo belum cukup: diam, coba lagi siklus berikut.
