@@ -423,6 +423,36 @@ _o = [o for o in orders_now if o["order_id"] == "GSB-PO-F2"][0]
 check("G3 PO provision_incomplete -> kembali antre, TANPA kredit",
       _o["status"] == "preorder_waiting"
       and b.get_user_balance(NEW) == 0, repr(_o))
+# G3b. Kunci idempotency WAJIB dirotasi sesudah penolakan terminal.
+# Bukti live 16 Des 2026: kunci order_id yang sama mengembalikan
+# kegagalan provision_incomplete lama selamanya walau stok melimpah.
+check("G3b provision_incomplete -> kunci idempotency dirotasi",
+      _o.get("mm_idempotency_key") == "GSB-PO-F2:retry:1"
+      and _o.get("mm_retry_attempt") == 1, repr(_o))
+check("G3c tagihan belum direfund -> rotasi tidak aman",
+      b._mm_terminal_failure_safe_to_retry(
+          {"accounts": [], "accounts_created": 0,
+           "charged": 7500, "refunded": 0}) is False)
+check("G3d charged 0 + refund penuh -> rotasi aman",
+      b._mm_terminal_failure_safe_to_retry(
+          {"accounts": [], "accounts_created": 0,
+           "charged": 0, "refunded": 7500}) is True)
+# G3e. Percobaan berikutnya benar-benar memakai kunci hasil rotasi.
+orders_now[0]["status"] = "awaiting_admin"
+_seen_keys = []
+def _mm_success(*a, **k):
+    _seen_keys.append(a[2] if len(a) > 2 else k.get("idempotency_key"))
+    return {"ok": True, "json": {"data": {
+        "status": "success", "trx_id": "RS-PO-F2-RETRY",
+        "accounts": ["a%d@x.test:p" % i for i in range(300)],
+        "accounts_created": 300, "bonus_accounts": 0,
+        "charged": 45000, "refunded": 0, "domain": "otomatis"}}}
+b.mm_create_order = _mm_success
+b._fulfill_paid_order_inner("GSB-PO-F2", "po_sweep")
+_o = [o for o in orders_now if o["order_id"] == "GSB-PO-F2"][0]
+check("G3e retry PO memakai kunci baru dan selesai",
+      _seen_keys == ["GSB-PO-F2:retry:1"]
+      and _o["status"] == "done", repr((_seen_keys, _o.get("status"))))
 
 # ---------- G4. PO domain terkunci kering tidak memblokir belakangnya ----
 # Skenario audit (d): PO paling depan mengunci domain kering (cap 1),
