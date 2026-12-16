@@ -6744,6 +6744,69 @@ def _send_domain_auto_direction(chat_id, order_id, domain, qty):
         ]))
 
 
+def _send_po_domain_warning(chat_id, order_id, domain, qty):
+    """Peringatan otomatis PO domain kering saat stok otomatis
+    restock/melimpah (Sendy 16 Des 2026 malam)."""
+    send_message(
+        chat_id,
+        "⚠️ Pre-Order %s akun Regular 1 Hari dengan domain %s masih "
+        "belum bisa dibuat karena stok domain itu habis.\n\n"
+        "Stok domain Otomatis sekarang lagi melimpah. Ketuk tombol "
+        "di bawah supaya Pre-Order langsung diproses pakai domain "
+        "Otomatis yang ready, tanpa nunggu domain %s lagi 🚀" % (
+            qty, domain, domain),
+        reply_markup=inline_keyboard([
+            [("🔄 Ganti ke Otomatis",
+              "po_domain:auto:%s" % order_id, "success")],
+            [("⏳ Tetap tunggu %s" % domain,
+              "po_domain:keep:%s" % order_id, "primary")],
+        ]))
+
+
+def _maybe_warn_po_domain_restock(order, product, free_balance):
+    """Kirim peringatan pindah Otomatis tepat saat stok otomatis
+    kembali cukup (restock) sementara domain PO kering.
+
+    Transisi cukup -> tidak cukup -> cukup memicu peringatan baru,
+    jadi pembeli tidak menunggu siklus 24 jam. Selama stok otomatis
+    terus cukup, pengingat berikutnya maks 1x/24 jam. Pembeli yang
+    memilih tetap tunggu tidak diperingatkan lagi."""
+    if not order or order.get("domain_offer_declined"):
+        return False
+    qty = int(order.get("quantity") or 0)
+    available = _domain_auto_available(
+        product, order.get("domain"), qty, free_balance)
+    fresh = find_order(load_orders(), order.get("order_id"))
+    if not fresh or fresh.get("status") != "preorder_waiting":
+        return False
+    if not available:
+        if fresh.get("domain_offer_auto_ready"):
+            fresh["domain_offer_auto_ready"] = False
+            save_one_order(fresh)
+        return False
+    now = int(time.time())
+    offer_at = int(fresh.get("domain_offer_at") or 0)
+    restock_transition = not fresh.get("domain_offer_auto_ready")
+    if not restock_transition and now - offer_at < 86400:
+        return False
+    if restock_transition and offer_at and now - offer_at < 3600:
+        # Baru saja diperingatkan manual/otomatis; tandai transisi
+        # sudah terlihat supaya tidak dobel.
+        fresh["domain_offer_auto_ready"] = True
+        save_one_order(fresh)
+        return False
+    fresh["domain_offer_auto_ready"] = True
+    fresh["domain_offer_at"] = now
+    fresh["domain_offer_sent"] = True
+    save_one_order(fresh)
+    _send_po_domain_warning(fresh["buyer_chat_id"], fresh["order_id"],
+                            fresh.get("domain"), qty)
+    log("peringatan PO domain kering terkirim order %s (domain %s, "
+        "stok otomatis ready)" % (fresh["order_id"],
+                                  fresh.get("domain")))
+    return True
+
+
 def _is_mm_out_of_stock(code, msg):
     """True kalau error MM berarti stok tidak cukup (Pengaman
     Maintenance, Sendy 6 Des 2026 01:57 WIB). Pengenalan
@@ -9430,28 +9493,7 @@ def po_regular_resume_once():
                 # lain (Sendy 15 Des 2026). Kalau stok otomatis
                 # cukup, arahkan lagi pindah otomatis maks 1x/24 jam
                 # selama belum menolak.
-                if (not o.get("domain_offer_declined")
-                        and _domain_auto_available(
-                            product, o.get("domain"), qty, _free)):
-                    _offer_at = int(o.get("domain_offer_at") or 0)
-                    if not _offer_at:
-                        _fresh_o = find_order(load_orders(),
-                                              o.get("order_id"))
-                        if _fresh_o:
-                            _fresh_o["domain_offer_at"] = int(time.time())
-                            save_one_order(_fresh_o)
-                    elif time.time() - _offer_at >= 86400:
-                        _fresh_o = find_order(load_orders(),
-                                              o.get("order_id"))
-                        if (_fresh_o and _fresh_o.get("status")
-                                == "preorder_waiting"):
-                            _fresh_o["domain_offer_at"] = int(time.time())
-                            _fresh_o["domain_offer_sent"] = True
-                            save_one_order(_fresh_o)
-                            _send_domain_auto_direction(
-                                _fresh_o["buyer_chat_id"],
-                                _fresh_o["order_id"],
-                                _fresh_o.get("domain"), qty)
+                _maybe_warn_po_domain_restock(o, product, _free)
                 continue
             _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
             _po_tipe, _sw = _resolve_tipe(product, qty, _sel, _free)
@@ -14660,6 +14702,7 @@ def _maybe_offer_domain_switch(order, code="", msg=""):
         ]))
     fresh["domain_offer_sent"] = True
     fresh["domain_offer_at"] = int(time.time())
+    fresh["domain_offer_auto_ready"] = True
     save_one_order(fresh)
     log("tawaran pindah domain dikirim ke pembeli order %s (domain %s)"
         % (order_id, domain))
