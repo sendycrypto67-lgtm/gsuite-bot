@@ -6486,6 +6486,33 @@ def _ceiling_key(product_id, tipe=None):
     return product_id
 
 
+def _learned_cap_value(entry, ttl):
+    """Nilai batas belajar (ceiling/domain cap) yang masih berlaku,
+    atau None. Entri korup tidak boleh menahan menu/antrean dan
+    tidak boleh melempar ke pemanggil (perawatan 17 Des 2026,
+    skenario i): n bukan angka / negatif, at hilang, at bertanggal
+    masa depan jauh (jam korup/skew — tanpa ini entri tidak pernah
+    kedaluwarsa), atau umur lewat TTL semuanya dianggap tidak ada
+    batas. Toleransi skew jam 5 menit."""
+    if not isinstance(entry, dict):
+        return None
+    n = entry.get("n")
+    at = entry.get("at")
+    if isinstance(n, bool) or isinstance(at, bool):
+        return None
+    try:
+        n = int(n)
+        at = int(at)
+    except (TypeError, ValueError):
+        return None
+    if n < 0:
+        return None
+    age = int(time.time()) - at
+    if age < -300 or age > ttl:
+        return None
+    return n
+
+
 def _ceiling_fresh(entry, catalog_stock=None):
     """Apakah satu entri batas stok masih berlaku. ATURAN BARU (Sendy
     5 Des 2026 05:18 WIB): entri KEDALUWARSA 12 jam setelah dipelajari
@@ -6495,18 +6522,7 @@ def _ceiling_fresh(entry, catalog_stock=None):
     catalog_stock diterima tapi sengaja diabaikan (kompatibilitas
     pemanggil lama). Entri tanpa "at" dianggap basi (tidak bisa
     dibuktikan umurnya)."""
-    if not entry:
-        return False
-    n = entry.get("n")
-    if n is None:
-        return False
-    at = entry.get("at")
-    if at is None:
-        return False
-    try:
-        return int(time.time()) - int(at) <= STOCK_CEILING_TTL
-    except (TypeError, ValueError):
-        return False
+    return _learned_cap_value(entry, STOCK_CEILING_TTL) is not None
 
 
 def get_stock_ceiling(product_id, tipe=None, catalog_stock=None):
@@ -6531,8 +6547,9 @@ def get_stock_ceiling(product_id, tipe=None, catalog_stock=None):
         entry = data.get(key)
         if entry is None:
             return None
-        if _ceiling_fresh(entry, catalog_stock):
-            return int(entry.get("n"))
+        _val = _learned_cap_value(entry, STOCK_CEILING_TTL)
+        if _val is not None:
+            return _val
         del data[key]
         dirty = True
         return None
@@ -6578,7 +6595,7 @@ def record_stock_ceiling(product_id, n, tipe=None, catalog_stock=None):
 
 def _record_stock_ceiling_locked(product_id, n, tipe=None, catalog_stock=None):
     data = load_stock_ceiling()
-    entry = {"n": int(n), "at": int(time.time())}
+    entry = {"n": max(0, _safe_int(n, 0)), "at": int(time.time())}
     if catalog_stock is not None:
         try:
             entry["base"] = int(catalog_stock)
@@ -6658,32 +6675,20 @@ def record_domain_cap(product_id, domain, n):
     with _DOMAIN_CAP_LOCK:
         data = load_domain_caps()
         data[_domain_cap_key(product_id, domain)] = {
-            "n": int(n), "at": int(time.time())}
+            "n": max(0, _safe_int(n, 0)), "at": int(time.time())}
         _save_domain_caps(data)
-    log("batas domain %s = %s (dari MM)" % (
-        _domain_cap_key(product_id, domain), n))
-    return
-    data = load_domain_caps()
-    data[_domain_cap_key(product_id, domain)] = {
-        "n": int(n), "at": int(time.time())}
-    _save_domain_caps(data)
     log("batas domain %s = %s (dari MM)" % (
         _domain_cap_key(product_id, domain), n))
 
 
 def get_domain_cap(product_id, domain):
-    """Batas domain yang masih berlaku, atau None kalau tidak ada/basi."""
+    """Batas domain yang masih berlaku, atau None kalau tidak ada/basi.
+    Entri korup/masa depan/negatif dianggap tidak ada batas
+    (perawatan 17 Des 2026, skenario i)."""
     if not product_id or not domain:
         return None
     entry = load_domain_caps().get(_domain_cap_key(product_id, domain))
-    if not entry or entry.get("n") is None or entry.get("at") is None:
-        return None
-    try:
-        if int(time.time()) - int(entry["at"]) > DOMAIN_CAP_TTL:
-            return None
-    except (TypeError, ValueError):
-        return None
-    return int(entry["n"])
+    return _learned_cap_value(entry, DOMAIN_CAP_TTL)
 
 
 def clear_domain_cap(product_id, domain):
