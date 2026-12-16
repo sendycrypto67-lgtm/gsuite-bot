@@ -5116,6 +5116,9 @@ def _resolve_failed_paid_order_inner(order):
                     # kembali antre, bukan dikredit terminal
                     # (perawatan 15 Des 2026).
                     fresh["trx_id"] = None
+                    if _mm_terminal_failure_safe_to_retry(d):
+                        _rotate_mm_idempotency_key(
+                            fresh, _derr.get("code") or "gagal terminal")
                     save_one_order(fresh)
                     _po_back_to_waiting(fresh, "%s %s" % (
                         _derr.get("code") or "", _derr.get("message") or ""))
@@ -5134,7 +5137,13 @@ def _resolve_failed_paid_order_inner(order):
         return bool(_convert_paid_to_po(fresh))
     if fresh.get("po_regular") and _is_temporary_failure(fresh):
         # PO gagal sementara tanpa trx: kembali antre, bukan dikredit
-        # terminal (perawatan 15 Des 2026).
+        # terminal (perawatan 15 Des 2026). provision_incomplete adalah
+        # penolakan terminal yang jelas, jadi kunci berikutnya dirotasi;
+        # timeout/5xx tidak dirotasi karena order supplier bisa saja
+        # sebenarnya terbuat.
+        if "provision_incomplete" in str(fresh.get("api_error") or ""):
+            _rotate_mm_idempotency_key(fresh, "provision_incomplete")
+            save_one_order(fresh)
         _po_back_to_waiting(fresh, fresh.get("api_error") or "")
         return True
     if _refund_balance_order_terminal(
@@ -8763,6 +8772,57 @@ def _record_mm_create(order, key, when_epoch=None):
     order["mm_last_create_at"] = int(when_epoch or time.time())
 
 
+def _current_mm_idempotency_key(order):
+    return (order.get("mm_idempotency_key")
+            or order.get("order_id"))
+
+
+def _rotate_mm_idempotency_key(order, reason=""):
+    """Ganti kunci idempotency sesudah supplier MENOLAK create secara
+    terminal dan terbukti tidak membuat akun / tidak menagih bersih.
+
+    Bukti live 16 Des 2026: PO 50 akun gagal provision_incomplete
+    03:07 WIB (charged 0, refunded penuh), lalu setiap sapuan memakai
+    kunci order_id yang sama dan supplier mengembalikan kegagalan lama
+    yang sama walau stok sudah melimpah dan order 500 akun lain sukses.
+    Tanpa rotasi PO itu macet selamanya dan menahan broadcast/giveaway.
+    Rotasi HANYA dipanggil pada penolakan terminal yang jelas, bukan
+    timeout/5xx yang status order suppliernya belum diketahui."""
+    try:
+        attempt = int(order.get("mm_retry_attempt") or 0) + 1
+    except (TypeError, ValueError):
+        attempt = 1
+    order["mm_retry_attempt"] = attempt
+    key = "%s:retry:%s" % (order.get("order_id"), attempt)
+    order["mm_idempotency_key"] = key
+    log("kunci idempotency %s dirotasi ke percobaan %s (%s)" % (
+        order.get("order_id"), attempt, reason or "penolakan terminal"))
+    return key
+
+
+def _mm_terminal_failure_safe_to_retry(data):
+    """True kalau data order supplier terminal gagal tanpa akun dan
+    tanpa tagihan bersih, sehingga create berikutnya aman memakai
+    kunci idempotency baru. Tagihan yang belum direfund penuh atau
+    akun yang sempat dibuat membuat rotasi TIDAK aman."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("accounts"):
+        return False
+    try:
+        created = int(data.get("accounts_created") or 0)
+    except (TypeError, ValueError):
+        return False
+    if created:
+        return False
+    try:
+        charged = int(data.get("charged") or 0)
+        refunded = int(data.get("refunded") or 0)
+    except (TypeError, ValueError):
+        return False
+    return charged <= 0 or refunded >= charged
+
+
 def credit_failed_order(order_id, restock=False):
     """Selesaikan order failed_api berbayar (DULU auto-retry; Sendy
     2 Des 2026 23:09: TIDAK ADA retry lagi). Kredit dompet pembeli +
@@ -8920,6 +8980,8 @@ def _resolve_preorder_waiting_inner(order):
             # antre (bukan dikredit). Sapuan PO coba lagi begitu stok
             # kembali.
             fresh["trx_id"] = None
+            if _mm_terminal_failure_safe_to_retry(d):
+                _rotate_mm_idempotency_key(fresh, "out_of_stock")
             save_one_order(fresh)
             _po_back_to_waiting(fresh, "out_of_stock")
             return True
@@ -14521,6 +14583,9 @@ def _convert_paid_to_po(order):
     if fresh.get("tipe_selected") == "otomatis":
         fresh["tipe"] = "otomatis"
     fresh["trx_id"] = None
+    # Percobaan create sebelumnya sudah ditolak terminal karena stok;
+    # kunci yang sama bisa mengembalikan penolakan lama selamanya.
+    _rotate_mm_idempotency_key(fresh, "convert_paid_to_po")
     fresh["preorder_since"] = int(time.time())
     fresh["api_error"] = ""
     save_one_order(fresh)
@@ -17695,9 +17760,10 @@ def _fulfill_paid_order_inner(order_id, source):
         order["tipe"] = _res
         save_one_order(order)
     email_style = "berurut" if order.get("tipe") == "urut" else "acak"
-    _record_mm_create(order, order["order_id"])
+    _mm_key = _current_mm_idempotency_key(order)
+    _record_mm_create(order, _mm_key)
     save_one_order(order)
-    res = mm_create_order(order["product"], order["quantity"], order["order_id"],
+    res = mm_create_order(order["product"], order["quantity"], _mm_key,
                           domain=domain, password=req_password, email_style=email_style,
                           preorder=is_preorder)
     if not res.get("ok"):
@@ -17716,6 +17782,8 @@ def _fulfill_paid_order_inner(order_id, source):
             # PO: saldo belum cukup — kembali antre + kabari admin
             # sekali, bukan dikredit (uang PO tetap menunggu giliran).
             if _is_po:
+                _rotate_mm_idempotency_key(order, "insufficient_balance")
+                save_one_order(order)
                 _po_back_to_waiting(order, "saldo reseller kurang (402)")
                 _po_alert_balance_once(order)
                 save_one_order(order)
@@ -17756,6 +17824,8 @@ def _fulfill_paid_order_inner(order_id, source):
             # salah dikredit sehingga antrean PO hilang.
             note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"),
                                  product.get("raw_stock") if product else None)
+            _rotate_mm_idempotency_key(order, code or "out_of_stock")
+            save_one_order(order)
             _po_back_to_waiting(order, "%s %s" % (code, msg))
             # 7 Des 2026: kalau macetnya karena domain pilihan pembeli
             # yang kering, tawarkan pindah ke Otomatis (satu kali).
@@ -17843,6 +17913,9 @@ def _fulfill_paid_order_inner(order_id, source):
                     # basi, dua resolver paralel bisa melihat trx
                     # yang sama sebagai bebas.
                     _adopt_mm_trx(order, _existing["trx_id"])
+                elif code == "provision_incomplete":
+                    _rotate_mm_idempotency_key(order, code)
+                    save_one_order(order)
                 _po_back_to_waiting(order, "%s %s" % (code, msg))
                 return
             log("fulfill %s: create gagal (%s), serahkan ke sapuan berikut" % (order_id, code))
@@ -17961,6 +18034,9 @@ def _fulfill_paid_order_inner(order_id, source):
                 # PO: order MM gagal karena stok — hapus trx (order
                 # gagal, bukan yang bisa dipoll), kembali antre.
                 order["trx_id"] = None
+                if _mm_terminal_failure_safe_to_retry(data):
+                    _rotate_mm_idempotency_key(
+                        order, _mcode or "out_of_stock")
                 save_one_order(order)
                 _po_back_to_waiting(order, "out_of_stock")
                 fade_order_admin_msgs(order)
@@ -17979,6 +18055,9 @@ def _fulfill_paid_order_inner(order_id, source):
             # antrean dan direfund terminal. Kembali antre seperti
             # jalur stok habis; sapuan coba lagi di restock berikut.
             order["trx_id"] = None
+            if _mm_terminal_failure_safe_to_retry(data):
+                _rotate_mm_idempotency_key(
+                    order, _mcode or "gagal terminal")
             save_one_order(order)
             _po_back_to_waiting(order, "%s %s" % (_mcode, _mmsg))
             fade_order_admin_msgs(order)
