@@ -380,14 +380,10 @@ reset_files(orders=BASE_ORDERS + [
 install_stubs()
 BALANCE[0] = 1600
 res = gw.run_giveaway(now=NOW, rng=random.Random(7))
-check("C7 saldo 1600 tapi cadangan PO 500 -> bebas 1100, dilewati",
-      res.get("status") == "skipped_low_balance"
-      and res.get("free") == 1100 and res.get("reserve") == 500,
-      "got %r" % (res,))
-check("C8 cadangan ikut dihitung -> mm_create_order TIDAK terpanggil",
-      mm_calls == [])
-check("C9 cadangan ikut dihitung -> admin dikabari tepat sekali",
-      len(admin_texts()) == 1)
+check("C7 giveaway didahulukan: saldo 1600 cukup walau ada PO",
+      res.get("status") == "done", "got %r" % (res,))
+check("C8 giveaway didahulukan -> mm_create_order terpanggil",
+      len(mm_calls) == 1)
 
 reset_files(orders=BASE_ORDERS, giveaways=GIVEAWAYS_WITH_LAST_WINNER,
             users=USERS_FIXTURE)
@@ -643,9 +639,9 @@ for _claimed_status in ("placing_order", "awaiting_admin"):
     install_stubs()
     b.load_orders = lambda: []  # orders lokal VM basi
     res = gw.run_giveaway(now=NOW, rng=random.Random(7))
-    check("J PO diklaim %s -> hadiah tertunda, tidak menyalip"
+    check("J giveaway didahulukan walau PO diklaim %s"
           % _claimed_status,
-          res.get("status") == "pending_stock" and mm_calls == [],
+          res.get("status") == "done" and len(mm_calls) == 1,
           "got %r mm=%r" % (res, mm_calls))
 
 reset_files(orders=BASE_ORDERS + [
@@ -665,10 +661,8 @@ reset_files(orders=BASE_ORDERS + [
 install_stubs()
 b.load_orders = lambda: []
 res_retry = gw.retry_pending(now=NOW + 1800)
-check("J retry saat PO diklaim sapuan -> tetap tertunda antrean",
-      res_retry[0].get("status") == "still_pending"
-      and res_retry[0].get("reason") == "antrean_preorder"
-      and mm_calls == [],
+check("J retry giveaway didahulukan walau PO diklaim sapuan",
+      res_retry[0].get("status") == "done" and len(mm_calls) == 1,
       "got %r mm=%r" % (res_retry, mm_calls))
 
 reset_files(orders=BASE_ORDERS + [
@@ -681,10 +675,8 @@ install_stubs()
 b.load_orders = lambda: []  # cadangan wajib dari orders fresh
 BALANCE[0] = 1600
 res = gw.run_giveaway(now=NOW, rng=random.Random(7))
-check("J cadangan modal PO dari orders fresh, bukan lokal basi",
-      res.get("status") == "skipped_low_balance"
-      and res.get("reserve") == 500 and res.get("free") == 1100
-      and mm_calls == [],
+check("J giveaway tidak dikurangi cadangan modal PO",
+      res.get("status") == "done" and len(mm_calls) == 1,
       "got %r mm=%r" % (res, mm_calls))
 
 reset_files(orders=BASE_ORDERS + [
@@ -697,9 +689,8 @@ install_stubs()
 b.load_orders = lambda: []
 BALANCE[0] = 1000
 res = gw.run_giveaway(now=NOW, rng=random.Random(7))
-check("J antrean PO + saldo kurang -> pemenang tetap tercatat tertunda",
-      res.get("status") == "pending_stock" and mm_calls == []
-      and load_giveaways()["draws"][1].get("status") == "pending_stock",
+check("J saldo memang kurang -> undian dilewati, PO tidak relevan",
+      res.get("status") == "skipped_low_balance" and mm_calls == [],
       "got %r mm=%r" % (res, mm_calls))
 
 # restore module-level file paths + admin id
