@@ -117,9 +117,8 @@ def reset_tier():
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R1 beranda: tepat 9 tombol callback (Order, Pre-Order, Saldo, Langganan, Info, Akun Saya, Bahasa, Setting Akun, Giveaway)",
-      [cb_ for _, cb_ in _btns if cb_] == ["order", "preorder_list", "saldo", "sub:list",
-                                    "info", "account", "language",
+check("R1 beranda: tepat 5 tombol callback (Order, Saldo, Info, Setting Akun, Giveaway)",
+      [cb_ for _, cb_ in _btns if cb_] == ["order", "saldo", "info",
                                     "settings", "giveaway"],
       repr(_btns))
 check("R2 beranda: TIDAK ada tombol GXP di beranda",
@@ -128,33 +127,34 @@ check("R3 beranda: History/Testimoni/Refresh/S&K TIDAK di beranda; Setting Akun 
       not any(cb_ in ("riwayat", "testimoni", "stock", "sk")
               for _, cb_ in _btns)
       and ("⚙️ Setting Akun", "settings") in _btns, repr(_btns))
-check("R4 beranda: Pre-Order SELALU tampil walau semua Regular ada stok",
-      any(cb_ == "preorder_list" for _, cb_ in _btns), repr(_btns))
+check("R4 beranda: Pre-Order sudah pindah ke menu Order",
+      not any(cb_ == "preorder_list" for _, cb_ in _btns), repr(_btns))
 
 # ---------- 2. Pre-Order kondisional ----------
 install_stubs(_cat(s1=9))
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
-check("R5 Pre-Order MUNCUL kalau Regular 1 Hari stok 9 (< min 10)",
-      ("⏳ Pre-Order", "preorder_list") in _btns, repr(_btns))
+check("R5 Pre-Order tidak di beranda walau Regular 1 Hari stok 9",
+      ("⏳ Pre-Order", "preorder_list") not in _btns, repr(_btns))
 _rows = [[(btn.get("text"), btn.get("callback_data"), btn.get("style"))
           for btn in row] for row in _kb["inline_keyboard"]]
-check("R6 Pre-Order hijau + tepat di bawah Order",
-      _rows[1] == [("⏳ Pre-Order", "preorder_list", "success")],
+check("R6 di bawah Order sekarang Saldo Saya",
+      _rows[1] == [("💰 Saldo Saya", "saldo", "primary")],
       repr(_rows))
 install_stubs(_cat(s3=0))
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
-check("R7 Pre-Order MUNCUL kalau Regular 3 Hari stok 0",
-      ("⏳ Pre-Order", "preorder_list") in flat(_kb))
+check("R7 Pre-Order tidak di beranda walau Regular 3 Hari stok 0",
+      ("⏳ Pre-Order", "preorder_list") not in flat(_kb))
 install_stubs(_cat(s1=9))
 paused_now.add("regular_1d")
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
-check("R8 Pre-Order tetap muncul walau yang habis itu dijeda",
-      ("⏳ Pre-Order", "preorder_list") in flat(_kb))
+check("R8 Pre-Order tetap tidak di beranda walau yang habis dijeda",
+      ("⏳ Pre-Order", "preorder_list") not in flat(_kb))
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW)
-check("R9 tanpa katalog, Pre-Order tetap tampil",
-      ("⏳ Pre-Order", "preorder_list") in flat(_kb))
+check("R9 tanpa katalog, beranda tetap 5 tombol",
+      [cb_ for _, cb_ in flat(_kb) if cb_] == ["order", "saldo", "info",
+                                               "settings", "giveaway"])
 
 # ---------- 3. sambutan: harga ringkas ke bawah ----------
 install_stubs(_cat())
