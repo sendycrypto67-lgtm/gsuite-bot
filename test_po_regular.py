@@ -664,30 +664,31 @@ _main_rows = []
 for _row in (b.main_menu_keyboard(NEW, products=b.get_products()) or {}).get("inline_keyboard") or []:
     _main_rows.append([(_btn.get("text"), _btn.get("callback_data"))
                        for _btn in _row])
-check("J8 menu utama: tombol 'Pre-Order' saja di bawah Order kalau 1 Hari habis",
+check("J8 menu utama: Pre-Order pindah ke menu Order, di bawah Order Saldo Saya",
       _main_rows[0] == [("◈ Order", "order")]
-      and _main_rows[1] == [("⏳ Pre-Order", "preorder_list")],
+      and _main_rows[1] == [("💰 Saldo Saya", "saldo")],
       repr(_main_rows))
-check("J8a menu utama: Pre-Order SELALU tampil walau semua Regular ada stok",
-      any(cb == "preorder_list"
+check("J8a menu utama: Pre-Order tidak lagi di beranda",
+      not any(cb == "preorder_list"
               for _row in (b.main_menu_keyboard(
                   NEW, products=[dict(p) for p in _cat(3000)]) or {}).get("inline_keyboard") or []
               for _btn in _row for cb in [_btn.get("callback_data")]))
 # Pre-Order HIJAU seperti Order (Sendy, 6 Des 2026 02:57 WIB).
 _kb_raw = (b.main_menu_keyboard(NEW, products=b.get_products()) or {}).get("inline_keyboard") or []
-check("J8b menu utama: tombol Pre-Order hijau (success), sama seperti Order",
+check("J8b menu utama: Order hijau, Saldo Saya biru di bawahnya",
       _kb_raw[0][0].get("style") == "success"
-      and _kb_raw[1][0].get("style") == "success"
-      and _kb_raw[1][0].get("callback_data") == "preorder_list",
+      and _kb_raw[1][0].get("style") == "primary"
+      and _kb_raw[1][0].get("callback_data") == "saldo",
       repr([[x.get("style") for x in r] for r in _kb_raw]))
 b.show_order_menu_with_banner(NEW)
 _menu_btns = []
 for _row in (edits[-1][2] or {}).get("inline_keyboard") or []:
     for _btn in _row:
         _menu_btns.append((_btn.get("text"), _btn.get("callback_data")))
-check("J9 layar Beli: tombol Pre-Order SUDAH PINDAH (tidak ada lagi), GXP tetap ada",
-      ("⏳ Pre-Order", "preorder_list") not in _menu_btns
-      and ("⏳ Pre-Order (Regular + GXP)", "preorder_list") not in _menu_btns
+check("J9 layar Order: Pre-Order + Langganan paling bawah sebelum Kembali",
+      _menu_btns[-3:] == [("⏳ Pre-Order", "preorder_list"),
+                          ("🔁 Langganan", "sub:list"),
+                          ("« Kembali", "menu")]
       and ("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp") in _menu_btns,
       repr(_menu_btns))
 
