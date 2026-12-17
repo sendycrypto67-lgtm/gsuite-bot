@@ -1364,22 +1364,15 @@ def main_menu_keyboard(chat_id=None, products=None):
     # (success), sisanya biru (primary), persis pola supplier.
     # Label ikut bahasa pengguna (mode EN, Sendy 11 Des 2026);
     # callback data lama tidak berubah.
+    # Beranda disederhanakan (Sendy 17 Des 2026, preview disetujui):
+    # Pre-Order + Langganan pindah ke menu Order paling bawah,
+    # Akun Saya + Bahasa/Language pindah ke Setting Akun paling
+    # bawah. Beranda tinggal Order, Saldo Saya, Info, Setting
+    # Akun, Giveaway.
     rows = [
         [(t(chat_id, "menu_order"), "order", "success")],
-    ]
-    # Tombol Pre-Order selalu tampil (Sendy 14 Des 2026): stok ready
-    # pun antrean Pre-Order harus tetap bisa ditemukan.
-    rows.append([(t(chat_id, "menu_preorder"), "preorder_list", "success")])
-    rows += [
         [(t(chat_id, "menu_balance"), "saldo", "primary")],
-        [(t(chat_id, "menu_subscription"), "sub:list", "primary"),
-         (t(chat_id, "menu_info"), "info", "primary")],
-        # Akun Saya dibagi dua dengan Bahasa / Language di kanan
-        # (Sendy 11 Des 2026 20:08 WIB, preview disetujui).
-        [(t(chat_id, "menu_account"), "account", "primary"),
-         (t(chat_id, "menu_language"), "language", "primary")],
-        # Setting Akun pindah dari menu Akun Saya ke beranda,
-        # tepat di bawah Akun Saya (Sendy 11 Des 2026 15:37 WIB).
+        [(t(chat_id, "menu_info"), "info", "primary")],
         [(t(chat_id, "menu_settings"), "settings", "primary")],
     ]
     # Tombol Giveaway (Sendy 9 Des 2026 19:37 WIB): layar info
@@ -14040,8 +14033,10 @@ def show_settings(chat_id, message=None):
           "success" if ws == "youtube_b_35d" else "primary")],
         [("◈ Domain: %s" % (domain if domain != "otomatis" else "Otomatis"), "set_domain", "primary")],
         [("◈ Password: %s" % pw, "set_pass", "primary")],
-        # Kembali ke beranda: Setting Akun sekarang di beranda
-        # (Sendy 11 Des 2026 15:37 WIB), bukan lagi di Akun Saya.
+        # Akun Saya + Bahasa/Language pindah dari beranda ke sini,
+        # paling bawah sebelum Kembali (Sendy 17 Des 2026).
+        [(t(chat_id, "menu_account"), "account", "primary"),
+         (t(chat_id, "menu_language"), "language", "primary")],
         [("« Kembali", "menu", "primary")],
     ]
     kb = inline_keyboard(rows)
@@ -14103,7 +14098,7 @@ ORDER_BANNER_FILE = "order_banner.jpg"
 ORDER_BANNER_EFFECT_ID = "5046509860389126442"
 
 
-def _order_menu_keyboard(products):
+def _order_menu_keyboard(products, chat_id=None):
     """Keyboard layar Order (dipakai show_order_menu dan
     show_order_menu_with_banner supaya label/warna satu sumber).
     GXP tetap hijau dan menjadi SATU-SATUNYA tombol hijau (Sendy
@@ -14121,6 +14116,11 @@ def _order_menu_keyboard(products):
         [("◈ GSuite", "order_gsuite", "primary")],
         [(hot_label, "order_hotmail", "primary")],
         [("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
+        # Pre-Order + Langganan pindah dari beranda ke menu Order,
+        # paling bawah, Langganan terakhir sebelum Kembali
+        # (Sendy 17 Des 2026, preview disetujui).
+        [(t(chat_id, "menu_preorder"), "preorder_list", "primary")],
+        [(t(chat_id, "menu_subscription"), "sub:list", "primary")],
         [("« Kembali", "menu", "primary")],
     ])
 
@@ -14134,7 +14134,7 @@ def show_order_menu(chat_id, message=None):
     products = get_products(force=False)
     text = "◈ Order\n\n" + "\n".join(order_price_lines(chat_id))
     edit_nav(chat_id, message, text,
-             reply_markup=_order_menu_keyboard(products), parse_mode="HTML")
+             reply_markup=_order_menu_keyboard(products, chat_id), parse_mode="HTML")
 
 
 def show_order_menu_with_banner(chat_id, message=None):
@@ -14155,7 +14155,7 @@ def show_order_menu_with_banner(chat_id, message=None):
         # di layar Order yang ber-banner ini.
         caption = "◈ Order\n\n" + "\n".join(order_price_lines(chat_id))
         res = send_photo_cached(chat_id, path, caption=caption,
-                                reply_markup=_order_menu_keyboard(products),
+                                reply_markup=_order_menu_keyboard(products, chat_id),
                                 message_effect_id=ORDER_BANNER_EFFECT_ID,
                                 parse_mode="HTML")
         if res.get("ok"):
