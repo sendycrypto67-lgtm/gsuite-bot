@@ -201,7 +201,7 @@ def set_prev(eff_map, avail_map=None, raw_map=None):
 
 
 ALL_ZERO = {"regular_1d": 0, "regular_3d": 0, "regular_7d": 0, "hotmail": 0}
-ALL_OK = {"regular_1d": 100, "regular_3d": 100, "regular_7d": 100, "hotmail": 200}
+ALL_OK = {"regular_1d": 400, "regular_3d": 100, "regular_7d": 100, "hotmail": 200}
 
 b.refresh_balance_snapshot = lambda: 62500
 b.get_products = lambda force=False: [dict(p) for p in _products_now.values()]
@@ -306,13 +306,28 @@ check("sync: all four restock together -> ready with Regular names only",
 # Regular sudah banyak.
 reset_run()
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
-set_products({"regular_1d": 100, "regular_3d": 100, "regular_7d": 100,
+set_products({"regular_1d": 400, "regular_3d": 100, "regular_7d": 100,
               "hotmail": 0},
              raw_map={"regular_1d": 500, "regular_3d": 500,
                       "regular_7d": 500, "hotmail": 275})
 b.sync_stock_once()
 check("sync: Regulars restock while Hotmail still empty -> ready fires",
       ready_calls == [REGULAR_NAMES], repr(ready_calls))
+
+
+# 6d. Stok ready tipis 15/14/14 (kasus 17 Des 2026): broadcast umum
+# TIDAK terkirim, pending tetap tercatat menunggu stok melimpah.
+reset_run()
+set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
+set_products({"regular_1d": 15, "regular_3d": 14, "regular_7d": 14,
+              "hotmail": 0},
+             raw_map={"regular_1d": 15, "regular_3d": 14,
+                      "regular_7d": 14, "hotmail": 0})
+b.sync_stock_once()
+check("sync: stok tipis 15/14/14 -> broadcast umum diam, pending True",
+      ready_calls == [] and one_d_calls == []
+      and b._PENDING_RESTOCK_BROADCAST[0] is True,
+      repr((ready_calls, one_d_calls, b._PENDING_RESTOCK_BROADCAST[0])))
 
 # 6c. Hotmail restock sendirian saat Regular sudah bisa dibeli -> READY
 # tetap menyala (pemicu restock masih mencakup Hotmail; teksnya hanya
@@ -454,22 +469,22 @@ check("ready-festive: teks khusus 1 Hari persis seperti disetujui",
           "✅ Bayar QRIS\n\n"
           "👉 Ketik /start dan order sekarang 🚀🎊"),
       repr(b.RESTOCK_1D_ABUNDANT_TEXT))
-check("ready-festive: ambang melimpah 1 Hari = 20, debounce sendiri 6 jam",
-      b.RESTOCK_1D_ABUNDANT_MIN == 20
+check("ready-festive: ambang melimpah 1 Hari = 300, debounce sendiri 6 jam",
+      b.RESTOCK_1D_ABUNDANT_MIN == 300
       and b.RESTOCK_1D_BROADCAST_DEBOUNCE == 21600
       and b._LAST_RESTOCK_1D_BROADCAST_AT is not b._LAST_RESTOCK_BROADCAST_AT)
 
 # 15. Broadcast khusus 1 Hari (Sendy 9 Des 2026 07:28 WIB). Broadcast
 # dikirim di thread daemon, jadi beri jeda singkat sebelum memeriksa.
-# 15a. Transisi eff 0 -> 25 saat 3/7 Hari masih 0: khusus jalan, umum diam.
+# 15a. Transisi eff 0 -> 350 saat 3/7 Hari masih 0: khusus jalan, umum diam.
 reset_run()
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
-check("1d: eff 0->25 saat 3/7 Hari 0 -> khusus jalan, umum diam",
+check("1d: eff 0->350 saat 3/7 Hari 0 -> khusus jalan, umum diam",
       one_d_calls == [1] and ready_calls == [],
       repr((one_d_calls, ready_calls)))
 # 15b. Transisi yang sama tapi ketiga Regular bisa dibeli: umum jalan,
@@ -490,7 +505,7 @@ set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
 _products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 15, 500)
 b.sync_stock_once()
 time.sleep(0.2)
-check("1d: eff 0->15 (di bawah 20) -> khusus diam",
+check("1d: eff 0->15 (di bawah 300) -> khusus diam",
       one_d_calls == [] and ready_calls == [],
       repr((one_d_calls, ready_calls)))
 # 15d. Debounce: transisi kedua dalam 6 jam tidak kirim lagi.
@@ -498,7 +513,7 @@ reset_run()
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
 check("1d: debounce setup, pertama terkirim", one_d_calls == [1],
@@ -506,7 +521,7 @@ check("1d: debounce setup, pertama terkirim", one_d_calls == [1],
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
 check("1d: transisi kedua dalam 6 jam di-debounce",
@@ -515,7 +530,7 @@ b._LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time() - 21601
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
 check("1d: kirim lagi sesudah 6 jam", one_d_calls == [1, 1],
@@ -525,7 +540,7 @@ reset_run(first_sync=True)
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
 check("1d: first sync tidak kirim walau transisi melimpah",
@@ -534,13 +549,13 @@ check("1d: first sync tidak kirim walau transisi melimpah",
 
 # 16. Stok 1 Hari sudah tinggi lalu tetap tinggi (bukan transisi): diam.
 reset_run()
-set_prev({"regular_1d": 25}, raw_map={"regular_1d": 500})
+set_prev({"regular_1d": 350}, raw_map={"regular_1d": 500})
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
-check("1d: eff tetap 25 (bukan transisi 0->>=20) -> diam",
+check("1d: eff tetap 350 (bukan transisi) -> diam",
       one_d_calls == [], repr(one_d_calls))
 
 # 17. Pending umum (Sendy 11 Des 2026 04:02 WIB): restock 10 Des 2026
@@ -616,25 +631,25 @@ check("pending: putaran kedua sesudah restart -> terkirim",
 
 # 20. Pending khusus 1 Hari (10 Des 2026 17:04 WIB: transisi 1 Hari
 # di-debounce lalu hilang).
-# 20a. Transisi 0->25 saat debounce belum lewat: tidak kirim, pending True.
+# 20a. Transisi 0->350 saat debounce belum lewat: tidak kirim, pending True.
 reset_run()
 b._LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time()
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
 check("pending-1d: transisi saat debounce -> tidak kirim tapi pending True",
       one_d_calls == [] and b._PENDING_RESTOCK_1D[0] is True,
       repr((one_d_calls, b._PENDING_RESTOCK_1D[0])))
-# 20b. Debounce lewat, 1 Hari masih >= 20, tanpa transisi baru: TERKIRIM.
+# 20b. Debounce lewat, 1 Hari masih >= 300, tanpa transisi baru: TERKIRIM.
 b._LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time() - 21601
 set_prev(ALL_ZERO, raw_map=dict(ALL_ZERO))
-store["regular_1d"] = snap_entry("regular_1d", "Regular 1 Hari", 25, 500)
+store["regular_1d"] = snap_entry("regular_1d", "Regular 1 Hari", 350, 500)
 set_products(ALL_ZERO, raw_map={"regular_1d": 500, "regular_3d": 0,
                                 "regular_7d": 0, "hotmail": 0})
-_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 25, 500)
+_products_now["regular_1d"] = prod("regular_1d", "Regular 1 Hari", 350, 500)
 b.sync_stock_once()
 time.sleep(0.2)
 check("pending-1d: debounce lewat + 1 Hari masih melimpah -> terkirim",
