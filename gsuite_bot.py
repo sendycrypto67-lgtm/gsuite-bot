@@ -7540,8 +7540,10 @@ def _stock_template_day_index(now=None):
 
 def _join_stock_names(names):
     """Gabung nama produk untuk pesan stok: kalau ketiga varian Regular
-    ada semua, diringkas jadi satu 'GSuite Regular' (disetujui Sendy
-    4 Des 2026); dua nama pakai 'dan', tiga atau lebih pakai koma +
+    ada semua, disebut spesifik 'GSuite Regular 1, 3, dan 7 Hari'
+    (Sendy 17 Des 2026 sore, preview disetujui; sebelumnya diringkas
+    jadi 'GSuite Regular' saja dan pembeli tidak tahu varian mana
+    yang ready); dua nama pakai 'dan', tiga atau lebih pakai koma +
     'dan'. Kosong -> ''."""
     names = [n for n in (names or []) if n]
     if not names:
@@ -7549,8 +7551,8 @@ def _join_stock_names(names):
     regular_all = {"GSuite Regular", "GSuite Regular 3 Hari",
                    "GSuite Regular 7 Hari"}
     if regular_all <= set(names):
-        names = ["GSuite Regular"] + [n for n in names
-                                      if n not in regular_all]
+        names = ["GSuite Regular 1, 3, dan 7 Hari"] + [
+            n for n in names if n not in regular_all]
     if len(names) == 1:
         return names[0]
     if len(names) == 2:
@@ -10337,6 +10339,8 @@ PHRASES_EN = {
     'GSuite Regular 1 Hari': 'GSuite Regular 1 Day',
     'GSuite Regular 3 Hari': 'GSuite Regular 3 Days',
     'GSuite Regular 7 Hari': 'GSuite Regular 7 Days',
+    'GSuite Regular 1, 3, dan 7 Hari': 'GSuite Regular 1, 3, and 7 Days',
+    'GSuite Regular 1, 3, and 7 Hari': 'GSuite Regular 1, 3, and 7 Days',
     'Hanya admin yang bisa': 'Only the admin can',
     'Langganan dibatalkan.': 'Subscription cancelled.',
     'Total pesanan sekitar': 'Your order total is around',
