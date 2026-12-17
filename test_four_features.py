@@ -480,8 +480,9 @@ reset_files()
 install_stubs([])
 _kb = b.main_menu_keyboard(NEW)
 _flat = [btn.get("text") for row in _kb["inline_keyboard"] for btn in row]
-check("C11 menu utama ada tombol Akun Saya + Langganan di beranda",
-      "👤 Akun Saya" in _flat and "🔁 Langganan" in _flat, repr(_flat))
+check("C11 beranda simpel: Akun Saya + Langganan sudah pindah dari beranda",
+      "👤 Akun Saya" not in _flat and "🔁 Langganan" not in _flat
+      and "⚙️ Setting Akun" in _flat, repr(_flat))
 edits.clear()
 b.show_account(NEW)
 _flat_acc = [btn.get("text") for row in
