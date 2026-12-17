@@ -6748,7 +6748,7 @@ def _send_domain_auto_direction(chat_id, order_id, domain, qty):
     send_message(
         chat_id, _domain_auto_text(domain, qty),
         reply_markup=inline_keyboard([
-            [("🔄 Ganti ke Otomatis",
+            [("🔄 Ya, ganti ke Otomatis",
               "domain_auto:%s" % order_id, "success")],
             [("⏳ Tetap tunggu %s" % domain,
               "domain_keep:%s" % order_id, "primary")],
@@ -6760,12 +6760,11 @@ def _send_po_domain_warning(chat_id, order_id, domain, qty):
     restock/melimpah (Sendy 16 Des 2026 malam)."""
     send_message(
         chat_id,
-        "⚠️ Pre-Order %s akun Regular 1 Hari dengan domain %s masih "
-        "belum bisa dibuat karena stok domain itu habis.\n\n"
-        "Stok domain Otomatis sekarang lagi melimpah. Ketuk tombol "
-        "di bawah supaya Pre-Order langsung diproses pakai domain "
-        "Otomatis yang ready, tanpa nunggu domain %s lagi 🚀" % (
-            qty, domain, domain),
+        # Masalah langsung di depan, langsung bertanya, singkat
+        # (Sendy 17 Des 2026, preview disetujui).
+        "⚠️ Domain %s masih kosong 😢\n\n"
+        "🚀 Pindah ke Otomatis? Stok lagi melimpah, %s akun "
+        "langsung dibuat sekarang ✨" % (domain, qty),
         reply_markup=inline_keyboard([
             [("🔄 Ganti ke Otomatis",
               "po_domain:auto:%s" % order_id, "success")],
