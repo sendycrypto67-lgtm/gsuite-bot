@@ -17085,7 +17085,12 @@ def deliver_accounts(order):
     # bukan email saja.
     pw = order.get("password") or order.get("req_password") or ""
     lines = [format_account_line(a, pw) for a in accounts]
-    sent_file = False
+    # Perawatan pagi 17 Des 2026, skenario (f): file akun yang sudah
+    # terbukti terkirim dicatat persisten (delivery_file_sent) tepat
+    # sesudah kirim berhasil. Dulu penanda selesai hanya ditulis di
+    # akhir deliver_accounts, jadi crash di antara kirim file dan
+    # akhir fungsi membuat retry mengirim file akun yang sama dobel.
+    sent_file = bool(order.get("delivery_file_sent"))
     # Progres chunk persisten (perawatan 16 Des 2026, skenario h):
     # kalau pengiriman teks sebagian gagal di tengah chunk, retry
     # hanya mengirim chunk yang belum sampai. Dulu retry mengulang
@@ -17096,7 +17101,7 @@ def deliver_accounts(order):
             _chunks_sent.add(int(_ci))
         except (TypeError, ValueError):
             pass
-    if accounts and not _chunks_sent:
+    if accounts and not _chunks_sent and not sent_file:
         fname = "gsuite_%s.txt" % order["order_id"]
         fpath = os.path.join(BASE_DIR, fname)
         # Retry 3x dengan backoff (T3): glitch Telegram sesaat tidak
@@ -17120,6 +17125,11 @@ def deliver_accounts(order):
                 except Exception as e:
                     log("hapus txt gagal %s" % e)
             if sent_file:
+                order["delivery_file_sent"] = True
+                try:
+                    save_one_order(order)
+                except Exception:
+                    pass
                 break
             if _attempt < 2:
                 time.sleep((5, 15)[_attempt])
@@ -17528,6 +17538,28 @@ def fulfill_paid_order(order_id, source):
         return False
     try:
         return _fulfill_paid_order_inner(order_id, source)
+    except Exception:
+        # Perawatan pagi 17 Des 2026, skenario (f): worker melempar
+        # exception di tengah fulfill (bukan crash proses) dulu
+        # meninggalkan order placing_order tanpa thread yang jalan,
+        # baru dipulihkan reaper sesudah 1 jam. Tandai failed_api
+        # sekarang supaya sapuan kredit langsung mengadopsi trx MM
+        # yang mungkin sudah terbuat / mengkredit dompet pembeli.
+        # Hanya kalau status masih placing_order: status lain
+        # (done/preorder_waiting/delivery_failed) berarti inner
+        # sudah menyelesaikan transisinya sendiri.
+        try:
+            with DATA_LOCK:
+                _o = find_order(load_orders(), order_id)
+                if _o and _o.get("status") == "placing_order":
+                    _o["status"] = "failed_api"
+                    _o["api_error"] = ("fulfill worker exception, "
+                                       "sapuan kredit memulihkan")
+                    save_one_order(_o)
+        except Exception as _e:
+            log("fulfill %s exception + tandai failed_api gagal: %s"
+                % (order_id, _e))
+        raise
     finally:
         with _FULFILL_LOCK:
             FULFILL_IN_PROGRESS.discard(order_id)
