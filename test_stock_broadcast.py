@@ -107,7 +107,7 @@ check("empty: three Regular variants collapse to one name",
           ["GSuite Regular", "GSuite Regular 3 Hari",
            "GSuite Regular 7 Hari"], now=NOW))
 check("empty: three Regular + Hotmail collapse Regular only",
-      "GSuite Regular dan Hotmail/Outlook" in
+      "GSuite Regular 1, 3, dan 7 Hari dan Hotmail/Outlook" in
       b.format_stock_empty_broadcast(
           ["GSuite Regular", "GSuite Regular 3 Hari",
            "GSuite Regular 7 Hari", "Hotmail/Outlook"], now=NOW))
