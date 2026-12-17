@@ -69,8 +69,8 @@ check("menu: tombol TopNod DIHAPUS (Sendy 11 Des 2026 04:07 WIB: jasa ditutup to
       not any(text == "🎡 TopNod" for text, _, _ in _flat)
       and _rows[-1] == [("🎁 Giveaway", "giveaway", "primary")],
       repr(_rows))
-check("menu: baris pertama Order hijau",
-      _rows[0] == [("◈ Order", "order", "success")], repr(_rows[0]))
+check("menu: baris pertama Beli hijau",
+      _rows[0] == [("🛒 Beli", "order", "success")], repr(_rows[0]))
 
 # ---------- layar Order: GXP satu-satunya hijau, Hotmail biru ----------
 def _order_rows(hot_stock):
