@@ -157,20 +157,19 @@ check("L9 beranda EN: My Balance, Regular 1 DAY, Stock, Prices, /account",
       and "Regular from" in text_en and "/account" in text_en
       and "Saldo" not in text_en and "HARI" not in text_en, text_en)
 _rows_id = rows_of(b.main_menu_keyboard(ID_USER, products=_cat()))
-check("L10 menu ID: baris [Akun Saya | Bahasa / Language]",
+check("L10 menu ID: Akun Saya + Bahasa sudah pindah ke Setting Akun",
       [("👤 Akun Saya", "account"), ("🌐 Bahasa / Language", "language")]
-      in _rows_id, repr(_rows_id))
+      not in _rows_id, repr(_rows_id))
 _rows_en = rows_of(b.main_menu_keyboard(EN_USER, products=_cat()))
-check("L11 menu EN: My Balance, Subscription, [My Account | Language], Account Settings",
-      [("👤 My Account", "account"), ("🌐 Language", "language")] in _rows_en
+check("L11 menu EN: My Balance + Account Settings, Subscription pindah ke Order",
+      [("👤 My Account", "account"), ("🌐 Language", "language")] not in _rows_en
       and ("💰 My Balance", "saldo") in flat(b.main_menu_keyboard(EN_USER, products=_cat()))
-      and ("🔁 Subscription", "sub:list") in flat(b.main_menu_keyboard(EN_USER, products=_cat()))
+      and ("🔁 Subscription", "sub:list") not in flat(b.main_menu_keyboard(EN_USER, products=_cat()))
       and ("⚙️ Account Settings", "settings") in flat(b.main_menu_keyboard(EN_USER, products=_cat())),
       repr(_rows_en))
 check("L12 callback lama tidak berubah, hanya tambah language",
       [cb_ for _, cb_ in flat(b.main_menu_keyboard(ID_USER, products=_cat()))]
-      == ["order", "preorder_list", "saldo", "sub:list", "info", "account", "language",
-          "settings", "giveaway"])
+      == ["order", "saldo", "info", "settings", "giveaway"])
 
 # ---------- 4. layar Bahasa + callback pilih ----------
 tg_calls.clear()
