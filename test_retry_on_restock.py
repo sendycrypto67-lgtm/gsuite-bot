@@ -473,7 +473,7 @@ reset_c()
 set_prev_c({"regular_1d": 0, "regular_3d": 0, "regular_7d": 0, "hotmail": 0},
            raw_map={"regular_1d": 0, "regular_3d": 0, "regular_7d": 0,
                     "hotmail": 0})
-set_products_c({"regular_1d": 100, "regular_3d": 100, "regular_7d": 100,
+set_products_c({"regular_1d": 400, "regular_3d": 100, "regular_7d": 100,
                 "hotmail": 200},
                raw_map={"regular_1d": 500, "regular_3d": 500,
                         "regular_7d": 500, "hotmail": 275})
