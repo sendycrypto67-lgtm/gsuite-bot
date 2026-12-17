@@ -6927,8 +6927,16 @@ _PENDING_RESTOCK_BROADCAST = [False]
 # 07:28 WIB: "kebanyakan pada beli 1 hari"). Ambang melimpah 20 = patokan
 # "di bawah 20 berarti zonk" milik Sendy. Debounce sendiri 6 jam, timer
 # terpisah dari broadcast umum supaya yang satu tidak menelan yang lain.
-RESTOCK_1D_ABUNDANT_MIN = 20
+RESTOCK_1D_ABUNDANT_MIN = 300
 RESTOCK_1D_BROADCAST_DEBOUNCE = 21600
+# Patokan melimpah broadcast umum (Sendy 17 Des 2026): hanya kirim
+# kalau stok efektif 1/3/7 Hari minimal 300/100/100, sama seperti
+# broadcast manual. Stok ready tipis (15/14/14) tidak di-broadcast.
+RESTOCK_GENERAL_MIN_EFF_STOCK = {
+    "regular_1d": 300,
+    "regular_3d": 100,
+    "regular_7d": 100,
+}
 _LAST_RESTOCK_1D_BROADCAST_AT = [0]
 # Pending khusus 1 Hari, logika sama seperti pending umum: True berarti
 # stok 1 Hari sempat 0 sejak broadcast khusus terakhir. Bukti 10 Des 2026
@@ -7280,7 +7288,8 @@ def _sync_stock_once_inner(_first):
     # di dalam jendela debounce, kabarnya tidak hilang melainkan dikirim
     # begitu debounce lewat dan stok masih ready (lihat _PENDING_...).
     _all_buyable = all(
-        ((snap.get(pid) or {}).get("eff_stock") or 0) > 0
+        ((snap.get(pid) or {}).get("eff_stock") or 0)
+        >= RESTOCK_GENERAL_MIN_EFF_STOCK.get(pid, 1)
         for pid in _BROADCAST_READY_PRODUCTS)
     # Stok ready tapi antrean Pre-Order masih menunggu: itu bukan
     # ready untuk pembeli baru, broadcast ready ditahan (pending
