@@ -138,8 +138,8 @@ check("R5 Pre-Order tidak di beranda walau Regular 1 Hari stok 9",
       ("⏳ Pre-Order", "preorder_list") not in _btns, repr(_btns))
 _rows = [[(btn.get("text"), btn.get("callback_data"), btn.get("style"))
           for btn in row] for row in _kb["inline_keyboard"]]
-check("R6 di bawah Order sekarang Saldo Saya",
-      _rows[1] == [("💰 Saldo Saya", "saldo", "primary")],
+check("R6 di bawah Beli sekarang Saldo Saya berdampingan Info",
+      _rows[1] == [("💰 Saldo Saya", "saldo", "primary"), ("◈ Info", "info", "primary")],
       repr(_rows))
 install_stubs(_cat(s3=0))
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
@@ -268,7 +268,7 @@ edits.clear()
 cb("stock")
 check("R24 Refresh Stok dari Akun Saya: refresh lalu beranda tampil lagi",
       edits and edits[-1][1].startswith("Halo ")
-      and ("◈ Order", "order") in flat(edits[-1][2]),
+      and ("🛒 Beli", "order") in flat(edits[-1][2]),
       repr(edits[-1][1][:200] if edits else edits))
 
 # ---------- 8. S&K di dalam Info ----------
