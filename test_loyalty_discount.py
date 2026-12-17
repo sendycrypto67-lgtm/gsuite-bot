@@ -274,7 +274,7 @@ check("D19 layar pilih bayar: baris total coret + tombol saldo/QRIS 2328",
       any("✦ Total Produk: <s>Rp2.400</s> <b>Rp2.328</b> (🥉 Perunggu · Diskon Setia 3%)" in t
           for _, t, _, _ in sent)
       and any("Bayar pakai Saldo — Rp2.328" in t for _, t, _, _ in sent)
-      and any("QRIS Otomatis — Rp2.328" in t for _, t, _, _ in sent),
+      and any("QRIS 2 — Rp2.328" in t or "QRIS 1 — Rp2.328" in t for _, t, _, _ in sent),
       repr([t for _, t, _, _ in sent]))
 karuhun_bodies.clear()
 sent.clear()
