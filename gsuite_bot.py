@@ -203,8 +203,10 @@ KARUHUN_REMIND_AFTER = 600  # 10 menit (detik) setelah karuhun_created_at
 # (review 2 Des 2026): pilihan disimpan di file ini; .env tetap jadi
 # default kalau file tidak ada / isinya tidak valid.
 KARUHUN_PROVIDER_FILE = os.path.join(BASE_DIR, "karuhun_provider.json")
-KARUHUN_PROVIDER_CHOICES = ("shopee:shopee-1", "custom:dana-1")
-KARUHUN_PROVIDER_NAMES = {"shopee:shopee-1": "ShopeePay",
+KARUHUN_PROVIDER_CHOICES = ("shopee:panamun", "shopee:shopee-1",
+                            "custom:dana-1")
+KARUHUN_PROVIDER_NAMES = {"shopee:panamun": "ShopeePay Panamun",
+                          "shopee:shopee-1": "ShopeePay Bahan Garapan",
                           "custom:dana-1": "DANA"}
 # Penanda laporan mingguan/bulanan yang sudah dikirim (review 2 Des 2026).
 PERIOD_REPORT_FILE = os.path.join(BASE_DIR, "period_report_sent.json")
@@ -2752,10 +2754,16 @@ def karuhun_create_transaction(order):
     timeout, pengulangan tidak membuat transaksi Karuhun kedua
     (audit, temuan S4). Key berbeda tiap regen supaya regen benar-benar
     membuat QRIS baru."""
+    _provider = order.get("karuhun_provider")
+    if _provider not in KARUHUN_PROVIDER_CHOICES:
+        _provider = get_karuhun_provider()
+    # Pin provider ke order: QRIS yang sudah dibuat tetap milik
+    # merchant itu walau provider aktif global diganti sesudahnya
+    # (QRIS 1 Bahan Garapan dijeda, QRIS 2 Panamun aktif, 17 Des 2026).
+    order["karuhun_provider"] = _provider
     body = {
         "amount": order.get("manual_total") or order.get("sell_total") or 0,
-        # JANGAN ganti provider global di sini.
-        "provider": order.get("karuhun_provider") or get_karuhun_provider(),
+        "provider": _provider,
         "description": "Order %s" % order.get("order_id"),
     }
     regen_n = int(order.get("karuhun_regen_count") or 0)
@@ -5329,7 +5337,7 @@ def pay_with_balance(chat_id, order_id):
                          "atau bayar pakai QRIS seperti biasa." % (rp(bal), rp(charge)),
                          reply_markup=inline_keyboard([
                              [("💰 Top Up Saldo", "saldo", "success")],
-                             [("✦ Bayar pakai QRIS Otomatis", "pay:auto:%s" % order_id, "primary")],
+                             [("✦ Bayar pakai QRIS 2", "pay:auto:%s" % order_id, "primary")],
                              [("❌ Batalkan", "batalkan", "danger")],
                          ]))
             return False
@@ -5577,8 +5585,12 @@ def show_topup_qris(chat_id, topup):
         log("topup %s: pakai ulang transaksi live %s (QR gagal terkirim sebelumnya)"
             % (topup_id, token))
     else:
+        _topup_provider = topup.get("karuhun_provider")
+        if _topup_provider not in KARUHUN_PROVIDER_CHOICES:
+            _topup_provider = get_karuhun_provider()
         created = karuhun_create_transaction(
-            {"manual_total": amount, "order_id": topup_id})
+            {"manual_total": amount, "order_id": topup_id,
+             "karuhun_provider": _topup_provider})
         if not created.get("ok"):
             log("topup %s: karuhun create gagal: %s" % (topup_id, created.get("error")))
             topup["status"] = "awaiting_payment_choice"
@@ -5609,6 +5621,7 @@ def show_topup_qris(chat_id, topup):
             save_one_topup(topup)
             send_message(chat_id, "⚠️ QRIS top up sedang tidak bisa dibuat. Coba lagi sebentar lagi.")
             return False
+        topup["karuhun_provider"] = _topup_provider
         topup["karuhun_token"] = token
         topup["karuhun_amount"] = int(pay_amount)
         topup["karuhun_qris_string"] = qr_str
@@ -10415,6 +10428,13 @@ PHRASES_EN = {
     '⏳ Antri Pre-Order': '⏳ Pre-Order Queue',
     '✦ Pengaturan Akun': '✦ Account Settings',
     '✦ QRIS Otomatis —': '✦ Automatic QRIS —',
+    '✦ QRIS 1 —': '✦ QRIS 1 —',
+    '✦ QRIS 2 —': '✦ QRIS 2 —',
+    '(dijeda)': '(paused)',
+    '⏸ QRIS 1 dijeda sementara, belum bisa dipakai. Silakan pakai QRIS 2.': '⏸ QRIS 1 is temporarily paused and cannot be used yet. Please use QRIS 2.',
+    '⏸ QRIS 2 dijeda sementara, belum bisa dipakai. Silakan pakai QRIS 1.': '⏸ QRIS 2 is temporarily paused and cannot be used yet. Please use QRIS 1.',
+    '✦ Bayar pakai QRIS 2': '✦ Pay with QRIS 2',
+    '⚡ QRIS 2': '⚡ QRIS 2',
     '⭐ Tulis Testimoni': '⭐ Write a Testimonial',
     '🎁 Giveaway Harian': '🎁 Daily Giveaway',
     '💳 Pembayaran QRIS': '💳 QRIS Payment',
@@ -13404,9 +13424,9 @@ def show_admin_panel(chat_id):
         manual_status = "✅ aktif — jeda tiap hari 07:00–15:00 WIB"
     _prov_now = get_karuhun_provider()
     _prov_name = KARUHUN_PROVIDER_NAMES.get(_prov_now, _prov_now)
-    _prov_other = ("custom:dana-1" if _prov_now == "shopee:shopee-1"
-                   else "shopee:shopee-1")
-    _prov_other_name = KARUHUN_PROVIDER_NAMES.get(_prov_other, _prov_other)
+    _prov_rows = [[("🔄 Pindah ke %s" % KARUHUN_PROVIDER_NAMES.get(_sel, _sel),
+                    "karuhun_provider:" + _sel, "primary")]
+                  for _sel in KARUHUN_PROVIDER_CHOICES if _sel != _prov_now]
     text = ("🔧 Panel Admin\n"
             "\n"
             "Saldo reseller: %s (status %s)\n"
@@ -13437,7 +13457,7 @@ def show_admin_panel(chat_id):
         [("🗳 Buat Voting", "vote:new", "primary"),
          ("📊 Hasil Voting", "vote:results", "primary")],
         [("📢 Set Channel", "channel:set", "primary")],
-        [("🔄 Pindah ke %s" % _prov_other_name, "karuhun_provider:switch", "primary")],
+    ] + _prov_rows + [
         [("⏸ Jeda Regular 1H" if not paused.get("regular_1d") else "▶️ Jual Regular 1H", "pause:regular_1d"),
          ("⏸ Jeda Regular 3H" if not paused.get("regular_3d") else "▶️ Jual Regular 3H", "pause:regular_3d")],
         [("⏸ Jeda Regular 7H" if not paused.get("regular_7d") else "▶️ Jual Regular 7H", "pause:regular_7d"),
@@ -15508,14 +15528,32 @@ def show_payment_choice(chat_id, order, orders):
                         "\n"
                         "◈ QRIS Manual — %s\n"
                         "Lebih murah, kirim screenshot bukti bayar, admin konfirmasi dulu baru akun dibuat." % rp(manual_total))
-    if is_dynamic_enabled():
-        auto_block = ("✦ QRIS Otomatis — %s\n"
-                      "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti." % rp(pay_total))
-        auto_row = [("✦ QRIS Otomatis — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")]
+    # QRIS 1 = Bahan Garapan, QRIS 2 = Panamun (Sendy, 17 Des 2026).
+    # Yang aktif mengikuti provider global: sekarang Panamun, jadi
+    # QRIS 1 tampil memudar (coret + tombol polos tanpa warna) dan
+    # dijeda, QRIS 2 hijau aktif. Kalau provider global dikembalikan
+    # ke Bahan Garapan, giliran QRIS 2 yang memudar/dijeda.
+    _active_provider = get_karuhun_provider()
+    _qris1_active = (_active_provider == "shopee:shopee-1"
+                     and is_dynamic_enabled())
+    _qris2_active = (not _qris1_active and is_dynamic_enabled())
+    if _qris1_active:
+        qris1_block = ("✦ QRIS 1 — %s\n"
+                       "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti." % rp(pay_total))
+        qris1_row = [("✦ QRIS 1 — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")]
     else:
-        auto_block = ("✦ QRIS Otomatis — %s (dijeda)\n"
-                      "Saat ini dijeda, belum bisa dipakai." % rp(pay_total))
-        auto_row = [("✦ QRIS Otomatis — %s (dijeda)" % rp(pay_total), "pay:auto_paused:%s" % order_id, "primary")]
+        qris1_block = ("<s>✦ QRIS 1 — %s (dijeda)\n"
+                       "Saat ini dijeda, belum bisa dipakai.</s>" % rp(pay_total))
+        qris1_row = [("✦ QRIS 1 — %s (dijeda)" % rp(pay_total), "pay:qris1_paused:%s" % order_id)]
+    if _qris2_active:
+        qris2_block = ("\n\n✦ QRIS 2 — %s\n"
+                       "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti." % rp(pay_total))
+        qris2_row = [("✦ QRIS 2 — %s" % rp(pay_total), "pay:auto:%s" % order_id, "success")]
+    else:
+        qris2_block = ("\n\n<s>✦ QRIS 2 — %s (dijeda)\n"
+                       "Saat ini dijeda, belum bisa dipakai.</s>" % rp(pay_total))
+        qris2_row = [("✦ QRIS 2 — %s (dijeda)" % rp(pay_total), "pay:qris2_paused:%s" % order_id)]
+    auto_block = qris1_block + qris2_block
     # Bayar pakai saldo SELALU tampil (Sendy, 6 Des 2026 03:27 WIB,
     # preview disetujui): saldo cukup -> teks saldo + tombol hijau
     # "Bayar pakai Saldo" PALING ATAS, di atas QRIS Otomatis; saldo
@@ -15561,9 +15599,10 @@ def show_payment_choice(chat_id, order, orders):
     rows = []
     if balance_row:
         rows.append(balance_row)
-    rows.append(auto_row)
     if topup_row:
         rows.append(topup_row)
+    rows.append(qris1_row)
+    rows.append(qris2_row)
     if MANUAL_QRIS_ENABLED and not is_manual_qris_paused():
         rows.append([("◈ QRIS Manual — %s" % rp(manual_total), "pay:manual:%s" % order_id, "primary")])
     if PAY2328_ENABLED:
@@ -16386,7 +16425,7 @@ def show_crypto_choices(chat_id, order, orders):
                      "Total pesanan sekitar $%.2f, di bawah minimal deposit "
                      "jaringan crypto. Naikkan jumlah akun atau pakai QRIS." % amount_usd,
                      reply_markup=inline_keyboard([
-                         [("⚡ QRIS Otomatis", "pay:auto:%s" % order_id, "success")],
+                         [("⚡ QRIS 2", "pay:auto:%s" % order_id, "success")],
                          [("💳 QRIS Manual", "pay:manual:%s" % order_id, "primary")],
                          [("❌ Batalkan", "batalkan", "danger")],
                      ]))
@@ -17639,8 +17678,13 @@ def _fulfill_paid_order_inner(order_id, source):
         _buyer = order.get("buyer_username")
         _buyer_label = ("@" + _buyer) if _buyer else str(order.get("buyer_chat_id") or "-")
         if source == "karuhun":
-            _prov = (get_karuhun_provider() or "").lower()
-            if _prov.startswith("shopee"):
+            _prov = (order.get("karuhun_provider")
+                     or get_karuhun_provider() or "").lower()
+            if _prov == "shopee:panamun":
+                _via = "Karuhun (QRIS 2 Panamun)"
+            elif _prov == "shopee:shopee-1":
+                _via = "Karuhun (QRIS 1 Bahan Garapan)"
+            elif _prov.startswith("shopee"):
                 _via = "Karuhun (ShopeePay)"
             elif _prov.startswith("gopay"):
                 _via = "Karuhun (GoPay)"
@@ -18902,13 +18946,21 @@ def handle_callback(query):
         send_message(chat_id, note)
         show_admin_panel(chat_id)
         return
-    if data == "karuhun_provider:switch":
+    if data.startswith("karuhun_provider:"):
         if not _is_admin_callback(query):
             send_message(chat_id, "Hanya admin yang bisa ganti provider Karuhun.")
             return
         _cur = get_karuhun_provider()
-        _new = ("custom:dana-1" if _cur == "shopee:shopee-1"
-                else "shopee:shopee-1")
+        _sel = data.split(":", 1)[1]
+        if _sel == "switch":
+            _idx = (KARUHUN_PROVIDER_CHOICES.index(_cur)
+                    if _cur in KARUHUN_PROVIDER_CHOICES else -1)
+            _new = KARUHUN_PROVIDER_CHOICES[(_idx + 1) % len(KARUHUN_PROVIDER_CHOICES)]
+        elif _sel in KARUHUN_PROVIDER_CHOICES:
+            _new = _sel
+        else:
+            send_message(chat_id, "Provider Karuhun tidak dikenal.")
+            return
         if set_karuhun_provider(_new):
             send_message(chat_id,
                          "Provider Karuhun diganti: %s → %s. "
@@ -19342,7 +19394,8 @@ def handle_callback(query):
         else:
             send_message(chat_id, "Siap, tetap tunggu %s. Pesananmu tetap antre, bot kabari begitu akun dikirim." % (_keep_domain or "domain pilihanmu"))
         return
-    if data.startswith("pay:auto_paused:"):
+    if data.startswith(("pay:qris1_paused:", "pay:qris2_paused:",
+                        "pay:auto_paused:")):
         # Sendy 1 Des 2026: tombol QRIS Otomatis tetap tampil walau
         # dinamis mati, tapi tidak bisa dipakai. Ketuk -> beri tahu
         # dijeda, pesanan tetap menunggu pilih cara bayar.
@@ -19354,7 +19407,12 @@ def handle_callback(query):
         if order.get("status") != "awaiting_payment_choice":
             send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
             return
-        send_message(chat_id, "⏸ QRIS Otomatis dijeda sementara, belum bisa dipakai. Silakan pakai QRIS Manual.")
+        if data.startswith("pay:qris1_paused:"):
+            send_message(chat_id, "⏸ QRIS 1 dijeda sementara, belum bisa dipakai. Silakan pakai QRIS 2.")
+        elif data.startswith("pay:qris2_paused:"):
+            send_message(chat_id, "⏸ QRIS 2 dijeda sementara, belum bisa dipakai. Silakan pakai QRIS 1.")
+        else:
+            send_message(chat_id, "⏸ QRIS Otomatis dijeda sementara, belum bisa dipakai. Silakan pakai QRIS Manual.")
         return
     if data.startswith("pay:auto:"):
         order_id = data.split(":", 2)[2]
@@ -19383,6 +19441,7 @@ def handle_callback(query):
                     return
                 send_message(chat_id, "Pesanan ini sudah tidak bisa dipilih cara bayarnya.")
                 return
+            order["karuhun_provider"] = get_karuhun_provider()
             if show_dynamic_qris(chat_id, order, orders):
                 return
             # Kalau order dibatalkan karena stok habis (Pengaman
@@ -19446,6 +19505,7 @@ def handle_callback(query):
             # regen tidak pernah jalan (qris_faded masih True dari
             # QRIS lama yang kedaluwarsa, perawatan 16 Des 2026).
             order["qris_faded"] = False
+            order["karuhun_provider"] = get_karuhun_provider()
             save_orders(orders)
             if show_dynamic_qris(chat_id, order, orders):
                 return
