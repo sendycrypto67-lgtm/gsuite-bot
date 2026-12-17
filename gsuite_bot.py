@@ -1370,9 +1370,10 @@ def main_menu_keyboard(chat_id=None, products=None):
     # bawah. Beranda tinggal Order, Saldo Saya, Info, Setting
     # Akun, Giveaway.
     # Beranda dirapikan lagi (Sendy 17 Des 2026 sore, preview
-    # disetujui): tombol Order jadi 🛒 Beli (EN: 🛒 Buy), Info
-    # berdampingan di kanan Saldo Saya. Setting Akun dan Giveaway
-    # tetap satu baris penuh masing-masing.
+    # disetujui): tombol Order jadi ⚡ Beli (EN: ⚡ Buy; emoji
+    # keranjang 🛒 tenggelam di tombol hijau, diganti ⚡ yang
+    # kontras), Info berdampingan di kanan Saldo Saya. Setting
+    # Akun dan Giveaway tetap satu baris penuh masing-masing.
     rows = [
         [(t(chat_id, "menu_order"), "order", "success")],
         [(t(chat_id, "menu_balance"), "saldo", "primary"),
@@ -9871,7 +9872,7 @@ def save_pref(chat_id, key, value):
 
 STRINGS = {
     "id": {
-        "menu_order": "🛒 Beli",
+        "menu_order": "⚡ Beli",
         "menu_preorder": "⏳ Pre-Order",
         "menu_balance": "💰 Saldo Saya",
         "menu_subscription": "🔁 Langganan",
@@ -9901,7 +9902,7 @@ STRINGS = {
         "you": "Kamu",
     },
     "en": {
-        "menu_order": "🛒 Buy",
+        "menu_order": "⚡ Buy",
         "menu_preorder": "⏳ Pre-Order",
         "menu_balance": "💰 My Balance",
         "menu_subscription": "🔁 Subscription",
