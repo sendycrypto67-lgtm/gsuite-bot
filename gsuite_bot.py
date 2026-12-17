@@ -1830,7 +1830,11 @@ def get_products(force=False):
     # bisa dibeli order biasa.
     balance = load_balance_snapshot()
     if balance is not None:
-        balance = max(0, int(balance) - po_committed_modal())
+        # Kunci cadangan dompet sementara (18 Des 2026): stok tampil
+        # juga dikurangi cadangan dompet supaya pembeli QRIS tidak
+        # melihat stok yang modalnya sudah dikunci untuk dompet.
+        balance = max(0, int(balance) - po_committed_modal()
+                      - _wallet_reserve_lock_modal())
         for p in products:
             p["stock"] = effective_stock(p, balance)
     # Peringatan harga jual vs modal live (audit 2 Des 2026, S22):
@@ -5537,6 +5541,15 @@ def create_topup(chat_id, username, amount):
     if amount not in TOPUP_AMOUNTS:
         send_message(chat_id, "Nominal top up yang tersedia: %s." % (
             ", ".join(rp(a) for a in TOPUP_AMOUNTS)))
+        return False
+    # Kunci cadangan dompet sementara (Sendy, 18 Des 2026 06:27 WIB):
+    # top-up dompet baru juga distop selama kunci aktif, karena top-up
+    # baru menambah kewajiban dompet yang modal suppliernya tidak bisa
+    # diisi ulang selama top-up supplier ditutup. Top-up yang sudah
+    # awaiting_karuhun sebelum kunci aktif tetap boleh dibayar dan
+    # dikredit seperti biasa (poll/credit tidak diblokir di sini).
+    if _wallet_reserve_lock_modal() > 0:
+        send_message(chat_id, "Top up sedang tidak bisa dipakai. Coba lagi nanti.")
         return False
     if not KARUHUN_ENABLED:
         send_message(chat_id, "Top up sedang tidak bisa dipakai. Coba lagi nanti.")
@@ -13717,6 +13730,33 @@ def _wallet_reserve_required_entries(entries):
                for cid, bal in entries)
 
 
+# Kunci cadangan dompet SEMENTARA (Sendy, 18 Des 2026 06:25 WIB):
+# top-up supplier ditutup (mungkin perbaikan), jadi order QRIS baru
+# tidak boleh memakai saldo yang dicadangkan untuk dompet pembeli.
+# Toggle lewat file flag supaya bisa dilepas tanpa restart begitu
+# top-up buka lagi: hapus file ini, kunci langsung lepas.
+# Pembayaran pakai dompet, sapuan PO, giveaway, dan langganan TIDAK
+# dikunci (mereka memang berhak memakai cadangan).
+WALLET_RESERVE_LOCK_FLAG = os.path.join(BASE_DIR,
+                                        "wallet_reserve_lock.flag")
+WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER = 1500
+
+
+def _wallet_reserve_lock_modal():
+    """Modal (Rp) yang dikunci untuk dompet pembeli + buffer giveaway
+    harian (10 Regular 1 Hari). 0 kalau flag tidak ada (kunci lepas).
+    Cadangan PO TIDAK termasuk di sini: pemanggil sudah menguranginya
+    lewat po_committed_modal() sendiri."""
+    if not os.path.exists(WALLET_RESERVE_LOCK_FLAG):
+        return 0
+    bals = _load_balances().get("users") or {}
+    entries = [(cid, int((rec or {}).get("balance") or 0))
+               for cid, rec in bals.items()]
+    entries = [(cid, bal) for cid, bal in entries if bal > 0]
+    return (_wallet_reserve_required_entries(entries)
+            + WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER)
+
+
 def wallet_reserve_summary():
     """Ringkasan cadangan dompet: jumlah pengguna bersaldo, total dompet,
     saldo wajib, saldo reseller (live, fallback snapshot), cukup/kurang.
@@ -15691,6 +15731,36 @@ def show_dynamic_qris(chat_id, order, orders):
     product_id = order.get("product")
     quantity = order.get("quantity") or 0
     product_name = order.get("product_name") or "GSuite"
+    # Kunci cadangan dompet SEMENTARA (Sendy, 18 Des 2026 06:25 WIB):
+    # top-up supplier ditutup, pembayaran QRIS (PO maupun biasa) tidak
+    # boleh memakai saldo yang dicadangkan untuk dompet pembeli.
+    # Pembayaran pakai dompet tetap boleh (jalur lain, tidak lewat
+    # sini). Saldo bebas = saldo live - cadangan PO (order ini tidak
+    # dihitung) - cadangan dompet. Fail-closed kalau saldo live tidak
+    # bisa dibaca. Penanda _reserve_lock_blocked hanya di memori:
+    # pemanggil membuangnya dan diam (pesan batas sudah terkirim di
+    # sini), penanda tidak pernah ikut tersimpan.
+    _lock_modal = _wallet_reserve_lock_modal()
+    if _lock_modal > 0:
+        _acc = mm_get_account()
+        if not _acc.get("ok"):
+            send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.")
+            order["status"] = "awaiting_payment_choice"
+            save_orders(orders)
+            order["_reserve_lock_blocked"] = True
+            return False
+        _live = ((_acc.get("json") or {}).get("data") or {}).get("balance") or 0
+        _free = (int(_live)
+                 - po_committed_modal(exclude_order_id=order_id)
+                 - _lock_modal)
+        _modal_total = int(order.get("modal_total") or 0) or (
+            (MODAL_PER_ACCOUNT.get(product_id) or 0) * quantity)
+        if _free < _modal_total:
+            send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya")
+            order["status"] = "awaiting_payment_choice"
+            save_orders(orders)
+            order["_reserve_lock_blocked"] = True
+            return False
     products = get_products(force=True)
     product = find_product(products, product_id) if products else None
     if not product:
@@ -16853,7 +16923,10 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         pass  # PO: lanjut tanpa cek saldo reseller
     elif acc.get("ok"):
         balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
-        if balance - po_committed_modal() < modal_total:
+        # Kunci cadangan dompet sementara (18 Des 2026): saldo bebas
+        # order QRIS baru = saldo - cadangan PO - cadangan dompet.
+        _lock_modal = _wallet_reserve_lock_modal()
+        if balance - po_committed_modal() - _lock_modal < modal_total:
             # Sendy 1 Des 2026: jangan sebut angka (tidak konsisten
             # dengan saldo live MM); cukup kalimat ini.
             send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya",
@@ -16866,10 +16939,12 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
                 last = _balance_notify_at.get(key) or 0
                 if now - last >= BALANCE_NOTIFY_COOLDOWN:
                     _balance_notify_at[key] = now
-                    send_message(ADMIN_CHAT_ID, "⛔ Pembeli (chat %s) mau order %s - %s akun, tapi saldo reseller kurang: %s, butuh %s.\n"
+                    send_message(ADMIN_CHAT_ID, "⛔ Pembeli (chat %s) mau order %s - %s akun, tapi saldo reseller kurang: %s, butuh %s.%s\n"
                                  "Topup dulu di portal, baru pembeli bisa order." % (
                                      chat_id, product.get("name"), quantity,
-                                     rp(balance), rp(modal_total)))
+                                     rp(balance), rp(modal_total),
+                                     (" (kunci cadangan dompet %s aktif)"
+                                      % rp(_lock_modal)) if _lock_modal else ""))
             return
     else:
         err = ((acc.get("json") or {}).get("error") or {})
@@ -19497,6 +19572,11 @@ def handle_callback(query):
             order["karuhun_provider"] = get_karuhun_provider()
             if show_dynamic_qris(chat_id, order, orders):
                 return
+            # Kunci cadangan dompet (18 Des 2026): pesan batas sudah
+            # terkirim di show_dynamic_qris, buang penanda memori dan
+            # diam, jangan kirim pesan generik QRIS tidak bisa dipakai.
+            if order.pop("_reserve_lock_blocked", None):
+                return
             # Kalau order dibatalkan karena stok habis (Pengaman
             # Maintenance di show_dynamic_qris: popup + layar order
             # Habis + Pre-Order), jangan kirim pesan generik lagi
@@ -19561,6 +19641,10 @@ def handle_callback(query):
             order["karuhun_provider"] = get_karuhun_provider()
             save_orders(orders)
             if show_dynamic_qris(chat_id, order, orders):
+                return
+            # Kunci cadangan dompet (18 Des 2026): pesan batas sudah
+            # terkirim, buang penanda memori dan diam.
+            if order.pop("_reserve_lock_blocked", None):
                 return
             # Kalau order dibatalkan karena stok habis (Pengaman
             # Maintenance di show_dynamic_qris: popup + layar order
