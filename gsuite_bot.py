@@ -9485,13 +9485,27 @@ def po_regular_resume_once():
         # supaya tidak mengantrekan melebihi stok.
         _committed_this_sweep = 0
         _committed_units = {}
+        # Komitmen per tipe (perawatan 18 Des 2026): restock terbagi
+        # Urut 300 + Acak 300 dulu hanya mengantrekan sisi Urut,
+        # karena komitmen total produk dikurangkan dari stok efektif
+        # tipe pertama terus-menerus dan sapuan tidak pernah pindah
+        # ke Acak yang masih penuh. Sekarang komitmen dilacak per
+        # tipe; total produk tetap dibatasi katalog di bawah.
+        # Order terkomitmen yang tipenya belum konkret (otomatis)
+        # dihitung ke kedua tipe: belum tahu pool mana yang dipakai.
+        _committed_tipe = {}
         for _o2 in orders:
             if (_o2.get("status") in ("awaiting_admin", "placing_order")
                     and _o2.get("auto_paid")):
                 _pid2 = _o2.get("product")
+                _q2 = int(_o2.get("quantity") or 0)
                 _committed_units[_pid2] = (
-                    _committed_units.get(_pid2, 0)
-                    + int(_o2.get("quantity") or 0))
+                    _committed_units.get(_pid2, 0) + _q2)
+                _t2 = _o2.get("tipe")
+                for _tt in ((_t2,) if _t2 in ("urut", "acak")
+                            else ("urut", "acak")):
+                    _committed_tipe[(_pid2, _tt)] = (
+                        _committed_tipe.get((_pid2, _tt), 0) + _q2)
         for o in candidates:
             _key = o.get("product")
             product = find_product(products, o.get("product"))
@@ -9522,7 +9536,10 @@ def po_regular_resume_once():
                 _maybe_warn_po_domain_restock(o, product, _free)
                 continue
             _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
-            _po_tipe, _sw = _resolve_tipe(product, qty, _sel, _free)
+            _po_tipe, _sw = _resolve_tipe(
+                product, qty, _sel, _free,
+                committed={t: _committed_tipe.get((_key, t), 0)
+                           for t in ("urut", "acak")})
             _is_retest = False
             if _po_tipe is None:
                 # 7 Des 2026 (Sendy: matikan probe cron): kedua tipe
@@ -9541,7 +9558,16 @@ def po_regular_resume_once():
                                        ignore_ceiling=True)
             else:
                 _eff = effective_stock(product, _free, _po_tipe)
-            if _eff - _committed_units.get(_key, 0) < qty:
+            # Sisi tipe yang dipilih harus masih muat sesudah komitmen
+            # tipe itu, dan total terkomitmen produk tidak boleh
+            # melebihi katalog (tanpa batas belajar, stok efektif
+            # tiap tipe sama dengan total katalog, jadi tanpa batas
+            # total ini sapuan bisa mengantrekan katalog dua kali).
+            _catalog = _safe_int(product.get("raw_stock"), None)
+            if _catalog is None:
+                _catalog = _safe_int(product.get("stock"), 0)
+            if (_eff - _committed_tipe.get((_key, _po_tipe), 0) < qty
+                    or _committed_units.get(_key, 0) + qty > _catalog):
                 continue
             _need = int(o.get("modal_total") or 0)
             if _free < _need:
@@ -9586,6 +9612,8 @@ def po_regular_resume_once():
                 fresh = _f2
             if _queue_fulfill(fresh["order_id"], "po_sweep"):
                 _committed_units[_key] = _committed_units.get(_key, 0) + qty
+                _committed_tipe[(_key, _po_tipe)] = (
+                    _committed_tipe.get((_key, _po_tipe), 0) + qty)
                 _committed_this_sweep += _need
                 # po_retest_at sudah dicatat saat klaim di atas, jangan
                 # tulis lagi di sini (race versi dengan worker).
@@ -14978,7 +15006,8 @@ TIPE_SWITCH_LINES = {
 # _convert_paid_to_po (di bawah, bagian PO Regular).
 
 
-def _resolve_tipe(product, qty, selected, balance=None, strict=False):
+def _resolve_tipe(product, qty, selected, balance=None, strict=False,
+                  committed=None):
     """Pilih tipe konkret untuk order Regular (Tipe Otomatis, Sendy
     6 Des 2026). selected: 'otomatis' | 'urut' | 'acak' (pilihan
     pembeli). Balik (tipe, switched_from): tipe = 'urut'/'acak'
@@ -14993,7 +15022,12 @@ def _resolve_tipe(product, qty, selected, balance=None, strict=False):
     strict=True (gerbang bayar): satu tipe tanpa batas belajar hanya
     dianggap punya setengah total katalog (kunci campuran, Sendy
     6 Des 2026). Sapuan PO dan fulfill TIDAK strict: mereka yang
-    membuktikan stok lewat percobaan create ke supplier."""
+    membuktikan stok lewat percobaan create ke supplier.
+    committed (sapuan PO, 18 Des 2026): dict tipe -> unit yang sudah
+    dijanjikan ke order terantre/terklaim putaran ini. Stok efektif
+    satu tipe dikurangi komitmen tipe itu saja, supaya restock yang
+    terbagi Urut+Acak (mis. 300+300) tidak berhenti di sisi pertama
+    sementara sisi satunya masih penuh."""
     if product is None:
         if selected == "acak":
             return "acak", None
@@ -15001,7 +15035,9 @@ def _resolve_tipe(product, qty, selected, balance=None, strict=False):
 
     def _enough(t):
         try:
-            return effective_stock(product, balance, t, strict=strict) >= qty
+            _used = int((committed or {}).get(t) or 0)
+            return (effective_stock(product, balance, t, strict=strict)
+                    - _used) >= qty
         except Exception:
             return False
 
