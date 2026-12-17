@@ -114,7 +114,7 @@ check("empty: three Regular variants collapse to one name",
           ["GSuite Regular", "GSuite Regular 3 Hari",
            "GSuite Regular 7 Hari"], now=NOW))
 check("empty: three Regular + Hotmail joined with dan",
-      "GSuite Regular dan Hotmail/Outlook" in b.format_stock_empty_broadcast(
+      "GSuite Regular 1, 3, dan 7 Hari dan Hotmail/Outlook" in b.format_stock_empty_broadcast(
           ["GSuite Regular", "GSuite Regular 3 Hari",
            "GSuite Regular 7 Hari", "Hotmail/Outlook"], now=NOW))
 check("empty: three names joined with commas + dan",
@@ -152,6 +152,19 @@ check("ready: no stock numbers or prices in rendered text",
 check("ready: two products joined with dan",
       "GSuite Regular dan Hotmail/Outlook" in b.format_stock_ready_broadcast(
           [], ["GSuite Regular", "Hotmail/Outlook"], now=NOW))
+# Sendy 17 Des 2026 sore (preview disetujui): kalau 1, 3, dan 7 Hari
+# ready semua, nama produk disebut spesifik, bukan ringkasan
+# "GSuite Regular" saja.
+_all_regular = ["GSuite Regular", "GSuite Regular 3 Hari",
+                "GSuite Regular 7 Hari"]
+check("ready: 1/3/7 Hari ready semua disebut spesifik",
+      "GSuite Regular 1, 3, dan 7 Hari" in b.format_stock_ready_broadcast(
+          [], _all_regular, now=NOW),
+      repr(b.format_stock_ready_broadcast([], _all_regular, now=NOW)))
+check("ready EN: 1/3/7 Days disebut spesifik",
+      b._en_stock_names(_all_regular)
+      == "GSuite Regular 1, 3, and 7 Days",
+      repr(b._en_stock_names(_all_regular)))
 check("ready: different day renders a different template",
       b.format_stock_ready_broadcast([], ["GSuite Regular"], now=NOW)
       != b.format_stock_ready_broadcast(
