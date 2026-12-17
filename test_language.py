@@ -126,7 +126,7 @@ check("L4 prefs lain tidak rusak saat simpan bahasa",
 
 # ---------- 2. kamus kunci ----------
 check("L5 kunci hilang di EN jatuh ke ID, tidak crash, bukan kunci mentah",
-      b.t(EN_USER, "menu_order") == "◈ Order")
+      b.t(EN_USER, "menu_order") == "🛒 Buy")
 _saved = b.STRINGS["en"].pop("menu_balance")
 try:
     check("L5b kunci EN dihapus -> jatuh ke teks ID",
