@@ -31,6 +31,8 @@ for _pf in (_PIN_REF,):
     except Exception:
         pass
 b.REFERRALS_FILE = _PIN_REF
+b.KARUHUN_PROVIDER_FILE = "/tmp/test_bayar_saldo_provider.json"
+b.set_karuhun_provider("shopee:panamun")
 
 PASS = []
 FAIL = []
@@ -102,10 +104,10 @@ check("A1 cukup: teks saldo + tombol saldo tampil",
       and "💰 Bayar pakai Saldo — Rp2.400 (langsung diproses, tanpa QRIS)" in text,
       text)
 check("A2 cukup: blok saldo SEBELUM blok QRIS di teks",
-      text.index("💰 Saldo kamu") < text.index("✦ QRIS Otomatis"), text)
+      text.index("💰 Saldo kamu") < text.index("QRIS 1"), text)
 check("A3 cukup: tombol saldo hijau PALING ATAS sebelum QRIS",
       btns[0] == ("💰 Bayar pakai Saldo — Rp2.400", "pay:balance:GSB-TEST-1", "success")
-      and btns[1][0].startswith("✦ QRIS Otomatis"),
+      and btns[1][0].startswith("✦ QRIS 1"),
       repr(btns))
 check("A4 cukup: tidak ada tombol Top Up Saldo",
       not any(t == "💰 Top Up Saldo" for t, _, _ in btns), repr(btns))
@@ -118,7 +120,10 @@ check("A5 cukup: teks persis seperti preview",
                "💰 Saldo kamu: Rp5.000\n"
                "💰 Bayar pakai Saldo — Rp2.400 (langsung diproses, tanpa QRIS)\n"
                "\n"
-               "✦ QRIS Otomatis — Rp2.400\n"
+               "<s>✦ QRIS 1 — Rp2.400 (dijeda)\n"
+               "Saat ini dijeda, belum bisa dipakai.</s>\n"
+               "\n"
+               "✦ QRIS 2 — Rp2.400\n"
                "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti."),
       repr(text))
 
@@ -130,15 +135,16 @@ check("B1 kurang: teks saldo + kekurangan tampil",
       and "Saldo kurang Rp1.400 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS." in text,
       text)
 check("B2 kurang: blok saldo SEBELUM blok QRIS di teks",
-      text.index("💰 Saldo kamu") < text.index("✦ QRIS Otomatis"), text)
+      text.index("💰 Saldo kamu") < text.index("QRIS 1"), text)
 check("B3 kurang: tombol Bayar pakai Saldo TIDAK ada",
       not any(cb == "pay:balance:GSB-TEST-1" for _, cb, _ in btns),
       repr(btns))
 check("B4 kurang: tombol Top Up Saldo biru, callback saldo",
       ("💰 Top Up Saldo", "saldo", "primary") in btns, repr(btns))
 check("B5 kurang: urutan tombol QRIS dulu, baru Top Up, lalu Batalkan",
-      [t for t, _, _ in btns] == ["✦ QRIS Otomatis — Rp2.400",
-                                  "💰 Top Up Saldo", "❌ Batalkan"],
+      [t for t, _, _ in btns] == ["💰 Top Up Saldo",
+                                  "✦ QRIS 1 — Rp2.400 (dijeda)",
+                                  "✦ QRIS 2 — Rp2.400", "❌ Batalkan"],
       repr(btns))
 check("B6 kurang: teks persis seperti preview",
       text == ("✦ Pilih Cara Bayar\n"
@@ -149,7 +155,10 @@ check("B6 kurang: teks persis seperti preview",
                "💰 Saldo kamu: Rp1.000\n"
                "Saldo kurang Rp1.400 untuk bayar pakai saldo. Top up dulu, atau bayar QRIS.\n"
                "\n"
-               "✦ QRIS Otomatis — Rp2.400\n"
+               "<s>✦ QRIS 1 — Rp2.400 (dijeda)\n"
+               "Saat ini dijeda, belum bisa dipakai.</s>\n"
+               "\n"
+               "✦ QRIS 2 — Rp2.400\n"
                "Bayar sekali, akun langsung dibuat otomatis setelah bayar, tanpa kirim bukti."),
       repr(text))
 
@@ -183,15 +192,16 @@ text, kb = show(5000, manual=True)
 btns = buttons(kb)
 check("E1 cukup + Manual nyala: baris Manual tetap ada setelah QRIS",
       ("◈ QRIS Manual — Rp2.400", "pay:manual:GSB-TEST-1", "primary") in btns
-      and [t for t, _, _ in btns].index("◈ QRIS Manual — Rp2.400") == 2,
+      and [t for t, _, _ in btns].index("◈ QRIS Manual — Rp2.400") == 3,
       repr(btns))
 check("E2 cukup + Manual nyala: teks Manual tetap ada",
       "◈ QRIS Manual — Rp2.400" in text and "Lebih murah" in text, text)
 text, kb = show(1000, manual=True, crypto=True)
 btns = buttons(kb)
 check("E3 kurang + Manual + Crypto: semua baris tetap ada, urutan QRIS, Top Up, Manual, Crypto, Batalkan",
-      [t for t, _, _ in btns] == ["✦ QRIS Otomatis — Rp2.400",
-                                  "💰 Top Up Saldo",
+      [t for t, _, _ in btns] == ["💰 Top Up Saldo",
+                                  "✦ QRIS 1 — Rp2.400 (dijeda)",
+                                  "✦ QRIS 2 — Rp2.400",
                                   "◈ QRIS Manual — Rp2.400",
                                   "🪙 Crypto USDT/USDC",
                                   "❌ Batalkan"],
@@ -202,7 +212,8 @@ text, kb = show(5000, dynamic=False)
 btns = buttons(kb)
 check("E5 cukup + QRIS dijeda: tombol saldo tetap paling atas, QRIS (dijeda) biru di bawahnya",
       btns[0] == ("💰 Bayar pakai Saldo — Rp2.400", "pay:balance:GSB-TEST-1", "success")
-      and btns[1] == ("✦ QRIS Otomatis — Rp2.400 (dijeda)", "pay:auto_paused:GSB-TEST-1", "primary"),
+      and btns[1] == ("✦ QRIS 1 — Rp2.400 (dijeda)", "pay:qris1_paused:GSB-TEST-1", None)
+      and btns[2] == ("✦ QRIS 2 — Rp2.400 (dijeda)", "pay:qris2_paused:GSB-TEST-1", None),
       repr(btns))
 check("E6 cukup: Batalkan tetap terakhir dan merah",
       btns[-1] == ("❌ Batalkan", "batalkan", "danger"), repr(btns))
