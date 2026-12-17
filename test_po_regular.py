@@ -665,7 +665,7 @@ for _row in (b.main_menu_keyboard(NEW, products=b.get_products()) or {}).get("in
     _main_rows.append([(_btn.get("text"), _btn.get("callback_data"))
                        for _btn in _row])
 check("J8 menu utama: Pre-Order pindah ke menu Order, di bawah Order Saldo Saya",
-      _main_rows[0] == [("🛒 Beli", "order")]
+      _main_rows[0] == [("⚡ Beli", "order")]
       and _main_rows[1] == [("💰 Saldo Saya", "saldo"), ("◈ Info", "info")],
       repr(_main_rows))
 check("J8a menu utama: Pre-Order tidak lagi di beranda",
