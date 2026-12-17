@@ -268,7 +268,7 @@ edits.clear()
 cb("stock")
 check("R24 Refresh Stok dari Akun Saya: refresh lalu beranda tampil lagi",
       edits and edits[-1][1].startswith("Halo ")
-      and ("🛒 Beli", "order") in flat(edits[-1][2]),
+      and ("⚡ Beli", "order") in flat(edits[-1][2]),
       repr(edits[-1][1][:200] if edits else edits))
 
 # ---------- 8. S&K di dalam Info ----------
