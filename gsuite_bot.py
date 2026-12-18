@@ -9236,10 +9236,21 @@ def paid_waiting_resume_once():
         # PO yang diklaim sapuan sudah antre di worker; jangan
         # antrekan ulang dengan source lama (audit 14 Des 2026:
         # _queue_fulfill merutekannya kembali ke antrean PO).
-        if o.get("po_regular") or o.get("fulfill_queued"):
+        # Perawatan 19 Des 2026, skenario (f): PO terklaim yang
+        # TIDAK antre (fulfill_queued False) berarti crash/restart
+        # di antara klaim sapuan dan worker jalan, atau antrean
+        # gagal masuk. Dulu order itu nyangkut awaiting_admin
+        # selamanya: sapuan PO hanya mengambil preorder_waiting
+        # dan jalur ini melewati po_regular. Antrekan ulang dengan
+        # source po_sweep (prioritas PO, bukan source bayar lama);
+        # _queue_fulfill tetap menolak dobel kalau worker ternyata
+        # sudah mengantrekannya.
+        if o.get("fulfill_queued"):
             continue
         log("paid waiting resume %s (saldo dicek di fulfill)" % o["order_id"])
-        _queue_fulfill(o["order_id"], o.get("paid_source") or "karuhun")
+        _queue_fulfill(o["order_id"],
+                       "po_sweep" if o.get("po_regular")
+                       else (o.get("paid_source") or "karuhun"))
     # failed_balance: gagal terminal (saldo reseller kurang saat
     # create) — langsung dikredit ke dompet pembeli dan ditutup
     # (Sendy 2 Des 2026 23:09: tidak ada retry lagi), jangan
