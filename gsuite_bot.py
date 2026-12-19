@@ -7313,13 +7313,15 @@ def _sync_stock_once_inner(_first):
     # 11 Des 2026: ditambah jalur pending — kalau transisi restock jatuh
     # di dalam jendela debounce, kabarnya tidak hilang melainkan dikirim
     # begitu debounce lewat dan stok masih ready (lihat _PENDING_...).
-    _all_buyable = all(
+    _stock_melimpah = all(
         ((snap.get(pid) or {}).get("eff_stock") or 0)
         >= RESTOCK_GENERAL_MIN_EFF_STOCK.get(pid, 1)
         for pid in _BROADCAST_READY_PRODUCTS)
+    _all_buyable = _stock_melimpah
     # Stok ready tapi antrean Pre-Order masih menunggu: itu bukan
     # ready untuk pembeli baru, broadcast ready ditahan (pending
-    # tetap tercatat, terkirim setelah antrean kosong).
+    # yang sudah tercatat dari masa stok tipis tetap terkirim
+    # setelah antrean kosong).
     if _po_waiting_pids & set(_BROADCAST_READY_PRODUCTS):
         _all_buyable = False
     # Broadcast satu kali Pre-Order selesai (13 Des 2026): diperiksa
@@ -7356,10 +7358,16 @@ def _sync_stock_once_inner(_first):
     # Broadcast khusus yang baru terkirim dihitung sebagai kabar ready
     # putaran ini: broadcast umum/1 Hari tidak ikut jalan.
     _general_fired = _preorder_done_fired
-    # Stok sempat tidak ready sejak broadcast terakhir: tandai pending
-    # supaya kabar restock tidak hilang walau transisinya nanti ketahan
-    # debounce atau terlewat karena restart.
-    if not _all_buyable and not _PENDING_RESTOCK_BROADCAST[0]:
+    # Stok sempat tidak melimpah sejak broadcast terakhir: tandai
+    # pending supaya kabar restock tidak hilang walau transisinya
+    # nanti ketahan debounce atau terlewat karena restart. Antrean
+    # PO semata TIDAK menandai pending baru (analisa 20 Des 2026):
+    # stok terus melimpah tapi PO singkat 05:07-05:36 WIB menandai
+    # pending lagi sesudah broadcast 04:07, sehingga broadcast
+    # restock akan berulang tiap 6 jam tanpa restock baru selama
+    # sesekali ada PO. Pending lama dari masa stok tipis tidak
+    # dibersihkan di sini, tetap terkirim sesudah antrean bersih.
+    if not _stock_melimpah and not _PENDING_RESTOCK_BROADCAST[0]:
         _PENDING_RESTOCK_BROADCAST[0] = True
         _save_restock_broadcast_state()
     # Transisi restock yang terlihat di first sync sesudah restart: jangan
