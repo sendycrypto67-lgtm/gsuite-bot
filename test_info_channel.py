@@ -134,11 +134,11 @@ check("C6 tombol Profil dan Kembali tetap ada",
       any(btn.get("callback_data") == "profil" for btn in _flat)
       and any(btn.get("callback_data") == "menu" for btn in _flat),
       json.dumps(_kb))
-check("C7 /info tetap utuh (layanan, Username, Statistik)",
+check("C7 /info tetap utuh, Statistik pindah ke beranda (19 Des 2026)",
       "Tentang Layanan GSuite" in _info and "Username: @testuser" in _info
-      and "Statistik" in _info, _info[-400:])
-check("C8 section Channel ada di akhir teks (setelah Statistik)",
-      _info.find("✦ Channel") > _info.find("Statistik"))
+      and "Statistik" not in _info and "Uptime" not in _info, _info[-400:])
+check("C8 section Channel ada di akhir teks (setelah Info Akun)",
+      _info.find("✦ Channel") > _info.find("Info Akun"))
 
 # --- /start TIDAK disentuh ---
 _captured.clear()
