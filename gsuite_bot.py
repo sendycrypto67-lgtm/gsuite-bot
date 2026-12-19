@@ -15175,7 +15175,12 @@ def _resolve_tipe(product, qty, selected, balance=None, strict=False,
     if _enough(first):
         return first, None
     if _enough(second):
-        return second, first
+        # Otomatis artinya kedua tipe dipakai bersamaan dan bot
+        # memilih saat order (Sendy 20 Des 2026 04:53 WIB): tidak
+        # ada kalimat "tipe X sedang habis, pindah ke Y" untuk
+        # pilihan Otomatis. Kalimat pindah hanya untuk pembeli yang
+        # memilih manual Urut/Random lalu tipenya habis.
+        return second, (None if selected == "otomatis" else first)
     return None, None
 
 
