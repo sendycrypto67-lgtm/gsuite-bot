@@ -6861,6 +6861,12 @@ def _is_mm_out_of_stock(code, msg):
         return True
     if "product_unavailable" in low:
         return True
+    if "domain tidak tersedia" in low:
+        # Domain pilihan pembeli kering (20 Des 2026, glymel.my.id):
+        # sejajar stok habis di domain itu, order kembali antre PO
+        # dan pembeli ditawari pindah Otomatis, bukan retry diam
+        # tanpa kabar sebagai error sementara.
+        return True
     if ("insufficient_balance" in low or "invalid_api_key" in low
             or "no_api_key" in low or "still_processing" in low
             or _re.search(r"\bhttp_\d+", low)):
@@ -6878,6 +6884,13 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
     padahal xitmg.com/galrut.com ready; beres setelah batas dihapus
     manual 18:24 WIB dan kedua PO langsung done sebagai acak)."""
     if not _is_mm_out_of_stock(code, msg):
+        return
+    if "domain tidak tersedia" in ("%s %s" % (code or "", msg or "")).lower():
+        # Kekurangan hanya di domain pilihan pembeli dan pesannya
+        # tidak menyebut nama domain, jangan catat batas tipe 0
+        # yang mengunci seluruh tipe.
+        log("batas stok TIDAK dicatat: domain pilihan tidak tersedia "
+            "(bukan seluruh tipe)")
         return
     # 9 Des 2026: product_unavailable TANPA angka 'tersedia N'
     # bukan bukti stok — katalog MM saat itu justru menampilkan
@@ -14879,6 +14892,10 @@ def _maybe_offer_domain_switch(order, code="", msg=""):
         return False
     _err = "%s %s" % (code or "", msg or fresh.get("api_error") or "")
     dom = _mm_shortage_domain(_err)
+    if not dom and "domain tidak tersedia" in _err.lower():
+        # Pesan supplier tidak menyebut nama domain, domain kering
+        # adalah domain spesifik yang dikunci order ini.
+        dom = str(domain).lower()
     if not dom or dom.lower() != str(domain).lower():
         return False
     n = _parse_available_count(_err)
