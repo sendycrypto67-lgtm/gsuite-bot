@@ -13741,6 +13741,26 @@ def _wallet_spending_power(cid, bal):
     return int(bal)
 
 
+def _wallet_balance_entries():
+    """[(chat_id, saldo)] pengguna bersaldo positif dari balances.json.
+    Perawatan 20 Des 2026 (skenario c): satu saldo korup ("abc",
+    None, rec bukan dict) dulu melempar ValueError/AttributeError ke
+    kunci cadangan dompet dan ringkasan cadangan — gerbang bayar bisa
+    crash hanya karena satu entri rusak. Sekarang entri korup
+    diabaikan, saldo angka polos/string angka tetap dihitung
+    (fail-safe: cadangan tidak boleh kurang gara-gara bentuk data)."""
+    bals = _load_balances().get("users") or {}
+    if not isinstance(bals, dict):
+        return []
+    entries = []
+    for cid, rec in bals.items():
+        bal = _safe_int(rec.get("balance") if isinstance(rec, dict)
+                        else rec, 0)
+        if bal > 0:
+            entries.append((cid, bal))
+    return entries
+
+
 def _wallet_reserve_required_entries(entries):
     """Required reseller reserve (Rp) from a list of (chat_id, wallet
     balance): the sum of each user's worst-case modal equivalent.
@@ -13780,10 +13800,7 @@ def _wallet_reserve_lock_modal():
             release = max(0, int((fh.read() or "").strip() or 0))
     except (OSError, ValueError):
         release = 0
-    bals = _load_balances().get("users") or {}
-    entries = [(cid, int((rec or {}).get("balance") or 0))
-               for cid, rec in bals.items()]
-    entries = [(cid, bal) for cid, bal in entries if bal > 0]
+    entries = _wallet_balance_entries()
     return max(WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER,
                _wallet_reserve_required_entries(entries)
                + WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER - release)
@@ -13827,10 +13844,7 @@ def wallet_reserve_summary():
     """Ringkasan cadangan dompet: jumlah pengguna bersaldo, total dompet,
     saldo wajib, saldo reseller (live, fallback snapshot), cukup/kurang.
     Saldo reseller None kalau tidak bisa dicek."""
-    bals = _load_balances().get("users") or {}
-    entries = [(cid, int((rec or {}).get("balance") or 0))
-               for cid, rec in bals.items()]
-    entries = [(cid, bal) for cid, bal in entries if bal > 0]
+    entries = _wallet_balance_entries()
     total = sum(bal for _, bal in entries)
     # PO modal reserve (Sendy, 6 Dec 2026): required reseller balance
     # = each user's worst-case modal equivalent + the modal
@@ -14014,9 +14028,7 @@ def profit_summary():
             ts = 0
         if ts and (first_at is None or ts < first_at):
             first_at = ts
-    bals = _load_balances().get("users") or {}
-    wallet_total = sum(int((rec or {}).get("balance") or 0)
-                       for rec in bals.values())
+    wallet_total = sum(bal for _, bal in _wallet_balance_entries())
     return {"n_done": len(done), "qty": qty, "revenue": revenue,
             "modal": modal, "profit": revenue - modal,
             "per_product": per_product, "first_at": first_at,
@@ -14076,10 +14088,7 @@ def _check_wallet_reserve_warn():
     (Sendy 4 Des 2026 01:48 WIB: pakai emoji mencolok). Dipanggil dari
     sync stok tiap 3 menit; throttle 1 jam supaya tidak spam."""
     try:
-        bals = _load_balances().get("users") or {}
-        entries = [(cid, int((rec or {}).get("balance") or 0))
-                   for cid, rec in bals.items()]
-        entries = [(cid, bal) for cid, bal in entries if bal > 0]
+        entries = _wallet_balance_entries()
         total = sum(bal for _, bal in entries)
         # The PO modal reserve is included (Sendy, 6 Dec 2026): the
         # required balance = each user's worst-case modal equivalent
@@ -14661,22 +14670,34 @@ def po_committed_modal(exclude_order_id=None, before_created_at=None,
     giveaway dari VM, orders lokalnya basi); None = load_orders()."""
     total = 0
     _now = int(time.time())
-    try:
-        for o in (orders if orders is not None else load_orders()):
+    # Perawatan 20 Des 2026 (skenario c): dulu satu modal_total korup
+    # ("abc") melempar ValueError dan except di luar mengembalikan 0 —
+    # SELURUH cadangan PO hilang, saldo yang sudah dibayar pembeli PO
+    # bisa dipakai order baru. Sekarang per order: modal_total korup/
+    # hilang jatuh ke qty x modal katalog, order korup lain dilewati
+    # tanpa meng-nol-kan sisanya.
+    for o in (orders if orders is not None else load_orders()):
+        try:
+            if not isinstance(o, dict):
+                continue
             if exclude_order_id and o.get("order_id") == exclude_order_id:
                 continue
-            _modal = int(o.get("modal_total") or 0)
+            _modal = _safe_int(o.get("modal_total"), 0)
+            if _modal <= 0:
+                _modal = ((MODAL_PER_ACCOUNT.get(o.get("product")) or 0)
+                          * max(0, _safe_int(o.get("quantity"), 0)))
             if not _modal:
                 continue
+            _created = _safe_int(o.get("created_at"), 0)
             _st = o.get("status")
             if _st == "preorder_waiting" and o.get("po_regular"):
                 if (before_created_at is not None
-                        and (o.get("created_at") or 0) >= before_created_at):
+                        and _created >= before_created_at):
                     continue
                 total += _modal
             elif _st in ("awaiting_admin", "placing_order") and o.get("auto_paid"):
                 if (before_created_at is not None
-                        and (o.get("created_at") or 0) >= before_created_at
+                        and _created >= before_created_at
                         and not o.get("po_regular")):
                     continue
                 total += _modal
@@ -14684,15 +14705,15 @@ def po_committed_modal(exclude_order_id=None, before_created_at=None,
                 # QRIS belum dibayar tidak mengalahkan PO berbayar
                 # yang lebih dulu (audit 14 Des 2026).
                 if (before_created_at is not None
-                        and (o.get("created_at") or 0) >= before_created_at):
+                        and _created >= before_created_at):
                     continue
-                _exp = (int(o.get("karuhun_expires_at_server") or 0)
-                        or int(o.get("ipaymu_expired_at") or 0)
-                        or (int(o.get("created_at") or 0) + KARUHUN_QRIS_TTL))
+                _exp = (_safe_int(o.get("karuhun_expires_at_server"), 0)
+                        or _safe_int(o.get("ipaymu_expired_at"), 0)
+                        or (_created + KARUHUN_QRIS_TTL))
                 if _now <= _exp + PAYMENT_GRACE_SECONDS:
                     total += _modal
-    except Exception:
-        return 0
+        except Exception:
+            continue
     return total
 
 
