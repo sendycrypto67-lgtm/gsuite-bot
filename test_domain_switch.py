@@ -396,6 +396,30 @@ check("restock berikutnya -> peringatan terkirim lagi",
       b._maybe_warn_po_domain_restock(_saved, _prod, 100000) is True
       and len(_SENT) == 1)
 
+# --- 10. Domain tidak tersedia tanpa nama domain (20 Des 2026) ---
+check("domain tidak tersedia dikenali stok domain habis",
+      b._is_mm_out_of_stock(
+          "validation_error",
+          "Domain tidak tersedia untuk Regular 1 Hari. Lihat GET /domains.")
+      is True)
+_fresh_ceiling()
+b.note_mm_out_of_stock(
+    "regular_1d", "validation_error",
+    "Domain tidak tersedia untuk Regular 1 Hari. Lihat GET /domains.",
+    "acak", 4156)
+check("domain tidak tersedia tidak mengunci batas tipe",
+      b.get_stock_ceiling("regular_1d", "acak") is None)
+_po2 = dict(ORDER)
+_po2.update({"domain": "glymel.my.id", "quantity": 10})
+_save_order(_po2)
+_SENT.clear()
+check("domain tidak tersedia -> tawaran pindah Otomatis terkirim",
+      b._maybe_offer_domain_switch(
+          dict(_po2), "validation_error",
+          "Domain tidak tersedia untuk Regular 1 Hari. Lihat GET /domains.")
+      is True and len(_SENT) == 1
+      and "glymel.my.id" in _SENT[0][1]["text"])
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
