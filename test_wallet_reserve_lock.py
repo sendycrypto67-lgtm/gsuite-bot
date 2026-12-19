@@ -257,6 +257,26 @@ check("I2: flag off top-up jalan seperti biasa",
       repr((_result, sent, _topups_store, _qris_calls)))
 set_flag(True)
 
+# J. Pelepasan sebagian (Sendy 19 Des 2026 19:28 WIB): isi flag angka
+#    mengurangi kunci, lantai buffer giveaway, isi rusak = kunci penuh.
+seed_wallet({CHAT: 1350, 444555666: 1350})
+open(b.WALLET_RESERVE_LOCK_FLAG, "w").write("1000\n")
+check("J1: lepas 1000 -> kunci 3390-1000=2390",
+      b._wallet_reserve_lock_modal() == 2390,
+      repr(b._wallet_reserve_lock_modal()))
+open(b.WALLET_RESERVE_LOCK_FLAG, "w").write("999999\n")
+check("J2: lepas raksasa -> lantai buffer giveaway 1500",
+      b._wallet_reserve_lock_modal() == 1500,
+      repr(b._wallet_reserve_lock_modal()))
+open(b.WALLET_RESERVE_LOCK_FLAG, "w").write("lock\n")
+check("J3: isi bukan angka -> kunci penuh 3390",
+      b._wallet_reserve_lock_modal() == 3390,
+      repr(b._wallet_reserve_lock_modal()))
+open(b.WALLET_RESERVE_LOCK_FLAG, "w").write("-500\n")
+check("J4: angka negatif diabaikan -> kunci penuh 3390",
+      b._wallet_reserve_lock_modal() == 3390,
+      repr(b._wallet_reserve_lock_modal()))
+
 print("test_wallet_reserve_lock: %d passed, %d failed"
       % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)
