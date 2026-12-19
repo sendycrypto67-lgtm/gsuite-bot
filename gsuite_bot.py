@@ -9954,6 +9954,9 @@ STRINGS = {
         "welcome_regular_from": "◈ Regular mulai <b>{price}</b>/akun",
         "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/akun",
         "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/akun",
+        "welcome_stats_head": "<blockquote>✦ Statistik ❞</blockquote>",
+        "welcome_stats_orders": "◈ <b>{orders}</b> order • <b>{users}</b> user",
+        "welcome_stats_created": "◈ <b>{created}</b> akun dibuat",
         "stock_regular_1d": "Regular 1 HARI",
         "stock_regular_3d": "Regular 3 HARI",
         "stock_regular_7d": "Regular 7 HARI",
@@ -9984,6 +9987,9 @@ STRINGS = {
         "welcome_regular_from": "◈ Regular from <b>{price}</b>/account",
         "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/account",
         "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/account",
+        "welcome_stats_head": "<blockquote>✦ Statistics ❞</blockquote>",
+        "welcome_stats_orders": "◈ <b>{orders}</b> orders • <b>{users}</b> users",
+        "welcome_stats_created": "◈ <b>{created}</b> accounts created",
         "stock_regular_1d": "Regular 1 DAY",
         "stock_regular_3d": "Regular 3 DAYS",
         "stock_regular_7d": "Regular 7 DAYS",
@@ -12342,6 +12348,17 @@ def welcome_text(chat_id, username, products):
               t(chat_id, "welcome_regular_from", price=rp(_p1)),
               t(chat_id, "welcome_hotmail_price", price=rp(_ph)),
               t(chat_id, "welcome_gxp_price", price=rp(gxp_sell_price()))]
+    # Statistik ringkas di beranda paling bawah, di bawah Harga
+    # (Sendy 19 Des 2026 20:47 WIB, pindah dari Info): bukti sosial
+    # order, user pembeli, akun dibuat. Uptime dan hotmail terjual
+    # tidak ditampilkan di beranda.
+    _n_order, _n_user, _n_created, _n_hotmail = bot_stats()
+    lines += ["",
+              t(chat_id, "welcome_stats_head"),
+              t(chat_id, "welcome_stats_orders",
+                orders=fmt_n(_n_order), users=fmt_n(_n_user)),
+              t(chat_id, "welcome_stats_created",
+                created=fmt_n(_n_created))]
     return "\n".join(lines)
 
 
@@ -13242,7 +13259,6 @@ def show_info(chat_id, username, message=None):
     # tombol kelihatan tanpa scroll): info user (Username, ID, Total
     # Transaksi, tanggal) + Statistik bot kini tampil di /info.
     total, akun = buyer_stats(chat_id)
-    n_order, n_user, n_created, n_hotmail = bot_stats()
     text = ("✦ Tentang Layanan GSuite\n"
             "Akun GSuite adalah akun Google sementara yang bisa kamu pakai buat berbagai kebutuhan harian.\n"
             "✦ Kelebihan\n"
@@ -13264,17 +13280,10 @@ def show_info(chat_id, username, message=None):
             "◈ Total Transaksi: <b>%s</b>\n"
             "◈ Tanggal: %s\n"
             "\n"
-            "✦ Statistik\n"
-            "◈ <b>%s</b> order • <b>%s</b> user\n"
-            "◈ <b>%s</b> akun dibuat • <b>%s</b> hotmail terjual\n"
-            "◈ Uptime: <b>%s</b>\n"
-            "\n"
             "✦ Channel\n"
             "📢 @bahangarapan_channel — info promo, stok ready, giveaway, dan testimoni." % (
                 ("@" + username) if username else "-", chat_id, chat_id,
-                rp(total), wib_long_str(),
-                fmt_n(n_order), fmt_n(n_user),
-                fmt_n(n_created), fmt_n(n_hotmail), format_uptime()))
+                rp(total), wib_long_str()))
     edit_nav(chat_id, message, text, parse_mode="HTML", reply_markup=inline_keyboard([
         [("◈ Profil", "profil", "primary")],
         [("🏅 Tier & Promo Setia", "loyalty_info", "primary")],
