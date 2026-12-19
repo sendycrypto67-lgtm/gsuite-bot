@@ -169,8 +169,8 @@ check("T8 tanpa pindah -> tidak ada baris switch",
 reset_ceiling()
 b.record_stock_ceiling("regular_1d", 0, "urut")
 b.record_stock_ceiling("regular_1d", 27, "acak")
-check("T9 otomatis, Urut habis -> pindah ke Random",
-      b._resolve_tipe(_prod1d(), 10, "otomatis") == ("acak", "urut"))
+check("T9 otomatis, Urut habis -> pakai Random tanpa kalimat pindah",
+      b._resolve_tipe(_prod1d(), 10, "otomatis") == ("acak", None))
 check("T10 baris pindah urut->acak persis kalimat Sendy, tebal-miring",
       b._tipe_switch_line("urut") == LINE_URUT_OUT)
 reset_ceiling()
@@ -203,8 +203,9 @@ b.show_gsuite_order(NEW, qty=20, dur="1")
 _txt = summary_of_last_edit()
 check("T15 ringkasan Urut habis: Tipe Random (otomatis)",
       "Tipe: Random (otomatis)" in _txt, _txt[:400])
-check("T16 ringkasan Urut habis: baris pindah tebal-miring ada",
-      LINE_URUT_OUT in _txt, _txt[:600])
+check("T16 ringkasan Otomatis Urut habis: tanpa kalimat pindah",
+      LINE_URUT_OUT not in _txt and LINE_ACAK_OUT not in _txt,
+      _txt[:600])
 check("T17 ringkasan Urut habis: tanpa angka stok, tanpa durasi lain, tanpa /stok",
       "stok 0" not in _txt and "3 Hari masih ada" not in _txt
       and "7 Hari masih ada" not in _txt and "/stok" not in _txt
@@ -241,25 +242,22 @@ b.record_stock_ceiling("regular_1d", 0, "urut")
 b.record_stock_ceiling("regular_1d", 27, "acak")
 install_stubs([])  # qty 10 harga list normal, tanpa baris promo
 b.show_gsuite_order(NEW, qty=10, dur="1")
-_lines = summary_of_last_edit().split("\n")
-_switch_i = next(i for i, l in enumerate(_lines) if LINE_URUT_OUT in l)
-check("T21 qty 10 + pindah: tanpa baris promo, baris pindah tampil",
+check("T21 qty 10 Otomatis Urut habis: tanpa promo, tanpa kalimat pindah",
       "🔥" not in summary_of_last_edit()
-      and _switch_i >= 0,
-      repr(_lines[max(0, _switch_i - 2):_switch_i + 1]))
-# qty 20: tidak ada baris kosong tambahan sebelum baris pindah.
+      and LINE_URUT_OUT not in summary_of_last_edit()
+      and "Tipe: Random (otomatis)" in summary_of_last_edit(),
+      summary_of_last_edit()[:600])
 reset_ceiling()
 b.record_stock_ceiling("regular_1d", 0, "urut")
 b.record_stock_ceiling("regular_1d", 27, "acak")
 install_stubs([{"order_id": "GSB-DONE", "status": "done",
                 "buyer_chat_id": OLD}])
 b.show_gsuite_order(OLD, qty=20, dur="1")
-_lines = summary_of_last_edit().split("\n")
-_switch_i = next(i for i, l in enumerate(_lines) if LINE_URUT_OUT in l)
-check("T22 tanpa promo: baris pindah tampil tanpa baris kosong sebelumya",
+check("T22 qty 20 Otomatis Urut habis: tanpa kalimat pindah",
       "🔥" not in summary_of_last_edit()
-      and _lines[_switch_i - 1] != "",
-      repr(_lines[max(0, _switch_i - 2):_switch_i + 1]))
+      and LINE_URUT_OUT not in summary_of_last_edit()
+      and "Tipe: Random (otomatis)" in summary_of_last_edit(),
+      summary_of_last_edit()[:600])
 
 # ---------- 7. kedua tipe habis -> Habis + Pre-Order (bukan pindah) ----------
 reset_ceiling()
