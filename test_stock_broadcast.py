@@ -686,6 +686,40 @@ check("PO domain kering tidak menahan broadcast",
 check("PO domain otomatis tetap menahan broadcast",
       b._po_broadcast_blocking_pids(_po_auto) == {"regular_1d"})
 
+# 22. Antrean PO semata tidak menandai pending baru (analisa 20 Des
+# 2026): stok terus melimpah, broadcast restock baru terkirim, lalu PO
+# singkat muncul dan selesai. Dulu pending ter-arm lagi sehingga
+# broadcast restock berulang tiap 6 jam tanpa restock baru.
+_orig_blocking = b._po_broadcast_blocking_pids
+reset_run()
+b._LAST_RESTOCK_BROADCAST_AT[0] = time.time() - 999999
+b._po_broadcast_blocking_pids = lambda orders=None: {"regular_1d"}
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+check("pending: PO singkat saat stok melimpah -> pending tetap False",
+      ready_calls == [] and b._PENDING_RESTOCK_BROADCAST[0] is False,
+      repr((ready_calls, b._PENDING_RESTOCK_BROADCAST[0])))
+# Pending lama dari masa stok tipis tetap bertahan selama PO menahan,
+# lalu terkirim begitu antrean bersih dan debounce lewat.
+b._PENDING_RESTOCK_BROADCAST[0] = True
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+check("pending: pending lama bertahan selama PO menahan",
+      ready_calls == [] and b._PENDING_RESTOCK_BROADCAST[0] is True,
+      repr((ready_calls, b._PENDING_RESTOCK_BROADCAST[0])))
+b._po_broadcast_blocking_pids = lambda orders=None: set()
+set_prev(ALL_OK)
+set_products(ALL_OK)
+b.sync_stock_once()
+time.sleep(0.2)
+check("pending: antrean bersih -> pending lama terkirim",
+      ready_calls == [REGULAR_NAMES]
+      and b._PENDING_RESTOCK_BROADCAST[0] is False,
+      repr((ready_calls, b._PENDING_RESTOCK_BROADCAST[0])))
+b._po_broadcast_blocking_pids = _orig_blocking
+
 print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
 if FAIL:
     print("FAILED:", FAIL)
