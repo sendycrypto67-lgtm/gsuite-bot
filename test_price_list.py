@@ -103,9 +103,10 @@ check("P13 baris Tier dihapus dari sambutan (caption 1024)",
       "Tier:" not in text)
 # /start ringkas (Sendy 5 Des 2026, disetujui di main chat): 14 baris,
 # Username/ID/Total Transaksi/tanggal/Statistik pindah ke /info.
-check("P14 sambutan ringkas: tanpa Username/ID/Total Transaksi/Statistik",
+check("P14 sambutan: tanpa Username/ID/Total Transaksi, Statistik ringkas ada",
       "Username:" not in text and "◈ ID:" not in text
-      and "Total Transaksi:" not in text and "Statistik" not in text
+      and "Total Transaksi:" not in text
+      and "<blockquote>✦ Statistik ❞</blockquote>" in text
       and "BELI GSUITE PREMIUM" not in text, text)
 check("P15 label stok Regular: Regular 1 HARI, bukan GSUITE REGULAR 1 HARI",
       "◈ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
@@ -120,8 +121,8 @@ check("P16b stok GXP di bawah min 20 tampil Habis",
 check("P17 Saldo Saya tetap di bawah Halo",
       text.splitlines()[0].startswith("Halo ")
       and text.splitlines()[1].startswith("◈ Saldo Saya:"), text[:200])
-check("P18 sambutan ringkas: 16 baris (dulu ~22)",
-      len(text.splitlines()) <= 16, "lines=%d" % len(text.splitlines()))
+check("P18 sambutan ringkas: <= 20 baris (statistik ringkas 19 Des 2026)",
+      len(text.splitlines()) <= 20, "lines=%d" % len(text.splitlines()))
 
 # /info menampung pindahan dari /start (Sendy 5 Des 2026).
 _captured = {}
@@ -136,10 +137,10 @@ def _fake_edit_nav(chat_id, message, text, reply_markup=None,
 b.edit_nav = _fake_edit_nav
 b.show_info(12345, "testuser")
 _info = _captured["text"]
-check("P19 /info memuat Username, ID, Total Transaksi, tanggal, Statistik",
+check("P19 /info memuat Username, ID, Total Transaksi, tanggal, tanpa Statistik",
       "Username: @testuser" in _info and "◈ ID:" in _info
       and "Total Transaksi:" in _info and "Tanggal:" in _info
-      and "Statistik" in _info and "order" in _info, _info[-600:])
+      and "Statistik" not in _info, _info[-600:])
 check("P20 /info tetap menjelaskan layanan (tidak rusak)",
       "Tentang Layanan GSuite" in _info)
 
