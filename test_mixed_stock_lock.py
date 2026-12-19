@@ -243,8 +243,8 @@ check("B1 skenario -033 strict: katalog 11, qty 10 -> TIDAK ada tipe",
       b._resolve_tipe(prod(), 10, "otomatis", None, strict=True)
       == (None, None),
       repr(b._resolve_tipe(prod(), 10, "otomatis", None, strict=True)))
-check("B2 skenario -033 TIDAK strict (sapuan/fulfill): Random, pindah",
-      b._resolve_tipe(prod(), 10, "otomatis", None) == ("acak", "urut"),
+check("B2 skenario -033 TIDAK strict (sapuan/fulfill): Random, tanpa kalimat pindah",
+      b._resolve_tipe(prod(), 10, "otomatis", None) == ("acak", None),
       repr(b._resolve_tipe(prod(), 10, "otomatis", None)))
 reset_ceiling()
 check("B3 strict tanpa batas, qty 5: 11//2=5 cukup -> Urut",
@@ -255,9 +255,9 @@ check("B4 strict stok sehat 500, qty 50 -> Urut",
       == ("urut", None))
 write_ceiling({"regular_1d:urut": {"n": 0, "at": NOW},
                "regular_1d:acak": {"n": 6, "at": NOW}})
-check("B5 strict batas 6 vs 0, qty 5 -> Random (batas = bukti), pindah",
+check("B5 strict batas 6 vs 0, qty 5 -> Random (batas = bukti), tanpa kalimat pindah",
       b._resolve_tipe(prod(), 5, "otomatis", None, strict=True)
-      == ("acak", "urut"))
+      == ("acak", None))
 check("B6 strict batas 6 vs 0, qty 10 -> TIDAK ada tipe",
       b._resolve_tipe(prod(), 10, "otomatis", None, strict=True)
       == (None, None))
