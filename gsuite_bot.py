@@ -13748,6 +13748,11 @@ def _wallet_reserve_required_entries(entries):
 # top-up buka lagi: hapus file ini, kunci langsung lepas.
 # Pembayaran pakai dompet, sapuan PO, giveaway, dan langganan TIDAK
 # dikunci (mereka memang berhak memakai cadangan).
+# Isi file flag boleh berupa angka pelepasan sebagian (Sendy 19 Des
+# 2026 19:28 WIB, admin supplier lagi libur): kunci dikurangi angka
+# itu supaya sebagian saldo bisa dipakai jualan QRIS, tetapi tidak
+# pernah di bawah buffer giveaway. Isi kosong/bukan angka = kunci
+# penuh seperti semula.
 WALLET_RESERVE_LOCK_FLAG = os.path.join(BASE_DIR,
                                         "wallet_reserve_lock.flag")
 WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER = 1500
@@ -13760,12 +13765,19 @@ def _wallet_reserve_lock_modal():
     lewat po_committed_modal() sendiri."""
     if not os.path.exists(WALLET_RESERVE_LOCK_FLAG):
         return 0
+    release = 0
+    try:
+        with open(WALLET_RESERVE_LOCK_FLAG) as fh:
+            release = max(0, int((fh.read() or "").strip() or 0))
+    except (OSError, ValueError):
+        release = 0
     bals = _load_balances().get("users") or {}
     entries = [(cid, int((rec or {}).get("balance") or 0))
                for cid, rec in bals.items()]
     entries = [(cid, bal) for cid, bal in entries if bal > 0]
-    return (_wallet_reserve_required_entries(entries)
-            + WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER)
+    return max(WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER,
+               _wallet_reserve_required_entries(entries)
+               + WALLET_RESERVE_LOCK_GIVEAWAY_BUFFER - release)
 
 
 def _wallet_reserve_lock_blocked(chat_id, order):
