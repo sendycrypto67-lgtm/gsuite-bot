@@ -3004,16 +3004,26 @@ def _karuhun_check_cancelled_orders(now):
     except Exception:
         return
     for o in list(orders):
-        if o.get("status") != "cancelled":
+        # Perawatan pagi 20 Des 2026, skenario (g): satu order batal
+        # korup (cancelled_at bukan angka) tidak boleh memacetkan
+        # pemulihan pembayaran terlambat order lain di siklus ini.
+        if not isinstance(o, dict) or o.get("status") != "cancelled":
             continue
-        cancelled_at = int(o.get("cancelled_at") or 0)
+        try:
+            cancelled_at = int(o.get("cancelled_at") or 0)
+        except (TypeError, ValueError):
+            continue
         if not cancelled_at:
             continue
         if now - cancelled_at > KARUHUN_QRIS_TTL + PAYMENT_GRACE_SECONDS:
             continue
         if not _karuhun_order_tokens(o):
             continue
-        state, txid, _paid_amt = _karuhun_check_any_paid(o)
+        try:
+            state, txid, _paid_amt = _karuhun_check_any_paid(o)
+        except Exception as e:
+            log("karuhun cek batal %s error %s" % (o.get("order_id"), e))
+            continue
         if state != "paid":
             continue
         # Pembayaran terlambat ditemukan: pulihkan order supaya
@@ -6120,7 +6130,10 @@ def _credit_order_second_payment(order, amt, tid):
     with DATA_LOCK:
         _fresh = find_order(load_orders(), fresh.get("order_id"))
         if _fresh:
-            _extra = _fresh.setdefault("extra_payment_txids", [])
+            _extra = _fresh.get("extra_payment_txids")
+            if not isinstance(_extra, list):
+                _extra = []
+                _fresh["extra_payment_txids"] = _extra
             if tid not in _extra:
                 _extra.append(tid)
             save_one_order(_fresh)
@@ -17323,6 +17336,10 @@ def deliver_accounts(order):
     admin kirim manual."""
     chat_id = order["buyer_chat_id"]
     accounts = order.get("accounts") or []
+    if not isinstance(accounts, list):
+        # Akun korup (bukan list): jangan kirim per karakter, parkir
+        # lewat jalur daftar kosong supaya admin tindak lanjut.
+        accounts = []
     trx = order.get("trx_id") or "-"
     dur = {"regular_1d": "1 hari", "regular_3d": "3 hari",
            "regular_7d": "7 hari", "youtube_b_35d": "35 hari",
@@ -17374,7 +17391,11 @@ def deliver_accounts(order):
     # hanya mengirim chunk yang belum sampai. Dulu retry mengulang
     # semua chunk (dan file) dari awal, pembeli menerima akun dobel.
     _chunks_sent = set()
-    for _ci in (order.get("delivery_chunks_sent") or []):
+    # Perawatan pagi 20 Des 2026, skenario (h): progres chunk korup
+    # (bukan list, mis. angka) tidak boleh crash pengiriman akun.
+    _raw_chunks = order.get("delivery_chunks_sent")
+    for _ci in (_raw_chunks if isinstance(_raw_chunks, (list, tuple, set))
+                else []):
         try:
             _chunks_sent.add(int(_ci))
         except (TypeError, ValueError):
@@ -17497,7 +17518,12 @@ def delivery_failed_resend_once():
                                  and fresh.get("delivery_pending"))):
             continue
         o = fresh
-        tries = int(o.get("delivery_retry_count") or 0) + 1
+        # Perawatan pagi 20 Des 2026, skenario (h): hitungan retry
+        # korup tidak boleh memacetkan kirim ulang order lain.
+        try:
+            tries = int(o.get("delivery_retry_count") or 0) + 1
+        except (TypeError, ValueError):
+            tries = 1
         o["delivery_retry_count"] = tries
         save_one_order(o)
         log("kirim ulang akun %s (percobaan %s/%s)" % (o["order_id"], tries, DELIVERY_RESEND_MAX))
