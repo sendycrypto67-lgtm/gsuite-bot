@@ -6317,8 +6317,10 @@ def effective_stock(product, balance=None, tipe=None, strict=False,
     # Audit mendalam 7 Des 2026, S2: angka korup (string bukan angka
     # dsb.) dari katalog / snapshot jangan melempar di sini — paksa
     # jadi int, gagal -> 0 (fail-closed).
-    mm_stock = _safe_int(mm_stock, 0)
-    balance = None if balance is None else _safe_int(balance, 0)
+    # Perawatan 21 Des 2026 (skenario i): angka negatif korup dari
+    # katalog/saldo tidak boleh menghasilkan stok efektif negatif.
+    mm_stock = max(0, _safe_int(mm_stock, 0))
+    balance = None if balance is None else max(0, _safe_int(balance, 0))
     if product.get("pre_order"):
         # Pre-order (GXP GPY, 3 Des 2026): stok MM null = tidak
         # dibatasi jumlah, hanya saldo yang membatasi. Kalau saldo
@@ -6618,13 +6620,28 @@ def get_stock_ceiling(product_id, tipe=None, catalog_stock=None):
     return int(max(values)) if values else None
 
 
+def _valid_cap_n(n):
+    """Nilai 'tersedia N' yang layak dicatat sebagai batas, atau None.
+    Perawatan 21 Des 2026 (skenario i): n korup ("abc"/list/negatif/
+    bool) dulu jatuh ke 0 lewat _safe_int sehingga MENCIPTAKAN cap 0
+    yang memblokir produk/domain padahal tidak ada bukti stok habis.
+    Angka korup harus berarti tidak mencatat batas sama sekali."""
+    if isinstance(n, bool):
+        return None
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return None
+    return n if n >= 0 else None
+
+
 def record_stock_ceiling(product_id, n, tipe=None, catalog_stock=None):
     """Simpan angka 'tersedia N' dari MM sebagai batas stok produk
     (per tipe kalau tipenya diketahui). "at" = waktu dipelajari
     (batas kedaluwarsa 12 jam, Sendy 5 Des 2026). catalog_stock
     disimpan sebagai 'base' untuk diagnosa saja — naiknya katalog
     TIDAK lagi menghapus batas."""
-    if not product_id or n is None:
+    if not product_id or _valid_cap_n(n) is None:
         return
     with _STOCK_CEILING_LOCK:
         return _record_stock_ceiling_locked(product_id, n, tipe, catalog_stock)
@@ -6632,7 +6649,7 @@ def record_stock_ceiling(product_id, n, tipe=None, catalog_stock=None):
 
 def _record_stock_ceiling_locked(product_id, n, tipe=None, catalog_stock=None):
     data = load_stock_ceiling()
-    entry = {"n": max(0, _safe_int(n, 0)), "at": int(time.time())}
+    entry = {"n": _valid_cap_n(n), "at": int(time.time())}
     if catalog_stock is not None:
         try:
             entry["base"] = int(catalog_stock)
@@ -6707,12 +6724,12 @@ def _save_domain_caps(data):
 
 def record_domain_cap(product_id, domain, n):
     """Simpan angka 'tersedia N' dari MM sebagai batas domain itu."""
-    if not product_id or not domain or n is None:
+    if not product_id or not domain or _valid_cap_n(n) is None:
         return
     with _DOMAIN_CAP_LOCK:
         data = load_domain_caps()
         data[_domain_cap_key(product_id, domain)] = {
-            "n": max(0, _safe_int(n, 0)), "at": int(time.time())}
+            "n": _valid_cap_n(n), "at": int(time.time())}
         _save_domain_caps(data)
     log("batas domain %s = %s (dari MM)" % (
         _domain_cap_key(product_id, domain), n))
@@ -11253,7 +11270,7 @@ def subscription_create(chat_id, product_id, quantity):
     with DATA_LOCK:
         data = _load_subscriptions()
         for s in data.get("subscriptions") or []:
-            if (s.get("pemilik") == chat_id and s.get("product") == product_id
+            if (isinstance(s, dict) and s.get("pemilik") == chat_id and s.get("product") == product_id
                     and s.get("status") == "aktif"):
                 return None, ("Kamu sudah punya langganan aktif untuk %s. "
                               "Batalkan dulu kalau mau ganti." % SUBSCRIPTION_LABELS.get(product_id))
@@ -11262,7 +11279,8 @@ def subscription_create(chat_id, product_id, quantity):
         # S-B6: ID "SUB-" + 3 byte hex (~16,7 jt kombinasi) — ulang
         # generate sampai unik supaya dua langganan tidak berbagi ID.
         _existing_ids = {str(s.get("id") or "")
-                         for s in data.get("subscriptions") or []}
+                         for s in data.get("subscriptions") or []
+                         if isinstance(s, dict)}
         _sub_id = "SUB-" + secrets.token_hex(3).upper()
         while _sub_id in _existing_ids:
             _sub_id = "SUB-" + secrets.token_hex(3).upper()
@@ -11310,11 +11328,11 @@ def _subscription_resume_firing(sub, now):
     Balik True kalau siklus berakhir berbayar."""
     buyer = sub.get("pemilik")
     pid = sub.get("product")
-    qty = int(sub.get("quantity") or 0)
-    interval = int(sub.get("interval_days")
-                   or SUBSCRIPTION_DUR_DAYS.get(pid, 7))
-    firing = sub.get("firing") or {}
-    started = int(firing.get("started_at") or now)
+    qty = _safe_int(sub.get("quantity"), 0)
+    interval = _safe_int(sub.get("interval_days"),
+                         SUBSCRIPTION_DUR_DAYS.get(pid, 7)) or 7
+    firing = sub.get("firing") if isinstance(sub.get("firing"), dict) else {}
+    started = _safe_int(firing.get("started_at"), now) or now
     orders = load_orders()
     order = None
     if firing.get("order_id"):
@@ -11324,11 +11342,12 @@ def _subscription_resume_firing(sub, now):
         # pembeli ini yang lahir sesudah klaim (tag langganan atau
         # produk+jumlah sama, masih menunggu bayar/diproses).
         _cands = [o for o in orders
-                  if o.get("buyer_chat_id") == buyer
-                  and int(o.get("created_at") or 0) >= started - 120
+                  if isinstance(o, dict)
+                  and o.get("buyer_chat_id") == buyer
+                  and _safe_int(o.get("created_at"), 0) >= started - 120
                   and (o.get("subscription_id") == sub.get("id")
                        or (o.get("product") == pid
-                           and int(o.get("quantity") or 0) == qty
+                           and _safe_int(o.get("quantity"), 0) == qty
                            and o.get("status") in (
                                "awaiting_payment_choice",
                                "awaiting_admin", "preorder_waiting",
@@ -11336,7 +11355,7 @@ def _subscription_resume_firing(sub, now):
         if len(_cands) == 1:
             order = _cands[0]
     if order is None:
-        attempts = int(firing.get("attempts") or 1)
+        attempts = _safe_int(firing.get("attempts"), 1) or 1
         sub.pop("firing", None)
         if attempts >= 3:
             sub.pop("firing_attempts", None)
@@ -11375,8 +11394,8 @@ def _subscription_resume_firing(sub, now):
             return False
         order = find_order(load_orders(), order["order_id"]) or order
     # Order siklus sudah berbayar: catat selesai tanpa order kedua.
-    _actual = int(order.get("balance_paid")
-                  or order.get("manual_total") or 0)
+    _actual = _safe_int(order.get("balance_paid"), 0) or _safe_int(
+        order.get("manual_total"), 0)
     sub["terakhir"] = started
     sub["last_order_id"] = order.get("order_id")
     if _actual:
@@ -11401,8 +11420,12 @@ def _subscription_fire(sub, now):
     susulan). Balik True kalau order berhasil dibayar."""
     buyer = sub.get("pemilik")
     pid = sub.get("product")
-    qty = int(sub.get("quantity") or 0)
-    interval = int(sub.get("interval_days") or SUBSCRIPTION_DUR_DAYS.get(pid, 7))
+    # Perawatan 21 Des 2026 (skenario j): quantity/interval korup
+    # ("abc") dulu melempar ValueError dan, lewat handler sapuan,
+    # memacetkan langganan valid berikutnya. Fail-safe per langganan.
+    qty = _safe_int(sub.get("quantity"), 0)
+    interval = _safe_int(sub.get("interval_days"),
+                         SUBSCRIPTION_DUR_DAYS.get(pid, 7)) or 7
 
     def _advance():
         sub["next_due"] = int(now) + interval * 86400
@@ -11431,7 +11454,11 @@ def _subscription_fire(sub, now):
     # dilanjutkan dari klaimnya, BUKAN ditembak ulang sebagai siklus
     # baru (dulu: order + debit kedua untuk siklus yang sama).
     if sub.get("firing"):
+        if not isinstance(sub.get("firing"), dict):
+            return _skip("data siklus langganan tidak valid.", "corrupt")
         return _subscription_resume_firing(sub, now)
+    if qty < MIN_GSUITE_QTY or qty > MAX_ORDER_QTY:
+        return _skip("jumlah langganan tidak valid.", "corrupt")
 
     products = get_products(force=True)
     product = find_product(products, pid) if products else None
@@ -11479,9 +11506,9 @@ def _subscription_fire(sub, now):
         # Langganan: harga list (diskon lama dihapus 9 Des 2026).
         # Klaim siklus persisten SEBELUM order dibuat: crash sesudah
         # ini dilanjutkan _subscription_resume_firing dari klaim ini.
-        sub["firing"] = {"cycle_due": int(sub.get("next_due") or now),
+        sub["firing"] = {"cycle_due": _safe_int(sub.get("next_due"), now) or now,
                          "started_at": int(now), "order_id": None,
-                         "attempts": int(sub.get("firing_attempts") or 0) + 1}
+                         "attempts": _safe_int(sub.get("firing_attempts"), 0) + 1}
         _subscription_save_one(sub)
         created = create_order_and_show_qris(
             buyer, username, is_po=True, show_payment=False)
@@ -11504,7 +11531,7 @@ def _subscription_fire(sub, now):
         except Exception as e:
             log("langganan %s: tautkan klaim siklus gagal %s"
                 % (sub.get("id"), e))
-        _actual = int(created.get("manual_total") or expected)
+        _actual = _safe_int(created.get("manual_total"), 0) or expected
         if not pay_with_balance(buyer, created["order_id"]):
             # Saldo berubah di antara cek dan bayar, atau gerbang gagal:
             # batalkan order yang baru dibuat supaya tidak nyangkut dan
@@ -11527,7 +11554,7 @@ def _subscription_fire(sub, now):
         _msg = ("🔁 Langganan jalan: %s • %s akun sudah dipesan otomatis "
                 "dan dibayar dari saldo kamu (%s). Akun menyusul begitu "
                 "dibuat supplier." % (_sub_label(sub), qty, rp(_actual)))
-        if _prev_charge and int(_prev_charge) != _actual:
+        if _prev_charge and _safe_int(_prev_charge, 0) != _actual:
             _msg += ("\n\nTagihan siklus ini berubah dari %s menjadi %s "
                      "(harga / tier berubah)." % (rp(_prev_charge), rp(_actual)))
         # Area 2 #2: kalau hasil akhirnya Pre-Order (stok habis saat
@@ -11580,7 +11607,7 @@ def _subscription_save_one(sub):
         data = _load_subscriptions()
         _subs = data.setdefault("subscriptions", [])
         for _i, _s in enumerate(_subs):
-            if str(_s.get("id")) == str(sub.get("id")):
+            if isinstance(_s, dict) and str(_s.get("id")) == str(sub.get("id")):
                 if _s.get("status") == "dibatalkan" and sub.get("status") != "dibatalkan":
                     _merged = dict(sub)
                     _merged["status"] = "dibatalkan"
@@ -11608,9 +11635,18 @@ def subscription_sweep_once(now=None):
 def _subscription_sweep_once_inner(now=None):
     now = int(time.time()) if now is None else int(now)
     data = _load_subscriptions()
+    # Perawatan 21 Des 2026 (skenario j): satu entri korup (bukan
+    # dict / next_due "abc") dulu melempar di comprehension ini dan
+    # memacetkan SEMUA langganan jatuh tempo tiap sapuan. Entri
+    # korup dilewati, langganan valid tetap jalan. next_due korup
+    # tanpa klaim firing dianggap belum jatuh tempo (fail-safe,
+    # jangan debit berdasarkan tanggal yang tidak terbaca).
     due = [s for s in data.get("subscriptions") or []
-           if s.get("status") == "aktif"
-           and (int(s.get("next_due") or 0) <= now or s.get("firing"))]
+           if isinstance(s, dict) and s.get("status") == "aktif"
+           and (bool(s.get("firing"))
+                or (isinstance(s.get("next_due"), (int, float))
+                    and not isinstance(s.get("next_due"), bool)
+                    and int(s.get("next_due")) <= now))]
     if not due:
         return 0
     paid = 0
@@ -11620,8 +11656,8 @@ def _subscription_sweep_once_inner(now=None):
                 paid += 1
         except Exception as e:
             log("langganan %s error: %s" % (sub.get("id"), e))
-            sub["next_due"] = (now + int(sub.get("interval_days") or 7)
-                               * 86400)
+            sub["next_due"] = (now + (_safe_int(
+                sub.get("interval_days"), 7) or 7) * 86400)
         # K-E: simpan per langganan segera setelah _fire (reload segar
         # + merge dalam DATA_LOCK) — dulu load-sekali / save-sekali-di-
         # akhir: crash = order + debit ganda, dan batal admin bisa
