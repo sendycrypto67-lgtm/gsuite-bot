@@ -3259,8 +3259,9 @@ def karuhun_reconcile_once():
         (eskalasi sekali sesudah 24 jam belum tuntas)."""
         nonlocal _orphans_changed, _n_recovered, _n_alerted, changed
         cands = _karuhun_tx_candidates(amt, ts, tid)
-        if len(cands) == 1:
-            kind, record = cands[0]
+        _picked = _karuhun_pick_candidate(cands, ts)
+        if _picked:
+            kind, record = _picked
             if _karuhun_apply_candidate(kind, record, amt, tid):
                 handled.add(tid)
                 changed = True
@@ -6059,6 +6060,33 @@ def _karuhun_tx_candidates(amt, ts, tid, orders=None, topups=None):
     return cands
 
 
+def _karuhun_pick_candidate(cands, ts):
+    """Pilih pemilik transaksi yatim. Satu kandidat: langsung.
+    Lebih dari satu (nominal tabrakan, kode unik cuma 1-99):
+    kandidat terdekat waktu menang HANYA kalau jelas, pembayaran
+    masuk <=30 menit sesudah kandidat dibuat dan kandidat kedua
+    minimal 1 jam lebih jauh (kasus 21 Des 2026: order baru beda
+    semenit vs order kemarin nominal sama beda sehari, dulu yatim
+    selamanya). Dua kandidat sama-sama dekat tetap ambigu, yatim."""
+    if len(cands) == 1:
+        return cands[0]
+    if len(cands) < 2 or not ts:
+        return None
+    aged = []
+    for kind, rec in cands:
+        try:
+            age = ts - int(rec.get("created_at") or 0)
+        except Exception:
+            return None
+        aged.append((age, kind, rec))
+    aged.sort(key=lambda x: x[0])
+    nearest_age, kind, rec = aged[0]
+    if not (-60 <= nearest_age <= 1800):
+        return None
+    if aged[1][0] - nearest_age < 3600:
+        return None
+    return (kind, rec)
+
 def _karuhun_apply_candidate(kind, record, amt, tid):
     """Terapkan satu kandidat tunggal transaksi yatim. Balik True
     kalau transaksi selesai ditangani (dipulihkan/dikredit)."""
@@ -6169,9 +6197,10 @@ def _topup_recover_from_tx(tx):
         if t.get("karuhun_transaction_id") == tid:
             return True  # sudah tertaut
     cands = _karuhun_tx_candidates(amt, ts, tid)
-    if len(cands) != 1 or not cands[0][0].startswith("topup"):
+    _picked = _karuhun_pick_candidate(cands, ts)
+    if not _picked or not _picked[0].startswith("topup"):
         return False
-    return _karuhun_apply_candidate(cands[0][0], cands[0][1], amt, tid)
+    return _karuhun_apply_candidate(_picked[0], _picked[1], amt, tid)
 
 
 # ---------------- Sinkronisasi stok + jeda jualan ----------------
