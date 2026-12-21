@@ -91,21 +91,38 @@ def full_products(gstock):
 b.save_orders([])
 home = b.welcome_text(111, "tester", full_products(238))
 check("beranda harga gacha persis",
-      "• 🎲 GSuite Gacha 0,5-10 Hari — Rp320/akun (umur undian, tanpa garansi)" in home)
-check("beranda stok gacha persis", "• 🎲 Gacha 0,5-10 Hari: 238 akun" in home)
-check("beranda urutan stok sesudah 7 Hari",
-      home.index("Regular 7 HARI") < home.index("🎲 Gacha")
-      < home.index("GSuite Special"))
+      "◇ GSuite Gacha 0,5-10 Hari — Rp320/akun (umur undian, tanpa garansi)" in home)
+check("beranda stok gacha persis", "◇ Gacha 0,5-10 Hari: 238 akun" in home)
+check("beranda urutan stok Regular Hotmail Special Gacha",
+      home.index("Regular 7 HARI") < home.index("◇ Hotmail:")
+      < home.index("◇ GSuite Special:") < home.index("◇ Gacha"))
 home_out = b.welcome_text(111, "tester", full_products(5))
 check("beranda gacha habis di bawah min",
-      "• 🎲 Gacha 0,5-10 Hari: ❌ Habis" in home_out)
+      "◇ Gacha 0,5-10 Hari: ❌ Habis" in home_out)
 prices = "\n".join(b.order_price_lines(111))
-check("harga menu order gacha di bawah 7 Hari sebelum Hotmail",
-      prices.index("Regular 7 Hari") < prices.index("GSuite Gacha")
-      < prices.index("Hotmail"))
+check("harga menu order urutan Regular Hotmail Special Gacha",
+      prices.index("Regular 7 Hari") < prices.index("Hotmail/Outlook")
+      < prices.index("GSuite Special") < prices.index("GSuite Gacha"))
 kb = json.dumps(b._order_menu_keyboard(full_products(238), 111), ensure_ascii=False)
 check("tombol menu order gacha",
-      "🎲 GSuite Gacha 0,5-10 Hari — Rp320/akun" in kb and "order_gacha" in kb)
+      "◇ GSuite Gacha 0,5-10 Hari — Rp320/akun" in kb and "order_gacha" in kb)
+_rows = [[(btn["text"], btn["callback_data"], btn.get("style"))
+          for btn in row]
+         for row in b._order_menu_keyboard(full_products(238), 111)["inline_keyboard"]]
+check("menu order urutan persis preview 22 Des 2026",
+      _rows == [[("◇ GSuite Regular (Paling Laris) 🔥", "order_gsuite", "success")],
+                [("◇ HOTMAIL/OUTLOOK (Habis)", "order_hotmail", "primary")],
+                [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
+                [("◇ GSuite Gacha 0,5-10 Hari — Rp320/akun", "order_gacha", "primary")],
+                [("◇ Pre-Order", "preorder_list", "primary")],
+                [("◇ Langganan", "sub:list", "primary")],
+                [("« Kembali", "menu", "primary")]])
+check("menu order tanda unik tanpa emoji rame",
+      all(row[0][0].startswith("◇ ") for row in _rows[:-1])
+      and not any(e in row[0][0] for row in _rows
+                  for e in ("⚡", "📧", "💳", "🎲", "⏳", "🔁", "❌"))
+      and [row[0][0] for row in _rows if "🔥" in row[0][0]]
+          == ["◇ GSuite Regular (Paling Laris) 🔥"])
 
 # diskon tier: 3 order selesai (termasuk gacha) -> Perunggu 3%
 orders = [{"order_id": "GSB-T%d" % i, "buyer_chat_id": 111,
