@@ -112,7 +112,7 @@ _rows = [[(btn["text"], btn["callback_data"], btn.get("style"))
 check("menu order urutan persis preview 22 Des 2026",
       _rows == [[("◇ GSuite Regular (Paling Laris) 🔥", "order_gsuite", "success")],
                 [("◇ HOTMAIL/OUTLOOK (Habis)", "order_hotmail", "primary")],
-                [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
+                [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "primary")],
                 [("◇ GSuite Gacha 0,5-10 Hari — Rp320/akun", "order_gacha", "primary")],
                 [("◇ Pre-Order", "preorder_list", "primary")],
                 [("◇ Langganan", "sub:list", "primary")],
