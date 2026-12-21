@@ -83,18 +83,21 @@ def _order_rows(hot_stock):
 
 _rows156 = _order_rows(156)
 check("order: Hotmail stok 156 (< min 200) tampil Habis, bukan angka",
-      _rows156[1] == [("◈ HOTMAIL/OUTLOOK (❌ Habis)", "order_hotmail", "primary")],
-      repr(_rows156[1]))
+      _rows156[2] == [("◈ HOTMAIL/OUTLOOK (❌ Habis)", "order_hotmail", "primary")],
+      repr(_rows156[2]))
 check("order: GXP tetap hijau dan SATU-SATUNYA tombol hijau",
-      _rows156[2] == [("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")]
+      _rows156[3] == [("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")]
       and sum(1 for row in _rows156 for btn in row if btn[2] == "success") == 1,
       repr(_rows156))
 check("order: GSuite biru",
       _rows156[0] == [("◈ GSuite", "order_gsuite", "primary")], repr(_rows156[0]))
+check("order: Gacha di bawah GSuite (22 Des 2026)",
+      _rows156[1] == [("🎲 GSuite Gacha 0,5-10 Hari — Rp320/akun", "order_gacha", "primary")],
+      repr(_rows156[1]))
 _rows275 = _order_rows(275)
 check("order: Hotmail stok 275 (>= min 200) tampil angka, tetap biru",
-      _rows275[1] == [("◈ HOTMAIL/OUTLOOK (stok 275)", "order_hotmail", "primary")],
-      repr(_rows275[1]))
+      _rows275[2] == [("◈ HOTMAIL/OUTLOOK (stok 275)", "order_hotmail", "primary")],
+      repr(_rows275[2]))
 check("order: efek confetti yang dipakai = id yang dites live 5 Des",
       b.ORDER_BANNER_EFFECT_ID == "5046509860389126442")
 check("order: file banner = order_banner.jpg",
