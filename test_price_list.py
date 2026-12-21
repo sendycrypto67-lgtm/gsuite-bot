@@ -58,16 +58,16 @@ text = b.welcome_text(12345, "testuser", _fake_products())
 # 2026 22:00 WIB): P1-P4 dicek di order_price_lines, bukan /start.
 _order_text = "\n".join(b.order_price_lines(12345))
 check("P1 1 Hari Rp240, tanpa emoji petir (dihapus sementara 5 Des)",
-      "◈ Regular 1 Hari: <b>Rp240</b>" in _order_text
-      and "◈ Regular 1 Hari: <b>Rp240</b> ⚡" not in _order_text, _order_text[-600:])
+      "◇ Regular 1 Hari: <b>Rp240</b>" in _order_text
+      and "◇ Regular 1 Hari: <b>Rp240</b> ⚡" not in _order_text, _order_text[-600:])
 check("P2 3 Hari Rp560 + hemat 22% tebal miring, tanpa petir",
-      "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in _order_text
+      "◇ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in _order_text
       and "Rp560</b> <b><i>(hemat 22%)</i></b> ⚡" not in _order_text)
 check("P3 7 Hari Rp880 + hemat 48% tebal miring, tanpa petir",
-      "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in _order_text
+      "◇ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in _order_text
       and "Rp880</b> <b><i>(hemat 48%)</i></b> ⚡" not in _order_text)
 check("P4 Hotmail mulai Rp1.270, tanpa kotak surat (dihapus sementara)",
-      "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in _order_text
+      "◇ Hotmail/Outlook: mulai <b>Rp1.270</b>" in _order_text
       and "Rp1.270</b> 📬" not in _order_text)
 check("P5 tidak ada kata dibanding",
       "dibanding" not in text.lower())
@@ -82,15 +82,15 @@ check("P7 harga jual flat (harga 9 Des 2026)",
 # lengkap pindah dari /start ke Order, Sendy 7 Des 2026 22:00 WIB).
 _gxp_idx = _order_text.find("GSuite Special (Support Payment)")
 _reg1_idx = _order_text.find("Regular 1 Hari")
-check("P8 baris harga GXP PALING ATAS di layar Order, di atas Regular 1 Hari",
-      _gxp_idx != -1 and _gxp_idx < _reg1_idx, _order_text[-600:])
+check("P8 baris harga GXP di bawah Regular (22 Des 2026), di atas Gacha",
+      _gxp_idx != -1 and _reg1_idx < _gxp_idx < _order_text.find("GSuite Gacha"), _order_text[-600:])
 _today_price = b.rp(b.gxp_sell_price())
 check("P9 baris harga GXP di layar Order memuat harga hari ini %s + Pre-Order" % _today_price,
       _today_price in _order_text and "Pre-Order" in _order_text, _order_text[-600:])
 check("P9b /start harga ringkas ke bawah (Regular mulai + Hotmail + GSuite Special)",
-      "◈ Regular mulai <b>Rp240</b>/akun" in text
-      and "◈ Hotmail <b>Rp1.270</b>/akun" in text
-      and "◈ 💳 GSuite Special <b>%s</b>/akun" % _today_price in text
+      "◇ Regular mulai <b>Rp240</b>/akun" in text
+      and "◇ Hotmail <b>Rp1.270</b>/akun" in text
+      and "◇ GSuite Special <b>%s</b>/akun" % _today_price in text
       and "GXP" not in text, text[-400:])
 check("P10 baris lembut GXP di bawah Harga DIHAPUS (pindah: /start ringkas)",
       "✦ GSuite X Payment (Pre-Order) bisa dipesan kapan saja, "
@@ -109,14 +109,14 @@ check("P14 sambutan: tanpa Username/ID/Total Transaksi, Statistik ringkas ada",
       and "<blockquote>✦ Statistik ❞</blockquote>" in text
       and "BELI GSUITE PREMIUM" not in text, text)
 check("P15 label stok Regular: Regular 1 HARI, bukan GSUITE REGULAR 1 HARI",
-      "◈ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
+      "◇ Regular 1 HARI:" in text and "GSUITE REGULAR" not in text, text)
 check("P16 baris stok GXP: 💳 di awal, stok sesuai saldo (161), bukan 999+",
-      "◈ 💳 GSuite Special: <b>161</b> ( <b><i>Pre-Order</i></b>) ✅" in text
+      "◇ GSuite Special: <b>161</b> ( <b><i>Pre-Order</i></b>) ✅" in text
       and "999+" not in text, text)
 _gxp_habis = _fake_products()
 _gxp_habis[-1]["stock"] = 0
 check("P16b stok GXP di bawah min 20 tampil Habis",
-      "◈ 💳 GSuite Special: ❌ Habis" in b.welcome_text(12345, "testuser", _gxp_habis),
+      "◇ GSuite Special: ❌ Habis" in b.welcome_text(12345, "testuser", _gxp_habis),
       b.welcome_text(12345, "testuser", _gxp_habis))
 check("P17 Saldo Saya tetap di bawah Halo",
       text.splitlines()[0].startswith("Halo ")
