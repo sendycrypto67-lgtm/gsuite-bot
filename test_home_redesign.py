@@ -135,7 +135,7 @@ install_stubs(_cat(s1=9))
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 _btns = flat(_kb)
 check("R5 Pre-Order tidak di beranda walau Regular 1 Hari stok 9",
-      ("⏳ Pre-Order", "preorder_list") not in _btns, repr(_btns))
+      ("◇ Pre-Order", "preorder_list") not in _btns, repr(_btns))
 _rows = [[(btn.get("text"), btn.get("callback_data"), btn.get("style"))
           for btn in row] for row in _kb["inline_keyboard"]]
 check("R6 di bawah Beli sekarang Saldo Saya berdampingan Info",
@@ -144,12 +144,12 @@ check("R6 di bawah Beli sekarang Saldo Saya berdampingan Info",
 install_stubs(_cat(s3=0))
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 check("R7 Pre-Order tidak di beranda walau Regular 3 Hari stok 0",
-      ("⏳ Pre-Order", "preorder_list") not in flat(_kb))
+      ("◇ Pre-Order", "preorder_list") not in flat(_kb))
 install_stubs(_cat(s1=9))
 paused_now.add("regular_1d")
 _kb = b.main_menu_keyboard(NEW, products=[dict(p) for p in catalog_now])
 check("R8 Pre-Order tetap tidak di beranda walau yang habis dijeda",
-      ("⏳ Pre-Order", "preorder_list") not in flat(_kb))
+      ("◇ Pre-Order", "preorder_list") not in flat(_kb))
 install_stubs(_cat())
 _kb = b.main_menu_keyboard(NEW)
 check("R9 tanpa katalog, beranda tetap 5 tombol",
@@ -162,18 +162,18 @@ reset_tier()
 text = b.welcome_text(NEW, "newuser", [dict(p) for p in catalog_now])
 _gxp_today = b.rp(b.gxp_sell_price(chat_id=NEW))
 check("R10 sambutan: harga ringkas ke bawah (Regular mulai Rp240, Hotmail Rp1.270, GSuite Special hari ini)",
-      "◈ Regular mulai <b>Rp240</b>/akun" in text
-      and "◈ Hotmail <b>Rp1.270</b>/akun" in text
-      and "◈ 💳 GSuite Special <b>%s</b>/akun" % _gxp_today in text,
+      "◇ Regular mulai <b>Rp240</b>/akun" in text
+      and "◇ Hotmail <b>Rp1.270</b>/akun" in text
+      and "◇ GSuite Special <b>%s</b>/akun" % _gxp_today in text,
       text[-400:])
 check("R11 sambutan: TIDAK ada lagi daftar harga 5 baris",
-      "◈ Regular 1 Hari: <b>Rp240</b>" not in text
-      and "◈ Regular 3 Hari:" not in text
-      and "◈ Regular 7 Hari:" not in text
-      and "◈ Hotmail/Outlook: mulai" not in text
+      "◇ Regular 1 Hari: <b>Rp240</b>" not in text
+      and "◇ Regular 3 Hari:" not in text
+      and "◇ Regular 7 Hari:" not in text
+      and "◇ Hotmail/Outlook: mulai" not in text
       and "GSuite X Payment GPY:" not in text, text[-400:])
 check("R12 sambutan: stok tetap tampil + header Harga tetap ada + <= 1024 karakter",
-      "◈ Regular 1 HARI:" in text and "<blockquote>✦ Harga ❞</blockquote>" in text
+      "◇ Regular 1 HARI:" in text and "<blockquote>✦ Harga ❞</blockquote>" in text
       and len(text) <= 1024, "len=%d" % len(text))
 check("R13 sambutan: tetap ringkas (<= 22 baris, +Gacha 22 Des 2026) dan tanpa channel",
       len(text.splitlines()) <= 22 and "Channel" not in text
@@ -189,20 +189,20 @@ reset_tier()
 lines = b.order_price_lines(NEW)
 joined = "\n".join(lines)
 check("R14 Order: harga lengkap 240/560 hemat 22%/880 hemat 48%/1270",
-      "◈ Regular 1 Hari: <b>Rp240</b>" in joined
-      and "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in joined
-      and "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in joined
-      and "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in joined, joined)
+      "◇ Regular 1 Hari: <b>Rp240</b>" in joined
+      and "◇ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in joined
+      and "◇ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in joined
+      and "◇ Hotmail/Outlook: mulai <b>Rp1.270</b>" in joined, joined)
 check("R15 Order tier baru: baris harga GXP ada di daftar Order",
       "GSuite Special (Support Payment)" in joined and _gxp_today in joined, joined)
 lines = b.order_price_lines(OLD)
 joined = "\n".join(lines)
 _gxp_old = b.rp(b.gxp_sell_price(chat_id=OLD))
 check("R16 pengguna lama: harga FLAT sama 240/560/880/1270, GXP " + _gxp_old,
-      "◈ Regular 1 Hari: <b>Rp240</b>" in joined
-      and "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in joined
-      and "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in joined
-      and "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in joined
+      "◇ Regular 1 Hari: <b>Rp240</b>" in joined
+      and "◇ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in joined
+      and "◇ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in joined
+      and "◇ Hotmail/Outlook: mulai <b>Rp1.270</b>" in joined
       and _gxp_old in joined, joined)
 reset_tier()
 
@@ -211,9 +211,9 @@ install_stubs(_cat())
 b.show_order_menu(NEW)
 check("R17 layar Order (teks): judul + harga lengkap + GXP tetap bisa dipilih",
       edits[-1][1].startswith("◈ Order")
-      and "◈ Regular 1 Hari: <b>Rp240</b>" in edits[-1][1]
+      and "◇ Regular 1 Hari: <b>Rp240</b>" in edits[-1][1]
       and "GSuite Special (Support Payment)" in edits[-1][1]
-      and ("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp") in flat(edits[-1][2]),
+      and ("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp") in flat(edits[-1][2]),
       edits[-1][1][:300])
 
 photo_calls = []
@@ -227,7 +227,7 @@ b.show_order_menu_with_banner(NEW, message={"message_id": 55})
 check("R18 layar Order (banner): foto + caption harga lengkap + efek confetti",
       len(photo_calls) == 1 and photo_calls[0][1] == "order_banner.jpg"
       and photo_calls[0][2].startswith("◈ Order")
-      and "◈ Regular 1 Hari: <b>Rp240</b>" in (photo_calls[0][2] or "")
+      and "◇ Regular 1 Hari: <b>Rp240</b>" in (photo_calls[0][2] or "")
       and "GSuite Special (Support Payment)" in (photo_calls[0][2] or "")
       and photo_calls[0][3] == "5046509860389126442", repr(photo_calls))
 b.send_photo_cached = _real_send_photo
