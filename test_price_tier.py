@@ -242,10 +242,10 @@ check("C5 GXP flat 2400 Sabtu dan Senin, baru = lama",
 # ================= D. baris harga GXP flat =================
 check("D1 gxp_price_line Sabtu: list polos Rp2.400, tanpa coret/hemat",
       b.gxp_price_line(_SAT) ==
-      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)")
+      "◇ GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)")
 check("D2 gxp_price_line Senin: sama persis dengan Sabtu",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)"
+      "◇ GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)"
       and b.gxp_price_line(_MON) == b.gxp_price_line(_SAT))
 
 # ================= E. layar Order flat =================
@@ -253,10 +253,10 @@ reset_files()
 install_stubs([])
 text_new = "\n".join(b.order_price_lines(NEW))
 check("E1 layar Order pengguna baru: 240/560/880/1270, 7 Hari hemat 48%",
-      "◈ Regular 1 Hari: <b>Rp240</b>" in text_new
-      and "◈ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in text_new
-      and "◈ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in text_new
-      and "◈ Hotmail/Outlook: mulai <b>Rp1.270</b>" in text_new,
+      "◇ Regular 1 Hari: <b>Rp240</b>" in text_new
+      and "◇ Regular 3 Hari: <b>Rp560</b> <b><i>(hemat 22%)</i></b>" in text_new
+      and "◇ Regular 7 Hari: <b>Rp880</b> <b><i>(hemat 48%)</i></b>" in text_new
+      and "◇ Hotmail/Outlook: mulai <b>Rp1.270</b>" in text_new,
       text_new[-600:])
 reset_files()
 install_stubs(orders_with("done"))
