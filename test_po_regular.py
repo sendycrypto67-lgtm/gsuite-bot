@@ -240,7 +240,7 @@ install_stubs([])
 check("A1 menu: Regular stok 9 (< min 10) tampil Habis (bisa Pre-Order)",
       b._stock_line("Regular 1 Hari",
                     {"id": "regular_1d", "stock": 9, "available": True}, 10)
-      == "◈ Regular 1 Hari: ❌ Habis (bisa Pre-Order)")
+      == "◇ Regular 1 Hari: ❌ Habis (bisa Pre-Order)")
 check("A2 menu: Regular stok cukup TIDAK ada suffix Pre-Order",
       "(bisa Pre-Order)" not in b._stock_line(
           "Regular 1 Hari",
@@ -248,10 +248,10 @@ check("A2 menu: Regular stok cukup TIDAK ada suffix Pre-Order",
 check("A3 menu: produk maintenance (available False) TIDAK ada suffix",
       b._stock_line("Regular 1 Hari",
                     {"id": "regular_1d", "stock": 0, "available": False}, 10)
-      == "◈ Regular 1 Hari: ❌ Habis")
+      == "◇ Regular 1 Hari: ❌ Habis")
 check("A4 menu: produk None tetap Habis tanpa suffix",
       b._stock_line("Regular 1 Hari", None, 10)
-      == "◈ Regular 1 Hari: ❌ Habis")
+      == "◇ Regular 1 Hari: ❌ Habis")
 check("A5 menu: suffix konstanta persis",
       b.PO_MENU_SUFFIX == " (bisa Pre-Order)")
 
@@ -686,10 +686,10 @@ for _row in (edits[-1][2] or {}).get("inline_keyboard") or []:
     for _btn in _row:
         _menu_btns.append((_btn.get("text"), _btn.get("callback_data")))
 check("J9 layar Order: Pre-Order + Langganan paling bawah sebelum Kembali",
-      _menu_btns[-3:] == [("⏳ Pre-Order", "preorder_list"),
-                          ("🔁 Langganan", "sub:list"),
+      _menu_btns[-3:] == [("◇ Pre-Order", "preorder_list"),
+                          ("◇ Langganan", "sub:list"),
                           ("« Kembali", "menu")]
-      and ("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp") in _menu_btns,
+      and ("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp") in _menu_btns,
       repr(_menu_btns))
 
 # ---------- K. push GXP TIDAK DIUBAH ----------
@@ -701,7 +701,7 @@ check("K2 STOCK_EMPTY_GXP_BUTTON persis (tidak diubah)",
 _cat_gxp = _cat(9)
 _cat_gxp[-1]["stock"] = 161
 check("K3 menu /start: GXP stok sesuai saldo (161), bukan 999+ (Sendy 11 Des 2026)",
-      "◈ 💳 GSuite Special: <b>161</b> ( <b><i>Pre-Order</i></b>) ✅"
+      "◇ GSuite Special: <b>161</b> ( <b><i>Pre-Order</i></b>) ✅"
       in b.welcome_text(NEW, "newuser", _cat_gxp)
       and "999+" not in b.welcome_text(NEW, "newuser", _cat_gxp),
       b.welcome_text(NEW, "newuser", _cat_gxp)[:600])
