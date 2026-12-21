@@ -85,10 +85,10 @@ _rows156 = _order_rows(156)
 check("order: Hotmail stok 156 (< min 200) tampil Habis, bukan angka",
       _rows156[1] == [("◇ HOTMAIL/OUTLOOK (Habis)", "order_hotmail", "primary")],
       repr(_rows156[1]))
-check("order: Regular dan GXP hijau, gaya sama",
-      _rows156[2] == [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")]
-      and _rows156[0][0][2] == _rows156[2][0][2] == "success"
-      and sum(1 for row in _rows156 for btn in row if btn[2] == "success") == 2,
+check("order: hanya Regular hijau, Special biru (22 Des 04:04 WIB)",
+      _rows156[2] == [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "primary")]
+      and _rows156[0][0][2] == "success"
+      and sum(1 for row in _rows156 for btn in row if btn[2] == "success") == 1,
       repr(_rows156))
 check("order: GSuite Regular hijau paling atas",
       _rows156[0] == [("◇ GSuite Regular (Paling Laris) 🔥", "order_gsuite", "success")], repr(_rows156[0]))
