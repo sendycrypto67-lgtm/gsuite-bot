@@ -321,7 +321,7 @@ def gxp_sell_price(epoch=None, chat_id=None, tier=None):
 def gxp_price_line(epoch=None, chat_id=None, tier=None):
     """GXP price line for the welcome menu: plain flat list price.
     The arguments are kept for callers and ignored."""
-    return ("◈ 🏷 💳 GSuite Special (Support Payment): <b>%s</b> "
+    return ("◇ GSuite Special (Support Payment): <b>%s</b> "
             "(Pre-Order)" % rp(GXP_LIST_PRICE))
 # Jumlah akun yang ditawarkan saat Order (ikut bot MM GSuite):
 # GSuite: 10/20/50/100/200/300/500 (default 50, min 10). Hotmail: 200/500 (min 200).
@@ -10093,9 +10093,9 @@ def save_pref(chat_id, key, value):
 STRINGS = {
     "id": {
         "menu_order": "⚡ Beli",
-        "menu_preorder": "⏳ Pre-Order",
+        "menu_preorder": "◇ Pre-Order",
         "menu_balance": "💰 Saldo Saya",
-        "menu_subscription": "🔁 Langganan",
+        "menu_subscription": "◇ Langganan",
         "menu_info": "◈ Info",
         "menu_account": "👤 Akun Saya",
         "menu_language": "🌐 Bahasa / Language",
@@ -10110,10 +10110,10 @@ STRINGS = {
         "welcome_balance": "◈ Saldo Saya: <b>{balance}</b>",
         "welcome_stock_head": "<blockquote>✦ Stok ❞</blockquote>",
         "welcome_price_head": "<blockquote>✦ Harga ❞</blockquote>",
-        "welcome_regular_from": "◈ Regular mulai <b>{price}</b>/akun",
-        "welcome_gacha_price": "• 🎲 GSuite Gacha 0,5-10 Hari — {price}/akun (umur undian, tanpa garansi)",
-        "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/akun",
-        "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/akun",
+        "welcome_regular_from": "◇ Regular mulai <b>{price}</b>/akun",
+        "welcome_gacha_price": "◇ GSuite Gacha 0,5-10 Hari — {price}/akun (umur undian, tanpa garansi)",
+        "welcome_hotmail_price": "◇ Hotmail <b>{price}</b>/akun",
+        "welcome_gxp_price": "◇ GSuite Special <b>{price}</b>/akun",
         "welcome_stats_head": "<blockquote>✦ Statistik ❞</blockquote>",
         "welcome_stats_orders": "◈ <b>{orders}</b> order • <b>{users}</b> user",
         "welcome_stats_created": "◈ <b>{created}</b> akun dibuat",
@@ -10127,9 +10127,9 @@ STRINGS = {
     },
     "en": {
         "menu_order": "⚡ Buy",
-        "menu_preorder": "⏳ Pre-Order",
+        "menu_preorder": "◇ Pre-Order",
         "menu_balance": "💰 My Balance",
-        "menu_subscription": "🔁 Subscription",
+        "menu_subscription": "◇ Subscription",
         "menu_info": "◈ Info",
         "menu_account": "👤 My Account",
         "menu_language": "🌐 Language",
@@ -10144,10 +10144,10 @@ STRINGS = {
         "welcome_balance": "◈ My Balance: <b>{balance}</b>",
         "welcome_stock_head": "<blockquote>✦ Stock ❞</blockquote>",
         "welcome_price_head": "<blockquote>✦ Prices ❞</blockquote>",
-        "welcome_regular_from": "◈ Regular from <b>{price}</b>/account",
-        "welcome_gacha_price": "• 🎲 GSuite Gacha 0.5-10 Days — {price}/account (random lifetime, no warranty)",
-        "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/account",
-        "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/account",
+        "welcome_regular_from": "◇ Regular from <b>{price}</b>/account",
+        "welcome_gacha_price": "◇ GSuite Gacha 0.5-10 Days — {price}/account (random lifetime, no warranty)",
+        "welcome_hotmail_price": "◇ Hotmail <b>{price}</b>/account",
+        "welcome_gxp_price": "◇ GSuite Special <b>{price}</b>/account",
         "welcome_stats_head": "<blockquote>✦ Statistics ❞</blockquote>",
         "welcome_stats_orders": "◈ <b>{orders}</b> orders • <b>{users}</b> users",
         "welcome_stats_created": "◈ <b>{created}</b> accounts created",
@@ -10225,7 +10225,8 @@ def t(chat_id, key, **fmt):
 # (mis. kata tunggal umum yang muncul di alamat email pembeli).
 PHRASES_EN = {
     '🎲 GSuite Gacha 0,5-10 Hari (BETA)': '🎲 GSuite Gacha 0.5-10 Days (BETA)',
-    '🎲 GSuite Gacha 0,5-10 Hari': '🎲 GSuite Gacha 0.5-10 Days',
+    '◇ GSuite Regular (Paling Laris) 🔥': '◇ GSuite Regular (Best Seller) 🔥',
+    '◇ GSuite Gacha 0,5-10 Hari': '◇ GSuite Gacha 0.5-10 Days',
     'Harga: Rp320/akun': 'Price: Rp320/account',
     'Umurnya undian, bisa setengah hari, bisa sampai 10 hari. Dapat umur panjang berarti hemat besar dibanding Regular 7 Hari Rp880.': 'The lifetime is random, from half a day up to 10 days. A long lifetime means big savings compared with Regular 7 Days at Rp880.',
     '⚠️ Baca dulu sebelum beli:': '⚠️ Read this before buying:',
@@ -12416,16 +12417,16 @@ def _stock_line(label, product, min_qty, chat_id=None):
     dan tersedia (bukan maintenance/dijeda), supaya pembeli tahu ada
     jalan lain. _stock_line hanya dipakai baris Regular di /start."""
     if product is None:
-        return "◈ %s: %s" % (label, t(chat_id, "stock_out"))
+        return "◇ %s: %s" % (label, t(chat_id, "stock_out"))
     if is_paused(product.get("id")):
-        return "◈ %s: %s" % (label, t(chat_id, "stock_paused"))
+        return "◇ %s: %s" % (label, t(chat_id, "stock_paused"))
     stock = product.get("stock") or 0
     if not product.get("available") or stock < min_qty:
         if product.get("available"):
-            return "◈ %s: %s%s" % (label, t(chat_id, "stock_out"),
+            return "◇ %s: %s%s" % (label, t(chat_id, "stock_out"),
                                    t(chat_id, "stock_po_suffix"))
-        return "◈ %s: %s" % (label, t(chat_id, "stock_out"))
-    return "◈ %s: <b>%s</b> ✅" % (label, fmt_n(stock))
+        return "◇ %s: %s" % (label, t(chat_id, "stock_out"))
+    return "◇ %s: <b>%s</b> ✅" % (label, fmt_n(stock))
 
 
 def _stock_section(label, product, min_qty):
@@ -12453,15 +12454,17 @@ def order_price_lines(chat_id):
     _p7 = tier_sell_price("regular_7d")
     _ph = tier_sell_price("hotmail")
     _pg = tier_sell_price(GACHA_PRODUCT_ID)
+    # Urutan Sendy 22 Des 2026: Regular paling laris duluan, lalu
+    # Hotmail, Special, Gacha paling bawah; tanda ◇, tanpa emoji.
     return ["<blockquote>✦ Harga ❞</blockquote>",
-            gxp_price_line(),
-            "◈ Regular 1 Hari: <b>%s</b>" % rp(_p1),
-            "◈ Regular 3 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
+            "◇ Regular 1 Hari: <b>%s</b>" % rp(_p1),
+            "◇ Regular 3 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
                 rp(_p3), _hemat_vs_1d(_p3, 3, _p1)),
-            "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
+            "◇ Regular 7 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
                 rp(_p7), _hemat_vs_1d(_p7, 7, _p1)),
-            "• 🎲 GSuite Gacha 0,5-10 Hari — %s/akun (umur undian, tanpa garansi)" % rp(_pg),
-            "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(_ph)]
+            "◇ Hotmail/Outlook: mulai <b>%s</b>" % rp(_ph),
+            gxp_price_line(),
+            "◇ GSuite Gacha 0,5-10 Hari: <b>%s</b> (umur undian, tanpa garansi)" % rp(_pg)]
 
 
 def welcome_text(chat_id, username, products):
@@ -12502,22 +12505,28 @@ def welcome_text(chat_id, username, products):
                                  MIN_GSUITE_QTY, chat_id))
         lines.append(_stock_line(t(chat_id, "stock_regular_7d"), reg7,
                                  MIN_GSUITE_QTY, chat_id))
-        _gacha_stock = (gacha or {}).get("stock") or 0
-        _en = user_lang(chat_id) == "en"
-        if gacha and gacha.get("available") and not is_paused(GACHA_PRODUCT_ID) \
-                and _gacha_stock >= MIN_GACHA_QTY:
-            lines.append("• 🎲 Gacha %s: %s %s" % (
-                "0.5-10 Days" if _en else "0,5-10 Hari",
-                fmt_n(_gacha_stock), "accounts" if _en else "akun"))
+    # Urutan stok beranda (Sendy 22 Des 2026): Regular, Hotmail,
+    # Special, Gacha paling bawah, sama dengan menu Order.
+    if hot:
+        if is_paused("hotmail"):
+            lines.append("◇ Hotmail: %s" % t(chat_id, "stock_paused"))
+        elif not hot.get("available"):
+            lines.append("◇ Hotmail: ⏸ <i>Maintenance</i>")
         else:
-            lines.append("• 🎲 Gacha %s: %s" % (
-                "0.5-10 Days" if _en else "0,5-10 Hari",
-                t(chat_id, "stock_out")))
+            # Aturan yang sama seperti Regular (Sendy 4 Des 2026): stok
+            # di bawah minimum order tidak bisa dibeli — tampil Habis.
+            hot_stock = hot.get("stock") or 0
+            if hot_stock < MIN_HOTMAIL_QTY:
+                lines.append("◇ Hotmail: %s" % t(chat_id, "stock_out"))
+            else:
+                lines.append("◇ Hotmail: <b>%s</b> ✅" % fmt_n(hot_stock))
+    else:
+        lines.append("◇ Hotmail: %s" % t(chat_id, "stock_out"))
     if gxp:
         if is_paused("gxp_gpy"):
-            lines.append("◈ 💳 GSuite Special: %s" % t(chat_id, "stock_paused"))
+            lines.append("◇ GSuite Special: %s" % t(chat_id, "stock_paused"))
         elif not gxp.get("available"):
-            lines.append("◈ 💳 GSuite Special: ⏸ <i>Maintenance</i>")
+            lines.append("◇ GSuite Special: ⏸ <i>Maintenance</i>")
         else:
             # Stok GXP sesuai saldo reseller (Sendy 11 Des 2026): bukan
             # 999+ lagi. get_products sudah membatasi "stock" GXP jadi
@@ -12525,26 +12534,22 @@ def welcome_text(chat_id, username, products):
             # Di bawah minimum order 20 = tidak bisa dibeli = Habis.
             gxp_stock = gxp.get("stock") or 0
             if gxp_stock < MIN_GXP_QTY:
-                lines.append("◈ 💳 GSuite Special: %s" % t(chat_id, "stock_out"))
+                lines.append("◇ GSuite Special: %s" % t(chat_id, "stock_out"))
             else:
-                lines.append("◈ 💳 GSuite Special: <b>%s</b> ( <b><i>Pre-Order</i></b>) ✅"
+                lines.append("◇ GSuite Special: <b>%s</b> ( <b><i>Pre-Order</i></b>) ✅"
                              % fmt_n(gxp_stock))
-    # Hotmail PALING BAWAH (Sendy 5 Des 2026), di bawah GXP.
-    if hot:
-        if is_paused("hotmail"):
-            lines.append("◈ Hotmail: %s" % t(chat_id, "stock_paused"))
-        elif not hot.get("available"):
-            lines.append("◈ Hotmail: ⏸ <i>Maintenance</i>")
-        else:
-            # Aturan yang sama seperti Regular (Sendy 4 Des 2026): stok
-            # di bawah minimum order tidak bisa dibeli — tampil Habis.
-            hot_stock = hot.get("stock") or 0
-            if hot_stock < MIN_HOTMAIL_QTY:
-                lines.append("◈ Hotmail: %s" % t(chat_id, "stock_out"))
-            else:
-                lines.append("◈ Hotmail: <b>%s</b> ✅" % fmt_n(hot_stock))
+    # Gacha paling bawah (Sendy 22 Des 2026), tanda ◇ tanpa emoji.
+    _gacha_stock = (gacha or {}).get("stock") or 0
+    _en = user_lang(chat_id) == "en"
+    if gacha and gacha.get("available") and not is_paused(GACHA_PRODUCT_ID) \
+            and _gacha_stock >= MIN_GACHA_QTY:
+        lines.append("◇ Gacha %s: %s %s" % (
+            "0.5-10 Days" if _en else "0,5-10 Hari",
+            fmt_n(_gacha_stock), "accounts" if _en else "akun"))
     else:
-        lines.append("◈ Hotmail: %s" % t(chat_id, "stock_out"))
+        lines.append("◇ Gacha %s: %s" % (
+            "0.5-10 Days" if _en else "0,5-10 Hari",
+            t(chat_id, "stock_out")))
     # Prices are flat for all users (Sendy 9 Des 2026): 240/560/880/
     # 1270, GXP 2400. Perapihan beranda (Sendy 7 Des 2026 22:00 WIB):
     # di beranda tinggal SATU baris ringkas — Regular mulai (harga
@@ -12555,10 +12560,10 @@ def welcome_text(chat_id, username, products):
     lines += ["",
               t(chat_id, "welcome_price_head"),
               t(chat_id, "welcome_regular_from", price=rp(_p1)),
-              t(chat_id, "welcome_gacha_price",
-                price=rp(tier_sell_price(GACHA_PRODUCT_ID))),
               t(chat_id, "welcome_hotmail_price", price=rp(_ph)),
-              t(chat_id, "welcome_gxp_price", price=rp(gxp_sell_price()))]
+              t(chat_id, "welcome_gxp_price", price=rp(gxp_sell_price())),
+              t(chat_id, "welcome_gacha_price",
+                price=rp(tier_sell_price(GACHA_PRODUCT_ID)))]
     # Statistik ringkas di beranda paling bawah, di bawah Harga
     # (Sendy 19 Des 2026 20:47 WIB, pindah dari Info): bukti sosial
     # order, user pembeli, akun dibuat. Uptime dan hotmail terjual
@@ -14474,23 +14479,23 @@ ORDER_BANNER_EFFECT_ID = "5046509860389126442"
 def _order_menu_keyboard(products, chat_id=None):
     """Keyboard layar Order (dipakai show_order_menu dan
     show_order_menu_with_banner supaya label/warna satu sumber).
-    GXP tetap hijau dan menjadi SATU-SATUNYA tombol hijau (Sendy
-    5 Des 2026, push GXP); Hotmail hijau -> biru. Hotmail di bawah
+    GSuite Regular dan GXP hijau (Sendy 22 Des 2026); Gacha di
+    bawah Special; semua tombol tanda ◇ tanpa emoji. Hotmail di bawah
     minimum order (200) tampil "❌ Habis" biru — BUKAN hijau dengan
     angka stok (Sendy 5 Des 2026: layar Order harus pakai aturan
     bisa-dibeli yang sama dengan /start)."""
     hot = find_product(products, "hotmail")
     hot_stock = hot.get("stock") if hot else 0
     if hot and hot_stock >= MIN_HOTMAIL_QTY:
-        hot_label = "◈ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock)
+        hot_label = "◇ HOTMAIL/OUTLOOK (stok %s)" % fmt_n(hot_stock)
     else:
-        hot_label = "◈ HOTMAIL/OUTLOOK (❌ Habis)"
+        hot_label = "◇ HOTMAIL/OUTLOOK (Habis)"
     return inline_keyboard([
-        [("◈ GSuite", "order_gsuite", "primary")],
-        [("🎲 GSuite Gacha 0,5-10 Hari — %s/akun"
-          % rp(tier_sell_price(GACHA_PRODUCT_ID)), "order_gacha", "primary")],
+        [("◇ GSuite Regular (Paling Laris) 🔥", "order_gsuite", "success")],
         [(hot_label, "order_hotmail", "primary")],
-        [("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
+        [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
+        [("◇ GSuite Gacha 0,5-10 Hari — %s/akun"
+          % rp(tier_sell_price(GACHA_PRODUCT_ID)), "order_gacha", "primary")],
         # Pre-Order + Langganan pindah dari beranda ke menu Order,
         # paling bawah, Langganan terakhir sebelum Kembali
         # (Sendy 17 Des 2026, preview disetujui).
