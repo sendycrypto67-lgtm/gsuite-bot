@@ -4612,11 +4612,15 @@ def _is_wallet_paid_order(order):
     manual_total > 0 — padahal manual_total sudah > 0 sejak order
     dibuat, bahkan sebelum bayar. Dipakai gerbang kredit dompet —
     order belum bayar tidak pernah boleh dikredit."""
-    if not order:
+    # Perawatan 22 Des 2026, skenario (f): entri korup bukan dict /
+    # nominal bukan angka tidak boleh crash gerbang ini — satu entri
+    # rusak memacetkan sapuan kredit semua order valid di belakangnya.
+    # Nominal korup bukan bukti bayar.
+    if not isinstance(order, dict) or not order:
         return False
     if order.get("paid_via_balance"):
         return True
-    if int(order.get("balance_paid") or 0) > 0:
+    if _safe_int(order.get("balance_paid")) > 0:
         return True
     if order.get("auto_paid"):
         return True
@@ -4626,7 +4630,7 @@ def _is_wallet_paid_order(order):
     # preorder 40+ menit padahal MM sudah success. karuhun_paid_amount
     # hanya ditulis saat API Karuhun positif bilang terbayar (F8),
     # jadi ini bukti bayar yang sama kuatnya dengan auto_paid.
-    if int(order.get("karuhun_paid_amount") or 0) > 0:
+    if _safe_int(order.get("karuhun_paid_amount")) > 0:
         return True
     return False
 
@@ -8841,9 +8845,13 @@ def _find_unclaimed_mm_order(order, orders):
     except Exception as e:
         log("cari order MM lama gagal: %s" % e)
         return None
+    # Perawatan 22 Des 2026, skenario (f): entri korup bukan dict /
+    # quantity bukan angka di daftar order bot maupun respons MM
+    # tidak boleh menggagalkan pencarian adopsi — resolver kredit
+    # menunggu selamanya kalau pencarian ini selalu melempar.
     claimed = set()
-    for o in orders:
-        if o.get("trx_id"):
+    for o in orders or []:
+        if isinstance(o, dict) and o.get("trx_id"):
             claimed.add(o.get("trx_id"))
     # Jendela adopsi (audit 2 Des 2026, K4): jangkarkan ke waktu create MM
     # TERAKHIR (mm_last_create_at), bukan created_at order bot. Order bot
@@ -8852,17 +8860,20 @@ def _find_unclaimed_mm_order(order, orders):
     # tidak pernah diadopsi — malah membuat order baru (duplikat).
     # Fallback ke created_at kalau mm_last_create_at belum tersimpan
     # (order dari sebelum perbaikan ini).
-    anchor = int(order.get("mm_last_create_at") or order.get("created_at") or 0)
+    anchor = (_safe_int(order.get("mm_last_create_at"))
+              or _safe_int(order.get("created_at")))
     lo = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(anchor))
     hi = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(anchor + 900))
     best = None
     _cands = 0
     for m in mm_orders:
+        if not isinstance(m, dict):
+            continue
         if m.get("trx_id") in claimed:
             continue
         if m.get("product") != order.get("product"):
             continue
-        if int(m.get("quantity") or 0) != int(order.get("quantity") or 0):
+        if _safe_int(m.get("quantity")) != _safe_int(order.get("quantity")):
             continue
         mc = str(m.get("created_at") or "")
         if not (lo <= mc <= hi):
@@ -9221,10 +9232,16 @@ def placing_order_reaper_once():
     touched = 0
     changed = False
     for o in orders:
+        # Perawatan 22 Des 2026, skenario (f): entri korup bukan
+        # dict / placing_since bukan angka tidak boleh memacetkan
+        # reaper — order yatim valid di belakangnya ikut nyangkut.
+        if not isinstance(o, dict):
+            continue
         if o.get("status") != "placing_order":
             continue
-        since = o.get("placing_since") or o.get("created_at") or 0
-        if now - int(since or 0) <= PLACING_ORDER_TIMEOUT:
+        since = (_safe_int(o.get("placing_since"))
+                 or _safe_int(o.get("created_at")))
+        if now - since <= PLACING_ORDER_TIMEOUT:
             continue
         if o.get("order_id") in FULFILL_IN_PROGRESS:
             continue
@@ -9275,21 +9292,33 @@ def failed_order_credit_loop():
             if _sweep_try_acquire("failed_credit"):
                 try:
                     for order in load_orders():
-                        st = order.get("status")
-                        if st in ("failed_api", "failed_stock", "failed_balance"):
-                            if not _is_wallet_paid_order(order):
-                                continue
-                            _resolve_failed_paid_order(order)
-                        elif st == "preorder_waiting":
-                            if not _is_wallet_paid_order(order):
-                                # Insiden 8 Des 2026: lewatan diam-diam di
-                                # sini menyembunyikan order GXP berbayar
-                                # yang tidak tersapu 40+ menit. Catat
-                                # supaya ketahuan di log, bukan diam.
-                                log("sapuan preorder %s: belum ada bukti bayar, lewati"
-                                    % order.get("order_id"))
-                                continue
-                            _resolve_preorder_waiting(order)
+                        # Perawatan 22 Des 2026, skenario (f): entri
+                        # korup / satu resolver yang melempar tidak
+                        # boleh membatalkan seluruh putaran — sapuan
+                        # PO dan reaper di bawah ikut tidak jalan
+                        # tiap putaran dan order berbayar nyangkut.
+                        if not isinstance(order, dict):
+                            continue
+                        try:
+                            st = order.get("status")
+                            if st in ("failed_api", "failed_stock", "failed_balance"):
+                                if not _is_wallet_paid_order(order):
+                                    continue
+                                _resolve_failed_paid_order(order)
+                            elif st == "preorder_waiting":
+                                if not _is_wallet_paid_order(order):
+                                    # Insiden 8 Des 2026: lewatan diam-diam di
+                                    # sini menyembunyikan order GXP berbayar
+                                    # yang tidak tersapu 40+ menit. Catat
+                                    # supaya ketahuan di log, bukan diam.
+                                    log("sapuan preorder %s: belum ada bukti bayar, lewati"
+                                        % order.get("order_id"))
+                                    continue
+                                _resolve_preorder_waiting(order)
+                        except Exception as _e:
+                            log("sapuan order %s error, lanjut order "
+                                "berikutnya: %s"
+                                % (order.get("order_id"), _e))
                     # Sapuan PO Regular (Sendy, 6 Des 2026): jalan juga di
                     # loop ini (selalu jalan, walau QRIS dinamis mati) supaya
                     # PO tetap terpenuhi — sekali per putaran, dijaga kunci
@@ -9330,6 +9359,10 @@ def paid_waiting_resume_once():
     2026 23:09: tidak ada retry lagi)."""
     orders = load_orders()
     for o in list(orders):
+        # Perawatan 22 Des 2026, skenario (f): entri korup bukan
+        # dict / tanpa order_id tidak boleh memacetkan sapuan ini.
+        if not isinstance(o, dict) or not o.get("order_id"):
+            continue
         if o.get("status") != "awaiting_admin":
             continue
         if not o.get("auto_paid"):
@@ -9361,6 +9394,8 @@ def paid_waiting_resume_once():
     # (Sendy 2 Des 2026 23:09: tidak ada retry lagi), jangan
     # dilanjutkan walau saldo sudah cukup.
     for o in load_orders():
+        if not isinstance(o, dict) or not o.get("order_id"):
+            continue
         if o.get("status") != "failed_balance":
             continue
         if not _is_wallet_paid_order(o):
@@ -17884,6 +17919,25 @@ def _fulfill_worker():
             _FULFILL_QUEUE.task_done()
 
 
+def _clear_stale_fulfill_queued():
+    """Bersihkan flag fulfill_queued nyangkut dari proses sebelumnya
+    (startup sesudah crash/restart): antrean worker di memori hilang,
+    jadi flag persisten itu tidak boleh memblokir antrean ulang.
+    Perawatan 22 Des 2026, skenario (f): entri order korup bukan
+    dict dulu membuat pembersihan ini gagal total (exception ditelan
+    pemanggil) dan order berbayar valid tidak pernah bisa antre lagi.
+    Balik jumlah flag yang dibersihkan."""
+    orders = load_orders()
+    changed = 0
+    for o in orders:
+        if isinstance(o, dict) and o.get("fulfill_queued"):
+            o["fulfill_queued"] = False
+            changed += 1
+    if changed:
+        save_orders(orders)
+    return changed
+
+
 def _start_fulfill_worker():
     if _FULFILL_WORKER_STARTED[0]:
         return
@@ -20529,14 +20583,7 @@ def main():
     # (T8): kalau bot mati saat order diantre, flagnya tidak boleh
     # memblokir antrean ulang.
     try:
-        _orders = load_orders()
-        _changed = False
-        for _o in _orders:
-            if _o.get("fulfill_queued"):
-                _o["fulfill_queued"] = False
-                _changed = True
-        if _changed:
-            save_orders(_orders)
+        _clear_stale_fulfill_queued()
     except Exception:
         pass
     _RESTOCK_CREDIT_ENABLED[0] = True
