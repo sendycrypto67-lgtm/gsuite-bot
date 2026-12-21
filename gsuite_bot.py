@@ -14479,7 +14479,8 @@ ORDER_BANNER_EFFECT_ID = "5046509860389126442"
 def _order_menu_keyboard(products, chat_id=None):
     """Keyboard layar Order (dipakai show_order_menu dan
     show_order_menu_with_banner supaya label/warna satu sumber).
-    GSuite Regular dan GXP hijau (Sendy 22 Des 2026); Gacha di
+    Hanya GSuite Regular hijau, Special biru biasa supaya pembeli
+    terdorong ke Regular (Sendy 22 Des 2026 04:04 WIB); Gacha di
     bawah Special; semua tombol tanda ◇ tanpa emoji. Hotmail di bawah
     minimum order (200) tampil "❌ Habis" biru — BUKAN hijau dengan
     angka stok (Sendy 5 Des 2026: layar Order harus pakai aturan
@@ -14493,7 +14494,7 @@ def _order_menu_keyboard(products, chat_id=None):
     return inline_keyboard([
         [("◇ GSuite Regular (Paling Laris) 🔥", "order_gsuite", "success")],
         [(hot_label, "order_hotmail", "primary")],
-        [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
+        [("◇ GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "primary")],
         [("◇ GSuite Gacha 0,5-10 Hari — %s/akun"
           % rp(tier_sell_price(GACHA_PRODUCT_ID)), "order_gacha", "primary")],
         # Pre-Order + Langganan pindah dari beranda ke menu Order,
