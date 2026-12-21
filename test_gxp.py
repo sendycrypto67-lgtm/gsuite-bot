@@ -158,10 +158,10 @@ check("GXP flat: tidak ada lagi gxp_promo_day",
       not hasattr(b, "gxp_promo_day"))
 check("GXP flat: baris harga Sabtu = list polos + 💳 di awal",
       b.gxp_price_line(_SAT) ==
-      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)")
+      "◇ GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)")
 check("GXP flat: baris harga Senin = list polos + 💳 di awal",
       b.gxp_price_line(_MON) ==
-      "◈ 🏷 💳 GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)")
+      "◇ GSuite Special (Support Payment): <b>Rp2.400</b> (Pre-Order)")
 check("GXP flat: sell_price_for_user GXP = 2400",
       b.sell_price_for_user("gxp_gpy", 20, CHAT) == 2400
       and b.sell_price_for_user("gxp_gpy", 20, CHAT) == b.gxp_sell_price())
@@ -228,11 +228,11 @@ install_stubs()
 b.load_balance_snapshot = lambda: 116500
 _text = b.welcome_text(CHAT, "tester", [dict(p) for p in CATALOG])
 check("G18 sambutan: harga ringkas ke bawah (Regular mulai, Hotmail, GSuite Special) %s" % _today_price,
-      "◈ Regular mulai <b>Rp240</b>/akun" in _text
-      and "◈ Hotmail <b>Rp1.270</b>/akun" in _text
-      and "◈ 💳 GSuite Special <b>%s</b>/akun" % _today_price in _text
+      "◇ Regular mulai <b>Rp240</b>/akun" in _text
+      and "◇ Hotmail <b>Rp1.270</b>/akun" in _text
+      and "◇ GSuite Special <b>%s</b>/akun" % _today_price in _text
       and "GXP" not in _text
-      and "◈ Regular 1 Hari: <b>" not in _text, _text[:600])
+      and "◇ Regular 1 Hari: <b>" not in _text, _text[:600])
 _order_lines = "\n".join(b.order_price_lines(CHAT))
 check("G18b layar Order: baris harga GXP lengkap %s + Pre-Order" % _today_price,
       "GSuite Special (Support Payment)" in _order_lines and _today_price in _order_lines
