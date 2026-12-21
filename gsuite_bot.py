@@ -4156,16 +4156,18 @@ def save_one_order(order):
     with DATA_LOCK:
         orders = load_orders()
         for i, o in enumerate(orders):
-            if o.get("order_id") == order["order_id"]:
+            # Perawatan 21 Des 2026 pagi: entri korup bukan dict /
+            # _v bukan angka tidak boleh memacetkan simpan order valid.
+            if isinstance(o, dict) and o.get("order_id") == order["order_id"]:
                 # Salinan basi tidak boleh menimpa tulisan lebih baru
                 # (audit 14 Des 2026, worker paralel).
-                if int(order.get("_v") or 0) < int(o.get("_v") or 0):
+                if _safe_int(order.get("_v")) < _safe_int(o.get("_v")):
                     return
-                order["_v"] = int(o.get("_v") or 0) + 1
+                order["_v"] = _safe_int(o.get("_v")) + 1
                 orders[i] = order
                 break
         else:
-            order["_v"] = int(order.get("_v") or 0) + 1
+            order["_v"] = _safe_int(order.get("_v")) + 1
             orders.append(order)
         save_orders(orders)
 
@@ -9533,8 +9535,13 @@ def po_regular_resume_once():
         _PO_SWEEP_IN_PROGRESS[0] = True
     try:
         orders = load_orders()
+        # Perawatan 21 Des 2026 pagi (skenario a): satu entri korup
+        # bukan dict / quantity / created_at / modal_total bukan
+        # angka di antrean tidak boleh memacetkan sapuan PO valid
+        # di belakangnya saat restock besar datang.
         waiting = [o for o in orders
-                   if o.get("status") == "preorder_waiting"
+                   if isinstance(o, dict)
+                   and o.get("status") == "preorder_waiting"
                    and o.get("po_regular") and not o.get("trx_id")
                    and not o.get("wallet_credited")]
         if not waiting:
@@ -9555,18 +9562,19 @@ def po_regular_resume_once():
             key = (o.get("product"), o.get("tipe") or "urut")
             groups.setdefault(key, []).append(o)
         for key in groups:
-            groups[key].sort(key=lambda x: (x.get("created_at") or 0,
-                                            x.get("order_id") or ""))
+            groups[key].sort(key=lambda x: (_safe_int(x.get("created_at"), 0),
+                                            str(x.get("order_id") or "")))
         candidates = []
         for key in groups:
             candidates.extend(groups[key])
-        candidates.sort(key=lambda x: (x.get("created_at") or 0,
-                                       x.get("order_id") or ""))
+        candidates.sort(key=lambda x: (_safe_int(x.get("created_at"), 0),
+                                       str(x.get("order_id") or "")))
         # Saldo live sekali per putaran.
         acc = mm_get_account()
         if not acc.get("ok"):
             return
-        live_balance = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
+        live_balance = _safe_int(
+            ((acc.get("json") or {}).get("data") or {}).get("balance"), 0)
         products = get_products(force=True)
         if products is None:
             return
@@ -9599,10 +9607,11 @@ def po_regular_resume_once():
         # dihitung ke kedua tipe: belum tahu pool mana yang dipakai.
         _committed_tipe = {}
         for _o2 in orders:
-            if (_o2.get("status") in ("awaiting_admin", "placing_order")
+            if (isinstance(_o2, dict)
+                    and _o2.get("status") in ("awaiting_admin", "placing_order")
                     and _o2.get("auto_paid")):
                 _pid2 = _o2.get("product")
-                _q2 = int(_o2.get("quantity") or 0)
+                _q2 = max(0, _safe_int(_o2.get("quantity"), 0))
                 _committed_units[_pid2] = (
                     _committed_units.get(_pid2, 0) + _q2)
                 _t2 = _o2.get("tipe")
@@ -9615,13 +9624,15 @@ def po_regular_resume_once():
             product = find_product(products, o.get("product"))
             if product is None:
                 continue
-            qty = int(o.get("quantity") or 0)
+            qty = max(0, _safe_int(o.get("quantity"), 0))
+            if qty <= 0:
+                continue
             # Stok efektif pakai saldo bebas (live - cadangan PO yang
             # dibayar lebih dulu; PO sendiri tidak dihitung) dikurangi
             # modal PO yang sudah diantrekan putaran ini.
             _free = live_balance - po_committed_modal(
                 exclude_order_id=o.get("order_id"),
-                before_created_at=o.get("created_at"))
+                before_created_at=_safe_int(o.get("created_at"), 0))
             # Modal kandidat yang baru diantrekan sudah terhitung di
             # po_committed_modal (statusnya awaiting_admin), jangan
             # dikurangkan dua kali (audit 14 Des 2026).
@@ -9673,7 +9684,9 @@ def po_regular_resume_once():
             if (_eff - _committed_tipe.get((_key, _po_tipe), 0) < qty
                     or _committed_units.get(_key, 0) + qty > _catalog):
                 continue
-            _need = int(o.get("modal_total") or 0)
+            _need = _safe_int(o.get("modal_total"), 0)
+            if _need <= 0:
+                _need = qty * (MODAL_PER_ACCOUNT.get(_key) or 0)
             if _free < _need:
                 _po_alert_balance_once(o)
                 continue
@@ -11218,7 +11231,9 @@ def find_pending_order(orders, chat_id):
 
 def find_order(orders, order_id):
     for o in orders:
-        if o.get("order_id") == order_id:
+        # Perawatan 21 Des 2026 pagi: entri korup bukan dict di
+        # orders.json tidak boleh memacetkan pencarian order valid.
+        if isinstance(o, dict) and o.get("order_id") == order_id:
             return o
     return None
 
@@ -14713,7 +14728,8 @@ def _po_ahead_pids(orders=None):
     Prioritas PO tidak hilang hanya karena statusnya berubah."""
     return {o.get("product") for o in (orders if orders is not None
                                        else load_orders())
-            if o.get("po_regular") and not o.get("wallet_credited")
+            if isinstance(o, dict)
+            and o.get("po_regular") and not o.get("wallet_credited")
             and o.get("status") in ("preorder_waiting", "awaiting_admin",
                                     "placing_order")}
 
@@ -14729,6 +14745,8 @@ def _po_broadcast_blocking_pids(orders=None):
     tetap menahan, prioritas stoknya tidak berubah."""
     blocking = set()
     for o in (orders if orders is not None else load_orders()):
+        if not isinstance(o, dict):
+            continue
         if not (o.get("po_regular") and not o.get("wallet_credited")
                 and o.get("status") in ("preorder_waiting",
                                         "awaiting_admin",
@@ -14831,10 +14849,12 @@ def po_regular_queue_position(order):
     FIFO dari yang paling awal (created_at, lalu order_id)."""
     try:
         same = [o for o in load_orders()
-                if o.get("status") == "preorder_waiting" and o.get("po_regular")
+                if isinstance(o, dict)
+                and o.get("status") == "preorder_waiting" and o.get("po_regular")
                 and o.get("product") == order.get("product")
                 and (o.get("tipe") or "urut") == (order.get("tipe") or "urut")]
-        same.sort(key=lambda o: (o.get("created_at") or 0, o.get("order_id") or ""))
+        same.sort(key=lambda o: (_safe_int(o.get("created_at"), 0),
+                                 str(o.get("order_id") or "")))
         for i, o in enumerate(same, 1):
             if o.get("order_id") == order.get("order_id"):
                 return i, len(same)
