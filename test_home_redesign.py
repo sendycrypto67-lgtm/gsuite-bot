@@ -175,8 +175,8 @@ check("R11 sambutan: TIDAK ada lagi daftar harga 5 baris",
 check("R12 sambutan: stok tetap tampil + header Harga tetap ada + <= 1024 karakter",
       "◈ Regular 1 HARI:" in text and "<blockquote>✦ Harga ❞</blockquote>" in text
       and len(text) <= 1024, "len=%d" % len(text))
-check("R13 sambutan: tetap ringkas (<= 20 baris) dan tanpa channel",
-      len(text.splitlines()) <= 20 and "Channel" not in text
+check("R13 sambutan: tetap ringkas (<= 22 baris, +Gacha 22 Des 2026) dan tanpa channel",
+      len(text.splitlines()) <= 22 and "Channel" not in text
       and "bahangarapan_channel" not in text, "lines=%d" % len(text.splitlines()))
 check("R13b statistik ringkas di beranda bawah Harga, tanpa uptime/hotmail",
       "<blockquote>✦ Statistik ❞</blockquote>" in text
