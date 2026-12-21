@@ -121,8 +121,8 @@ check("P16b stok GXP di bawah min 20 tampil Habis",
 check("P17 Saldo Saya tetap di bawah Halo",
       text.splitlines()[0].startswith("Halo ")
       and text.splitlines()[1].startswith("◈ Saldo Saya:"), text[:200])
-check("P18 sambutan ringkas: <= 20 baris (statistik ringkas 19 Des 2026)",
-      len(text.splitlines()) <= 20, "lines=%d" % len(text.splitlines()))
+check("P18 sambutan ringkas: <= 22 baris (+Gacha 22 Des 2026)",
+      len(text.splitlines()) <= 22, "lines=%d" % len(text.splitlines()))
 
 # /info menampung pindahan dari /start (Sendy 5 Des 2026).
 _captured = {}
