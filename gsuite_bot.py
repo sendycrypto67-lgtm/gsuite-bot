@@ -131,6 +131,12 @@ try:
 except Exception:
     STOCK_EMPTY_TEMPLATES = []
     STOCK_READY_TEMPLATES = []
+try:
+    from stock_ready_365 import (STOCK_READY_1D_TEMPLATES,
+                                 STOCK_READY_137_TEMPLATES)
+except Exception:
+    STOCK_READY_1D_TEMPLATES = []
+    STOCK_READY_137_TEMPLATES = []
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.path.join(BASE_DIR, ".env")
@@ -7194,6 +7200,18 @@ RESTOCK_1D_ABUNDANT_TEXT = (
     "✅ Akun jadi otomatis dalam hitungan menit\n"
     "✅ Bayar QRIS\n\n"
     "👉 Ketik /start dan order sekarang 🚀🎊")
+def restock_1d_abundant_text(now=None):
+    """Teks broadcast khusus 1 Hari: rotasi 365 template (Sendy
+    21 Des 2026), fallback teks lama kalau modul template hilang."""
+    if STOCK_READY_1D_TEMPLATES:
+        # _stock_template_day_index didefinisikan di bawah; dipanggil
+        # saat runtime, bukan saat import.
+        return STOCK_READY_1D_TEMPLATES[
+            _stock_template_day_index(now)
+            % len(STOCK_READY_1D_TEMPLATES)]
+    return RESTOCK_1D_ABUNDANT_TEXT
+
+
 # Debounce broadcast stok habis ke pembeli (Sendy 2 Des 2026):
 # maks 1x per jam, timer terpisah dari timer broadcast restock.
 STOCK_EMPTY_BROADCAST_DEBOUNCE = 3600
@@ -7496,7 +7514,7 @@ def _sync_stock_once_inner(_first):
             enqueue_broadcast(
                 "restock-1d", broadcast_restock_1d,
                 job=("restock-1d",
-                     {"text": RESTOCK_1D_ABUNDANT_TEXT,
+                     {"text": restock_1d_abundant_text(),
                       "en_text": RESTOCK_1D_ABUNDANT_TEXT_EN},
                      "restock-1d"))
             _LAST_RESTOCK_1D_BROADCAST_AT[0] = _now
@@ -7521,7 +7539,7 @@ def _sync_stock_once_inner(_first):
         enqueue_broadcast(
             "restock-1d", broadcast_restock_1d,
             job=("restock-1d",
-                 {"text": RESTOCK_1D_ABUNDANT_TEXT,
+                 {"text": restock_1d_abundant_text(),
                   "en_text": RESTOCK_1D_ABUNDANT_TEXT_EN},
                  "restock-1d"))
         _LAST_RESTOCK_1D_BROADCAST_AT[0] = time.time()
@@ -7687,6 +7705,11 @@ def format_stock_ready_broadcast(products, ready_names=None, now=None):
     Hotmail dengan harga jual). No renewal promise: the MM reseller
     portal has no renewal feature."""
     joined = _join_stock_names(ready_names)
+    if (joined and STOCK_READY_137_TEMPLATES
+            and "1, 3, dan 7" in joined):
+        return STOCK_READY_137_TEMPLATES[
+            _stock_template_day_index(now)
+            % len(STOCK_READY_137_TEMPLATES)]
     if joined and STOCK_READY_TEMPLATES:
         tpl = STOCK_READY_TEMPLATES[
             _stock_template_day_index(now) % len(STOCK_READY_TEMPLATES)]
@@ -8059,7 +8082,7 @@ def _stock_ready_broadcast_texts(products, ready_names=None):
 def broadcast_restock_1d():
     """Broadcast khusus Regular 1 Hari saat stok melimpah (Sendy 9 Des 2026
     07:28 WIB). Teks disetujui persis; channel tidak ikut dipost."""
-    return broadcast_message(RESTOCK_1D_ABUNDANT_TEXT,
+    return broadcast_message(restock_1d_abundant_text(),
                              en_text=RESTOCK_1D_ABUNDANT_TEXT_EN)
 
 
