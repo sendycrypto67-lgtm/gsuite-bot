@@ -274,6 +274,7 @@ SELL_PRICE_PER_ACCOUNT = {
     "regular_7d": 880,      # jual 880/akun (modal 550, biaya 556, untung 324)
     "youtube_b_35d": 2100,  # jual 2100/akun (modal 2000), maintenance: tidak dijual
     "hotmail": 1270,        # jual 1270/akun (modal 800, biaya 808, untung 462)
+    "gsuitemmp_12jam_10hari": 320,  # GSuite Gacha (modal 200, untung 118)
     "gxp_gpy": 2400,        # jual 2400/akun FLAT (modal 1500 sejak 15 Des 2026, biaya 1515, untung 885)
 }
 # Modal per account (Rp) from the MM catalog — used ONLY to compute the
@@ -282,6 +283,7 @@ SELL_PRICE_PER_ACCOUNT = {
 MODAL_PER_ACCOUNT = {
     "regular_1d": 150, "regular_3d": 350, "regular_7d": 550,
     "youtube_b_35d": 2000, "hotmail": 800, "gxp_gpy": 1500,
+    "gsuitemmp_12jam_10hari": 200,
 }
 # GSuite X Payment GPY — FLAT list price every day (Sendy 9 Dec 2026:
 # promo Rp1.350 Jumat-Minggu DIHAPUS, list naik Rp1.580 -> Rp2.400).
@@ -341,6 +343,12 @@ MAX_ORDER_QTY = 500
 GXP_QUANTITIES = [20, 50, 100, 200, 500]
 DEFAULT_GXP_QTY = 20
 MIN_GXP_QTY = 20
+# GSuite Gacha (Sendy, 22 Des 2026): supplier gsuitemmp_12jam_10hari,
+# umur undian 0,5-10 hari, domain/password acak, tanpa garansi umur.
+GACHA_PRODUCT_ID = "gsuitemmp_12jam_10hari"
+GACHA_QUANTITIES = [20, 50, 100, 200]
+DEFAULT_GACHA_QTY = 20
+MIN_GACHA_QTY = 20
 
 # ---------- JUMLAH 10 PCS, HARGA LIST NORMAL (promo dihapus 9 Des 2026) ----------
 # Jumlah 10 pcs (harga list NORMAL untuk SEMUA pengguna, SEMUA durasi
@@ -6417,7 +6425,7 @@ def is_paused(product_id):
 
 
 PRICE_CHECK_PRODUCTS = ("regular_1d", "regular_3d", "regular_7d",
-                        "hotmail", "gxp_gpy")
+                        "hotmail", "gxp_gpy", GACHA_PRODUCT_ID)
 
 
 def check_supplier_prices(products=None, now=None):
@@ -10103,6 +10111,7 @@ STRINGS = {
         "welcome_stock_head": "<blockquote>✦ Stok ❞</blockquote>",
         "welcome_price_head": "<blockquote>✦ Harga ❞</blockquote>",
         "welcome_regular_from": "◈ Regular mulai <b>{price}</b>/akun",
+        "welcome_gacha_price": "• 🎲 GSuite Gacha 0,5-10 Hari — {price}/akun (umur undian, tanpa garansi)",
         "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/akun",
         "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/akun",
         "welcome_stats_head": "<blockquote>✦ Statistik ❞</blockquote>",
@@ -10136,6 +10145,7 @@ STRINGS = {
         "welcome_stock_head": "<blockquote>✦ Stock ❞</blockquote>",
         "welcome_price_head": "<blockquote>✦ Prices ❞</blockquote>",
         "welcome_regular_from": "◈ Regular from <b>{price}</b>/account",
+        "welcome_gacha_price": "• 🎲 GSuite Gacha 0.5-10 Days — {price}/account (random lifetime, no warranty)",
         "welcome_hotmail_price": "◈ Hotmail <b>{price}</b>/account",
         "welcome_gxp_price": "◈ 💳 GSuite Special <b>{price}</b>/account",
         "welcome_stats_head": "<blockquote>✦ Statistics ❞</blockquote>",
@@ -10214,6 +10224,19 @@ def t(chat_id, key, **fmt):
 # JANGAN masukkan frasa yang bisa menabrak nama produk/email/akun
 # (mis. kata tunggal umum yang muncul di alamat email pembeli).
 PHRASES_EN = {
+    '🎲 GSuite Gacha 0,5-10 Hari (BETA)': '🎲 GSuite Gacha 0.5-10 Days (BETA)',
+    '🎲 GSuite Gacha 0,5-10 Hari': '🎲 GSuite Gacha 0.5-10 Days',
+    'Harga: Rp320/akun': 'Price: Rp320/account',
+    'Umurnya undian, bisa setengah hari, bisa sampai 10 hari. Dapat umur panjang berarti hemat besar dibanding Regular 7 Hari Rp880.': 'The lifetime is random, from half a day up to 10 days. A long lifetime means big savings compared with Regular 7 Days at Rp880.',
+    '⚠️ Baca dulu sebelum beli:': '⚠️ Read this before buying:',
+    '• Umur akun tidak bisa dipilih.': '• The account lifetime cannot be chosen.',
+    '• Domain dan password acak.': '• Random domain and password.',
+    '• Tanpa garansi. Akun mati cepat tidak diganti dan tidak dikembalikan.': '• No warranty. Accounts that die early are not replaced or refunded.',
+    '• Tidak bisa diperpanjang.': '• Cannot be extended.',
+    '• Jangan simpan file penting di akun ini.': '• Do not store important files in this account.',
+    'Butuh umur pasti? Pilih GSuite Regular 1, 3, atau 7 Hari.': 'Need a guaranteed lifetime? Choose GSuite Regular 1, 3, or 7 Days.',
+    '🎲 Gacha 0,5-10 Hari': '🎲 Gacha 0.5-10 Days',
+    'Umur undian 0,5-10 hari, tanpa garansi': 'Random lifetime 0.5-10 days, no warranty',
     'Akun dikirim begitu admin supplier mengirimnya, bisa makan waktu (bukan 1-4 menit seperti order biasa). Bot akan kabari kamu begitu akun sudah terkirim, jangan buat pesanan baru.': "Accounts are delivered once the supplier admin sends them, this can take time (not 1-4 minutes like a normal order). The bot will notify you once the accounts are delivered, please don't create a new order.",
     '<i>PRE-ORDER: bayar dulu, akun dikirim begitu admin supplier mengirimnya. Bisa makan waktu, bukan 1-4 menit. Kalau dibatalkan admin, uang balik penuh ke dompet kamu.</i>': '<i>PRE-ORDER: pay first, accounts are delivered once the supplier admin sends them. This can take time, not 1-4 minutes. If cancelled by the admin, your money is refunded in full to your wallet.</i>',
     'Saldo dipakai untuk bayar order (pilih "Bayar pakai Saldo"\ndi layar pilih bayar) dan menerima refund otomatis kalau\norder yang dibayar pakai saldo gagal di supplier.': 'Your balance is used to pay for orders (choose "Pay with Balance"\non the payment screen) and to receive automatic refunds if\nan order paid with balance fails at the supplier.',
@@ -11941,7 +11964,7 @@ def sell_price_for_user(product_id, quantity, chat_id):
 # gerbang saldo reseller TIDAK berubah. Top up saldo tidak didiskon.
 # Admin diperlakukan sama seperti pembeli.
 LOYALTY_PRODUCTS = {"regular_1d", "regular_3d", "regular_7d",
-                    "hotmail", "gxp_gpy"}
+                    "hotmail", "gxp_gpy", GACHA_PRODUCT_ID}
 # (min order, emoji, nama ID, nama EN, persen diskon)
 LOYALTY_TIERS = (
     (0, "🌱", "Pemula", "Beginner", 0),
@@ -12429,6 +12452,7 @@ def order_price_lines(chat_id):
     _p3 = tier_sell_price("regular_3d")
     _p7 = tier_sell_price("regular_7d")
     _ph = tier_sell_price("hotmail")
+    _pg = tier_sell_price(GACHA_PRODUCT_ID)
     return ["<blockquote>✦ Harga ❞</blockquote>",
             gxp_price_line(),
             "◈ Regular 1 Hari: <b>%s</b>" % rp(_p1),
@@ -12436,6 +12460,7 @@ def order_price_lines(chat_id):
                 rp(_p3), _hemat_vs_1d(_p3, 3, _p1)),
             "◈ Regular 7 Hari: <b>%s</b> <b><i>(hemat %d%%)</i></b>" % (
                 rp(_p7), _hemat_vs_1d(_p7, 7, _p1)),
+            "• 🎲 GSuite Gacha 0,5-10 Hari — %s/akun (umur undian, tanpa garansi)" % rp(_pg),
             "◈ Hotmail/Outlook: mulai <b>%s</b>" % rp(_ph)]
 
 
@@ -12458,6 +12483,7 @@ def welcome_text(chat_id, username, products):
     reg7 = find_product(products, "regular_7d")
     hot = find_product(products, "hotmail")
     gxp = find_product(products, "gxp_gpy")
+    gacha = find_product(products, GACHA_PRODUCT_ID)
     first = html.escape((load_users().get(str(chat_id)) or {}).get("first_name") \
         or username or t(chat_id, "you"))
     lines = [t(chat_id, "welcome_hello", name=first),
@@ -12476,6 +12502,17 @@ def welcome_text(chat_id, username, products):
                                  MIN_GSUITE_QTY, chat_id))
         lines.append(_stock_line(t(chat_id, "stock_regular_7d"), reg7,
                                  MIN_GSUITE_QTY, chat_id))
+        _gacha_stock = (gacha or {}).get("stock") or 0
+        _en = user_lang(chat_id) == "en"
+        if gacha and gacha.get("available") and not is_paused(GACHA_PRODUCT_ID) \
+                and _gacha_stock >= MIN_GACHA_QTY:
+            lines.append("• 🎲 Gacha %s: %s %s" % (
+                "0.5-10 Days" if _en else "0,5-10 Hari",
+                fmt_n(_gacha_stock), "accounts" if _en else "akun"))
+        else:
+            lines.append("• 🎲 Gacha %s: %s" % (
+                "0.5-10 Days" if _en else "0,5-10 Hari",
+                t(chat_id, "stock_out")))
     if gxp:
         if is_paused("gxp_gpy"):
             lines.append("◈ 💳 GSuite Special: %s" % t(chat_id, "stock_paused"))
@@ -12518,6 +12555,8 @@ def welcome_text(chat_id, username, products):
     lines += ["",
               t(chat_id, "welcome_price_head"),
               t(chat_id, "welcome_regular_from", price=rp(_p1)),
+              t(chat_id, "welcome_gacha_price",
+                price=rp(tier_sell_price(GACHA_PRODUCT_ID))),
               t(chat_id, "welcome_hotmail_price", price=rp(_ph)),
               t(chat_id, "welcome_gxp_price", price=rp(gxp_sell_price()))]
     # Statistik ringkas di beranda paling bawah, di bawah Harga
@@ -13707,6 +13746,7 @@ def show_admin_panel(chat_id):
          ("⏸ Jeda YT B" if not paused.get("youtube_b_35d") else "▶️ Jual YT B", "pause:youtube_b_35d")],
         [("⏸ Jeda Hotmail" if not paused.get("hotmail") else "▶️ Jual Hotmail", "pause:hotmail"),
          ("⏸ Jeda GXP" if not paused.get("gxp_gpy") else "▶️ Jual GXP", "pause:gxp_gpy")],
+        [("⏸ Jeda Gacha" if not paused.get(GACHA_PRODUCT_ID) else "▶️ Jual Gacha", "pause:" + GACHA_PRODUCT_ID)],
         [("🔄 Restart Bot", "admin_restart"), ("🩺 Diagnosa QRIS", "admin_diag")],
         [("📊 Status", "admin_status"), ("📋 Log Terakhir", "admin_log")],
         [("← Kembali ke Menu", "menu")],
@@ -14131,6 +14171,7 @@ PROFIT_PRODUCT_LABELS = {
     "regular_7d": "Regular 7 Hari",
     "hotmail": "Hotmail/Outlook",
     "gxp_gpy": "GSuite Special (Support Payment)",
+    GACHA_PRODUCT_ID: "🎲 GSuite Gacha 0,5-10 Hari",
     "topnod": "TopNod (jasa referral, sudah ditutup)",
     "youtube_b_35d": "YouTube B",
 }
@@ -14446,6 +14487,8 @@ def _order_menu_keyboard(products, chat_id=None):
         hot_label = "◈ HOTMAIL/OUTLOOK (❌ Habis)"
     return inline_keyboard([
         [("◈ GSuite", "order_gsuite", "primary")],
+        [("🎲 GSuite Gacha 0,5-10 Hari — %s/akun"
+          % rp(tier_sell_price(GACHA_PRODUCT_ID)), "order_gacha", "primary")],
         [(hot_label, "order_hotmail", "primary")],
         [("◈ 💳 GSUITE SPECIAL (SUPPORT PAYMENT)", "order_gxp", "success")],
         # Pre-Order + Langganan pindah dari beranda ke menu Order,
@@ -15340,6 +15383,14 @@ def _resolve_tipe(product, qty, selected, balance=None, strict=False,
         if selected == "acak":
             return "acak", None
         return "urut", None
+    if product.get("id") == GACHA_PRODUCT_ID:
+        # Gacha satu pool acak: tidak ada tipe Urut, tidak ada pindah.
+        try:
+            _ok = effective_stock(product, balance, "acak",
+                                  strict=strict) >= qty
+        except Exception:
+            _ok = False
+        return ("acak", None) if _ok else (None, None)
 
     def _enough(t):
         try:
@@ -15779,6 +15830,101 @@ def show_hotmail_order(chat_id, qty=None, message=None):
     _draft = {"product": "hotmail", "quantity": qty, "tipe": "urut"}
     set_state(chat_id, draft=_draft)
     edit_nav(chat_id, message, text, kb, parse_mode="HTML")
+
+def gacha_page_text(chat_id):
+    """Halaman produk GSuite Gacha, teks persis preview disetujui
+    Sendy 22 Des 2026. Stok efektif dari get_products (dibatasi
+    saldo/modal); di bawah min 20 tampil Habis."""
+    product = find_product(get_products(force=False), GACHA_PRODUCT_ID)
+    stock = (product or {}).get("stock") or 0
+    avail = bool(product and product.get("available")
+                 and not is_paused(GACHA_PRODUCT_ID)
+                 and stock >= MIN_GACHA_QTY)
+    stock_line = ("Stok: %s akun" % fmt_n(stock)) if avail else "Stok: ❌ Habis"
+    return ("🎲 GSuite Gacha 0,5-10 Hari (BETA)\n"
+            "Harga: %s/akun\n"
+            "%s\n"
+            "\n"
+            "Umurnya undian, bisa setengah hari, bisa sampai 10 hari. "
+            "Dapat umur panjang berarti hemat besar dibanding Regular 7 Hari Rp880.\n"
+            "\n"
+            "⚠️ Baca dulu sebelum beli:\n"
+            "• Umur akun tidak bisa dipilih.\n"
+            "• Domain dan password acak.\n"
+            "• Tanpa garansi. Akun mati cepat tidak diganti dan tidak dikembalikan.\n"
+            "• Tidak bisa diperpanjang.\n"
+            "• Jangan simpan file penting di akun ini.\n"
+            "\n"
+            "Butuh umur pasti? Pilih GSuite Regular 1, 3, atau 7 Hari."
+            % (rp(tier_sell_price(GACHA_PRODUCT_ID)), stock_line))
+
+
+def show_gacha_intro(chat_id, message=None):
+    """Halaman Gacha + pilihan jumlah 20/50/100/200. Stok habis:
+    hanya tombol Kembali, tanpa Pre-Order (Sendy 22 Des 2026)."""
+    product = find_product(get_products(force=False), GACHA_PRODUCT_ID)
+    stock = (product or {}).get("stock") or 0
+    text = gacha_page_text(chat_id)
+    if not product or not product.get("available") \
+            or is_paused(GACHA_PRODUCT_ID) or stock < MIN_GACHA_QTY:
+        kb = inline_keyboard([[("« Kembali", "order", "primary")]])
+        edit_nav(chat_id, message, text, kb)
+        return
+    qrow = [(str(q), "ogcq:%s" % q, "primary") for q in GACHA_QUANTITIES]
+    kb = inline_keyboard([qrow, [("« Kembali", "order", "primary")]])
+    edit_nav(chat_id, message, text, kb)
+
+
+def gacha_summary_text(chat_id, qty):
+    product = find_product(get_products(force=False), GACHA_PRODUCT_ID)
+    sell_each = sell_price_for_user(GACHA_PRODUCT_ID, qty, chat_id)
+    sell_total = sell_each * qty
+    _total_bayar = loyalty_total_text(chat_id, sell_total)
+    stock = (product or {}).get("stock") or 0
+    avail = bool(product and product.get("available"))
+    lines = ["◈ Ringkasan Pesanan",
+             "┌ Paket: 🎲 GSuite Gacha 0,5-10 Hari (BETA)",
+             "├ Jumlah: %s pcs" % qty,
+             "├ Format: email:password",
+             "├ Umur undian 0,5-10 hari, tanpa garansi",
+             "└─────────────────────",
+             "✦ Harga Satuan: %s" % rp(sell_each),
+             "✦ Total Produk: %s" % _total_bayar,
+             "<i>Tekan Bayar untuk membuat QRIS.</i>"]
+    if is_paused(GACHA_PRODUCT_ID):
+        lines.append("⏸ Produk ini sedang dijeda oleh admin, belum bisa dibeli.")
+    if not avail or stock < qty:
+        lines.append("⚠️ Stok Gacha saat ini %s, kurang dari %s." % (
+            fmt_n(stock), qty))
+    return "\n".join(lines)
+
+
+def show_gacha_order(chat_id, qty=None, message=None):
+    draft = get_state(chat_id).get("draft") or {}
+    if qty is None:
+        qty = draft.get("quantity") if draft.get("product") == GACHA_PRODUCT_ID else DEFAULT_GACHA_QTY
+        qty = qty or DEFAULT_GACHA_QTY
+    if qty not in GACHA_QUANTITIES:
+        qty = DEFAULT_GACHA_QTY
+    text = gacha_summary_text(chat_id, qty)
+    qrow = []
+    for q in GACHA_QUANTITIES:
+        label = ("✓ %spcs" % q) if q == qty else ("%spcs" % q)
+        qrow.append((label, "ogcq:%s" % q,
+                     "success" if q == qty else "primary"))
+    product = find_product(get_products(force=False), GACHA_PRODUCT_ID)
+    stock = (product or {}).get("stock") or 0
+    can_pay = bool(product and product.get("available")
+                   and not is_paused(GACHA_PRODUCT_ID) and stock >= qty)
+    rows = [qrow]
+    if can_pay:
+        rows.append([("✦ Bayar", "bayar", "success"),
+                     ("« Kembali", "order_gacha", "primary")])
+    else:
+        rows.append([("« Kembali", "order_gacha", "primary")])
+    set_state(chat_id, draft={"product": GACHA_PRODUCT_ID,
+                              "quantity": qty, "tipe": "acak"})
+    edit_nav(chat_id, message, text, inline_keyboard(rows), parse_mode="HTML")
 
 
 def gxp_summary_text(chat_id, qty):
@@ -17031,7 +17177,13 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
     # 10), Hotmail 200 akun, GXP GPY 20 akun. Dicek lagi di sini
     # sebagai pertahanan terakhir, selain validasi saat pilih jumlah
     # dan saat ketik manual.
-    if product_id == "gxp_gpy":
+    if product_id == GACHA_PRODUCT_ID:
+        min_qty = MIN_GACHA_QTY
+        if quantity not in GACHA_QUANTITIES:
+            send_message(chat_id, "Jumlah GSuite Gacha hanya bisa %s akun." % (
+                "/".join(str(q) for q in GACHA_QUANTITIES)))
+            return
+    elif product_id == "gxp_gpy":
         min_qty = MIN_GXP_QTY
     elif product_id == "hotmail":
         min_qty = MIN_HOTMAIL_QTY
@@ -17275,9 +17427,11 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         "topup_cost": topup_cost, "manual_total": net_target,
         "pay_total": pay_total, "pay_fee": pay_fee,
         "price_tier": "new",
-        "domain": prefs.get("domain") or "otomatis",
-        "req_password": prefs.get("password") or "",
-        "tipe": _order_tipe,
+        "domain": ("otomatis" if product_id == GACHA_PRODUCT_ID
+                   else prefs.get("domain") or "otomatis"),
+        "req_password": ("" if product_id == GACHA_PRODUCT_ID
+                         else prefs.get("password") or ""),
+        "tipe": ("acak" if product_id == GACHA_PRODUCT_ID else _order_tipe),
         "tipe_selected": _selected_tipe,
         "is_po": _final_is_po,
         "tipe_switch_noted": bool(_switched_from),
@@ -17441,13 +17595,16 @@ def handle_proof(chat_id, message):
     return True
 
 
-def format_account_line(account, password):
+def format_account_line(account, password, product=None):
     """Satu baris akun untuk pembeli: email:password. Password-nya
     password order yang sama untuk semua akun. Kalau akun dari supplier
     sudah lengkap (misal Hotmail: email:password:refresh_token:
     client_id, atau GXP: email|password), dipakai apa adanya supaya
     tidak dobel / tidak rusak."""
     a = str(account)
+    if product == GACHA_PRODUCT_ID and "|" in a:
+        # Gacha supplier format email|password -> kirim email:password.
+        return a.replace("|", ":", 1)
     # GXP GPY (3 Des 2026): akun "email|password" sudah lengkap;
     # kalau ditempel ":password" lagi, barisnya jadi rusak.
     if ":" in a or "|" in a:
@@ -17486,7 +17643,8 @@ def deliver_accounts(order):
     trx = order.get("trx_id") or "-"
     dur = {"regular_1d": "1 hari", "regular_3d": "3 hari",
            "regular_7d": "7 hari", "youtube_b_35d": "35 hari",
-           "gxp_gpy": "1 hari"}.get(
+           "gxp_gpy": "1 hari",
+           GACHA_PRODUCT_ID: "undian 0,5-10 hari"}.get(
                order["product"], "")
     if not order.get("delivery_header_sent"):
         header = ("✅ Order Selesai\n"
@@ -17522,7 +17680,7 @@ def deliver_accounts(order):
     # Daftar akun dikirim sebagai email:password (seperti bot MM),
     # bukan email saja.
     pw = order.get("password") or order.get("req_password") or ""
-    lines = [format_account_line(a, pw) for a in accounts]
+    lines = [format_account_line(a, pw, order.get("product")) for a in accounts]
     # Perawatan pagi 17 Des 2026, skenario (f): file akun yang sudah
     # terbukti terkirim dicatat persisten (delivery_file_sent) tepat
     # sesudah kirim berhasil. Dulu penanda selesai hanya ditulis di
@@ -18293,6 +18451,10 @@ def _fulfill_paid_order_inner(order_id, source):
                                           if _proc.get("ok") else None)
         save_one_order(order)
     domain = order.get("domain") if order.get("domain") not in (None, "", "otomatis") else None
+    if order.get("product") == GACHA_PRODUCT_ID:
+        # Gacha: domain & password acak dari supplier, tipe acak.
+        domain = None
+        order["tipe"] = "acak"
     req_password = order.get("req_password") or None
     # PO Otomatis (Sendy, 6 Des 2026 03:08 WIB): jangan pernah kirim
     # "otomatis" ke supplier — kunci tipe konkret dulu (Urut dulu,
@@ -18315,7 +18477,7 @@ def _fulfill_paid_order_inner(order_id, source):
     _record_mm_create(order, _mm_key)
     save_one_order(order)
     res = mm_create_order(order["product"], order["quantity"], _mm_key,
-                          domain=domain, password=req_password, email_style=email_style,
+                          domain=domain, password=(None if order.get("product") == GACHA_PRODUCT_ID else req_password), email_style=email_style,
                           preorder=is_preorder)
     if not res.get("ok"):
         payload = res.get("json") or {}
@@ -19141,6 +19303,11 @@ def _reorder_params(chat_id, order):
             return None
         return {"product": "hotmail", "quantity": qty, "dur": None,
                 "tipe": order.get("tipe") or "urut"}
+    if pid == GACHA_PRODUCT_ID:
+        if qty not in GACHA_QUANTITIES:
+            return None
+        return {"product": GACHA_PRODUCT_ID, "quantity": qty, "dur": None,
+                "tipe": "acak"}
     if pid == "gxp_gpy":
         if qty < MIN_GXP_QTY:
             return None
@@ -19438,6 +19605,9 @@ def handle_callback(query):
                           tipe=get_prefs(chat_id).get("tipe") or "otomatis",
                           message=msg)
         return
+    if data == "order_gacha":
+        show_gacha_intro(chat_id, message=msg)
+        return
     if data == "order_hotmail":
         show_hotmail_intro(chat_id, message=msg)
         return
@@ -19453,6 +19623,8 @@ def handle_callback(query):
             return
         if _params["product"] == "hotmail":
             show_hotmail_order(chat_id, qty=_params["quantity"], message=msg)
+        elif _params["product"] == GACHA_PRODUCT_ID:
+            show_gacha_order(chat_id, qty=_params["quantity"], message=msg)
         elif _params["product"] == "gxp_gpy":
             show_gxp_order(chat_id, qty=_params["quantity"], message=msg)
         else:
@@ -19528,6 +19700,15 @@ def handle_callback(query):
         if qty == draft.get("quantity"):
             return
         show_hotmail_order(chat_id, qty=qty, message=msg)
+        return
+    if data.startswith("ogcq:"):
+        try:
+            qty = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        if qty not in GACHA_QUANTITIES:
+            return
+        show_gacha_order(chat_id, qty=qty, message=msg)
         return
     if data.startswith("ogq:"):
         try:
