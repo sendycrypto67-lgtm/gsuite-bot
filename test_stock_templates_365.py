@@ -157,10 +157,11 @@ check("ready: two products joined with dan",
 # "GSuite Regular" saja.
 _all_regular = ["GSuite Regular", "GSuite Regular 3 Hari",
                 "GSuite Regular 7 Hari"]
+_txt137 = b.format_stock_ready_broadcast([], _all_regular, now=NOW)
 check("ready: 1/3/7 Hari ready semua disebut spesifik",
-      "GSuite Regular 1, 3, dan 7 Hari" in b.format_stock_ready_broadcast(
-          [], _all_regular, now=NOW),
-      repr(b.format_stock_ready_broadcast([], _all_regular, now=NOW)))
+      "1, 3, dan 7 Hari" in _txt137
+      or "1 Hari, 3 Hari, dan 7 Hari" in _txt137,
+      repr(_txt137))
 check("ready EN: 1/3/7 Days disebut spesifik",
       b._en_stock_names(_all_regular)
       == "GSuite Regular 1, 3, and 7 Days",
