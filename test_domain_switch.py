@@ -409,6 +409,26 @@ b.note_mm_out_of_stock(
     "acak", 4156)
 check("domain tidak tersedia tidak mengunci batas tipe",
       b.get_stock_ceiling("regular_1d", "acak") is None)
+# 23 Des 2026 06:33 WIB: cap domain kedaluwarsa, sapuan PO mencoba
+# lagi dan gagal validation_error, tapi tidak ada cap baru sehingga
+# order yang sama diantrekan tiap ~7 detik tanpa henti. Error ini
+# wajib mencatat cap 0 untuk domain order itu supaya sapuan
+# melewatinya sampai cap kedaluwarsa lagi.
+_fresh_caps()
+b.note_mm_out_of_stock(
+    "regular_1d", "validation_error",
+    "Domain tidak tersedia untuk Regular 1 Hari. Lihat GET /domains.",
+    "urut", 881, domain="kutleas.com")
+check("domain tidak tersedia mencatat cap domain order itu",
+      b.get_domain_cap("regular_1d", "kutleas.com") == 0
+      and b._domain_cap_blocks("regular_1d", "kutleas.com", 10) is True
+      and b.get_stock_ceiling("regular_1d", "urut") is None)
+b.note_mm_out_of_stock(
+    "regular_1d", "validation_error",
+    "Domain tidak tersedia untuk Regular 1 Hari. Lihat GET /domains.",
+    "urut", 881, domain="otomatis")
+check("domain otomatis tidak dicatat cap-nya",
+      b.get_domain_cap("regular_1d", "otomatis") is None)
 _po2 = dict(ORDER)
 _po2.update({"domain": "glymel.my.id", "quantity": 10})
 _save_order(_po2)
