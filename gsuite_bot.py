@@ -6240,12 +6240,17 @@ def load_balance_snapshot():
     membiarkan order masuk padahal saldo sudah habis. Pemanggil yang
     mendapat None memakai stok MM apa adanya / cek live."""
     snap = _load_json(BALANCE_FILE, {})
+    if not isinstance(snap, dict):
+        return None
     bal = snap.get("balance")
-    if not isinstance(bal, (int, float)):
+    if isinstance(bal, bool) or not isinstance(bal, (int, float)):
         return None
     # "at" (baru) atau "ts" (format lama) = epoch pembacaan.
-    at = snap.get("at") or snap.get("ts") or 0
-    if time.time() - at > BALANCE_STALE_SECONDS:
+    # Perawatan 22 Des 2026 pagi (skenario c): at korup ("abc")
+    # dulu melempar TypeError ke gerbang saldo; anggap tidak
+    # diketahui saja.
+    at = _safe_int(snap.get("at") or snap.get("ts"), 0)
+    if not at or time.time() - at > BALANCE_STALE_SECONDS:
         return None
     return bal
 
@@ -6832,7 +6837,8 @@ def _domain_auto_available(product, domain, qty, balance=None):
         return False
     if not _domain_cap_blocks(product.get("id"), domain, qty):
         return False
-    return effective_stock(product, balance) >= int(qty or 0)
+    qty = _safe_int(qty, 0)
+    return qty > 0 and effective_stock(product, balance) >= qty
 
 
 def _domain_auto_text(domain, qty):
@@ -6878,9 +6884,14 @@ def _maybe_warn_po_domain_restock(order, product, free_balance):
     jadi pembeli tidak menunggu siklus 24 jam. Selama stok otomatis
     terus cukup, pengingat berikutnya maks 1x/24 jam. Pembeli yang
     memilih tetap tunggu tidak diperingatkan lagi."""
-    if not order or order.get("domain_offer_declined"):
+    if not isinstance(order, dict) or order.get("domain_offer_declined"):
         return False
-    qty = int(order.get("quantity") or 0)
+    # Perawatan 22 Des 2026 pagi (skenario d): quantity /
+    # domain_offer_at korup dulu melempar ValueError dari sapuan
+    # PO, PO otomatis di belakang PO domain kering ikut macet.
+    qty = _safe_int(order.get("quantity"), 0)
+    if qty <= 0:
+        return False
     available = _domain_auto_available(
         product, order.get("domain"), qty, free_balance)
     fresh = find_order(load_orders(), order.get("order_id"))
@@ -6892,7 +6903,7 @@ def _maybe_warn_po_domain_restock(order, product, free_balance):
             save_one_order(fresh)
         return False
     now = int(time.time())
-    offer_at = int(fresh.get("domain_offer_at") or 0)
+    offer_at = _safe_int(fresh.get("domain_offer_at"), 0)
     restock_transition = not fresh.get("domain_offer_auto_ready")
     if not restock_transition and now - offer_at < 86400:
         return False
@@ -6902,11 +6913,14 @@ def _maybe_warn_po_domain_restock(order, product, free_balance):
         fresh["domain_offer_auto_ready"] = True
         save_one_order(fresh)
         return False
+    if not fresh.get("buyer_chat_id"):
+        return False
     fresh["domain_offer_auto_ready"] = True
     fresh["domain_offer_at"] = now
     fresh["domain_offer_sent"] = True
     save_one_order(fresh)
-    _send_po_domain_warning(fresh["buyer_chat_id"], fresh["order_id"],
+    _send_po_domain_warning(fresh.get("buyer_chat_id"),
+                            fresh.get("order_id"),
                             fresh.get("domain"), qty)
     log("peringatan PO domain kering terkirim order %s (domain %s, "
         "stok otomatis ready)" % (fresh["order_id"],
@@ -14044,14 +14058,30 @@ def _wallet_reserve_lock_blocked(chat_id, order):
     if not acc.get("ok"):
         send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.")
         return True
-    live = ((acc.get("json") or {}).get("data") or {}).get("balance") or 0
-    free = (int(live)
+    # Perawatan 22 Des 2026 pagi (skenario c): saldo live /
+    # modal_total / quantity korup dulu crash gerbang ini, dan
+    # modal_total negatif lolos memakai cadangan dompet.
+    # Fail-closed: angka tidak terbaca = tidak boleh memakai
+    # cadangan; modal korup/negatif jatuh ke qty x modal katalog.
+    _data = (acc.get("json") or {}).get("data") or {}
+    if not isinstance(_data, dict) or _data.get("balance") is None:
+        send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.")
+        return True
+    live = _safe_int(_data.get("balance"), -1)
+    if live < 0:
+        send_message(chat_id, "Saldo supplier sedang tidak bisa dicek. Coba lagi sebentar lagi.")
+        return True
+    if not isinstance(order, dict):
+        send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya")
+        return True
+    free = (live
             - po_committed_modal(exclude_order_id=order.get("order_id"))
             - lock_modal)
-    modal_total = int(order.get("modal_total") or 0) or (
-        (MODAL_PER_ACCOUNT.get(order.get("product")) or 0)
-        * (order.get("quantity") or 0))
-    if free < modal_total:
+    modal_total = _safe_int(order.get("modal_total"), 0)
+    if modal_total <= 0:
+        modal_total = ((MODAL_PER_ACCOUNT.get(order.get("product")) or 0)
+                       * max(0, _safe_int(order.get("quantity"), 0)))
+    if modal_total <= 0 or free < modal_total:
         send_message(chat_id, "kamu melebihi batas pembelian, tolong kurangi jumlah orderan, ya")
         return True
     return False
