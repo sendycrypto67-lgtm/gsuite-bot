@@ -3148,6 +3148,8 @@ def karuhun_reconcile_once():
     payload = res.get("json") or {}
     data = payload.get("data") or {}
     txs = data.get("transactions") or []
+    if not isinstance(txs, list):
+        txs = []
     if not txs:
         # Audit mendalam 7 Des 2026 (temuan area 4): reconcile selalu
         # log "0 tx diperiksa" tanpa jejak apakah API mengembalikan 0
@@ -3161,19 +3163,31 @@ def karuhun_reconcile_once():
     # disimpan saat polling mendeteksi bayar) bukan yatim.
     known_txids = set()
     for o in orders:
+        # Perawatan 23 Des 2026 (g): entri korup bukan dict / daftar
+        # txid korup tidak boleh memacetkan rekonsiliasi pembayaran.
+        if not isinstance(o, dict):
+            continue
         if o.get("karuhun_transaction_id"):
             known_txids.add(o["karuhun_transaction_id"])
-        for _extra in (o.get("extra_payment_txids") or []):
+        _extras = o.get("extra_payment_txids")
+        for _extra in (_extras if isinstance(_extras, (list, tuple, set))
+                       else []):
             known_txids.add(_extra)
     # Transaksi top up saldo yang sudah dikredit juga bukan yatim.
     for t in load_topups():
+        if not isinstance(t, dict):
+            continue
         if t.get("karuhun_transaction_id"):
             known_txids.add(t["karuhun_transaction_id"])
-        for _extra in (t.get("extra_payment_txids") or []):
+        _extras = t.get("extra_payment_txids")
+        for _extra in (_extras if isinstance(_extras, (list, tuple, set))
+                       else []):
             known_txids.add(_extra)
     # Ledger kredit pembayaran kedua juga bukti tx sudah ditangani.
     try:
         for _key in (_load_balances().get("credits") or {}):
+            if not isinstance(_key, str):
+                continue
             if _key.startswith("karuhun_tx:"):
                 known_txids.add(_key.split(":", 1)[1])
             elif _key.startswith("topup_tx:"):
@@ -3199,9 +3213,10 @@ def karuhun_reconcile_once():
         except Exception:
             _stored = None
     if isinstance(_stored, dict):
-        handled = set(_stored.get("txids") or [])
+        handled = {x for x in (_stored.get("txids") or [])
+                   if isinstance(x, (str, int))}
     elif isinstance(_stored, list):
-        handled = set(_stored)
+        handled = {x for x in _stored if isinstance(x, (str, int))}
     elif _reconcile_missing:
         # Pulihkan dari .bak (baca langsung; _load_json butuh default
         # bertipe sama dengan isi file).
@@ -3210,12 +3225,14 @@ def karuhun_reconcile_once():
                 with open(KARUHUN_RECONCILE_FILE + ".bak", encoding="utf-8") as _f:
                     _bak = json.load(_f)
             if isinstance(_bak, dict):
-                handled = set(_bak.get("txids") or [])
+                handled = {x for x in (_bak.get("txids") or [])
+                           if isinstance(x, (str, int))}
                 _reconcile_missing = False
                 log("karuhun reconcile: file utama hilang, pulih dari .bak (%s tx)" % len(handled))
                 _restore_changed = True
             elif isinstance(_bak, list):
-                handled = set(_bak)
+                handled = {x for x in _bak
+                           if isinstance(x, (str, int))}
                 _reconcile_missing = False
                 log("karuhun reconcile: file utama hilang, pulih dari .bak (%s tx)" % len(handled))
                 _restore_changed = True
@@ -3237,6 +3254,8 @@ def karuhun_reconcile_once():
     if _reconcile_missing:
         seeded = []
         for tx in txs:
+            if not isinstance(tx, dict):
+                continue
             if (tx.get("status") or "") != "success":
                 continue
             tid = tx.get("transactionId") or ""
@@ -3303,10 +3322,13 @@ def karuhun_reconcile_once():
         handled.add(tid)
         changed = True
         _need_alert = not entry.get("alerted_at")
+        try:
+            _first_seen = int(entry.get("first_seen") or now)
+        except (TypeError, ValueError):
+            _first_seen = now
         _need_escalate = (entry.get("alerted_at")
                           and not entry.get("escalated_at")
-                          and now - int(entry.get("first_seen") or now)
-                          >= 86400)
+                          and now - _first_seen >= 86400)
         if not (_need_alert or _need_escalate) or not ADMIN_CHAT_ID:
             return
         if ts:
@@ -3345,6 +3367,8 @@ def karuhun_reconcile_once():
 
     _seen_tids = set()
     for tx in txs:
+        if not isinstance(tx, dict):
+            continue
         if (tx.get("status") or "") != "success":
             continue
         tid = tx.get("transactionId") or ""
@@ -3375,9 +3399,17 @@ def karuhun_reconcile_once():
             continue
         if not isinstance(entry, dict) or entry.get("resolved"):
             continue
+        try:
+            _amt = int(entry.get("amount") or 0)
+            _ts = int(entry.get("ts") or 0)
+        except (TypeError, ValueError):
+            # Yatim korup tetap di ledger untuk admin, tapi tidak
+            # memacetkan pencocokan yatim lain (23 Des 2026, g).
+            log("karuhun reconcile: yatim %s nominal/waktu korup, "
+                "dilewati siklus ini" % tid)
+            continue
         _n_tx += 1
-        _process_tx(tid, int(entry.get("amount") or 0),
-                    int(entry.get("ts") or 0), entry.get("issuer") or "")
+        _process_tx(tid, _amt, _ts, entry.get("issuer") or "")
     if _orphans_changed:
         try:
             _rotate_backup(KARUHUN_ORPHANS_FILE)
@@ -17670,18 +17702,28 @@ def deliver_accounts(order):
     dan loop berkala mencoba lagi; kalau pembeli memang tidak bisa
     dikirimi (blokir/hapus), order diparkir ke awaiting_admin supaya
     admin kirim manual."""
+    if not isinstance(order, dict) or not order.get("buyer_chat_id") \
+            or not order.get("order_id"):
+        # Perawatan 23 Des 2026 (h): order rusak tanpa field wajib
+        # tidak boleh crash dan memacetkan pengiriman order lain.
+        log("deliver_accounts: order tanpa buyer/order_id, dilewati")
+        return False
     chat_id = order["buyer_chat_id"]
     accounts = order.get("accounts") or []
     if not isinstance(accounts, list):
         # Akun korup (bukan list): jangan kirim per karakter, parkir
         # lewat jalur daftar kosong supaya admin tindak lanjut.
         accounts = []
+    # Entri akun bukan string kosong/korup tidak terkirim sebagai
+    # baris sampah (None/angka/dict) ke pembeli (23 Des 2026, h).
+    accounts = [a for a in accounts
+                if isinstance(a, str) and a.strip()]
     trx = order.get("trx_id") or "-"
     dur = {"regular_1d": "1 hari", "regular_3d": "3 hari",
            "regular_7d": "7 hari", "youtube_b_35d": "35 hari",
            "gxp_gpy": "1 hari",
            GACHA_PRODUCT_ID: "undian 0,5-10 hari"}.get(
-               order["product"], "")
+               order.get("product"), "")
     if not order.get("delivery_header_sent"):
         header = ("✅ Order Selesai\n"
                   "ID: %s\n"
@@ -17703,7 +17745,7 @@ def deliver_accounts(order):
                       wib_str("%d %b %Y, %H:%M WIB", order.get("created_at") or 0),
                       wib_from_iso(order.get("expires_at")),
                       order.get("accounts_created") or len(accounts),
-                      order["quantity"]))
+                      order.get("quantity") or len(accounts)))
         if order.get("bonus_accounts"):
             header += "\n🎁 Bonus: %s akun" % order["bonus_accounts"]
         _hr = send_message(chat_id, header)
@@ -17773,7 +17815,7 @@ def deliver_accounts(order):
         # Fallback: kirim akun per chunk agar tidak kena batas 4096 karakter.
         # Chunk yang sudah terkirim (delivery_chunks_sent) dilewati dan
         # progres disimpan tiap chunk berhasil, tahan crash/retry.
-        chunk_size = 5 if order["product"] == "hotmail" else 10
+        chunk_size = 5 if order.get("product") == "hotmail" else 10
         chunk_ok = True
         for _idx, i in enumerate(range(0, len(lines), chunk_size)):
             if _idx in _chunks_sent:
@@ -17842,6 +17884,10 @@ def delivery_failed_resend_once():
     dan tiap 5 menit oleh delivery_failed_resend_loop."""
     orders = load_orders()
     for o in list(orders):
+        # Perawatan 23 Des 2026 (h): entri korup bukan dict / tanpa
+        # order_id tidak boleh memacetkan kirim ulang order lain.
+        if not isinstance(o, dict) or not o.get("order_id"):
+            continue
         # done+delivery_pending = crash sesudah status done tersimpan
         # tapi sebelum akun terbukti terkirim (15 Des 2026).
         if not (o.get("status") == "delivery_failed"
