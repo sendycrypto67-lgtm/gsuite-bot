@@ -6999,7 +6999,8 @@ def _is_mm_out_of_stock(code, msg):
     return _re.search(r"tersedia\s*\d+", s, _re.IGNORECASE) is not None
 
 
-def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
+def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None,
+                         domain=None):
     """Catat batas stok dari error MM (dipakai fulfill saat create gagal).
     Error yang menyebut SATU domain ('di kutleas.com tidak cukup')
     TIDAK dicatat: angka 'tersedia N'-nya hanya stok domain itu,
@@ -7013,7 +7014,16 @@ def note_mm_out_of_stock(product_id, code, msg, tipe=None, catalog_stock=None):
     if "domain tidak tersedia" in ("%s %s" % (code or "", msg or "")).lower():
         # Kekurangan hanya di domain pilihan pembeli dan pesannya
         # tidak menyebut nama domain, jangan catat batas tipe 0
-        # yang mengunci seluruh tipe.
+        # yang mengunci seluruh tipe. Tapi batas DOMAIN order ini
+        # wajib dicatat (23 Des 2026 06:33 WIB: cap kutleas.com
+        # kedaluwarsa sesudah 12 jam, sapuan PO mencoba lagi, gagal
+        # validation_error, lalu karena tidak ada cap baru sapuan
+        # mengantrekan order yang sama tiap ~7 detik tanpa henti,
+        # percobaan 45 dalam 4 menit). Cap 0 membuat sapuan
+        # melewati PO domain kering ini (dan menawarkan Otomatis)
+        # sampai cap kedaluwarsa lagi, lalu dicoba sekali lagi.
+        if domain and str(domain).lower() not in ("", "otomatis"):
+            record_domain_cap(product_id, str(domain).lower(), 0)
         log("batas stok TIDAK dicatat: domain pilihan tidak tersedia "
             "(bukan seluruh tipe)")
         return
@@ -18618,7 +18628,8 @@ def _fulfill_paid_order_inner(order_id, source):
             # ("Out of stock", "stok ... tidak cukup (tersedia N)")
             # salah dikredit sehingga antrean PO hilang.
             note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"),
-                                 product.get("raw_stock") if product else None)
+                                 product.get("raw_stock") if product else None,
+                                 domain=order.get("domain"))
             _rotate_mm_idempotency_key(order, code or "out_of_stock")
             save_one_order(order)
             _po_back_to_waiting(order, "%s %s" % (code, msg))
@@ -18634,7 +18645,8 @@ def _fulfill_paid_order_inner(order_id, source):
         # tidak cukup, angka "tersedia N"-nya dicatat supaya pembeli
         # berikut tidak bisa bayar untuk stok yang tidak ada.
         note_mm_out_of_stock(order.get("product"), code, msg, order.get("tipe"),
-                             product.get("raw_stock") if product else None)
+                             product.get("raw_stock") if product else None,
+                             domain=order.get("domain"))
         if code == "invalid_api_key":
             # Kunci supplier salah: kabari admin cara perbaikinya
             # (pesan ini tetap dikirim walau order langsung dikredit).
@@ -18824,7 +18836,8 @@ def _fulfill_paid_order_inner(order_id, source):
         if _is_mm_out_of_stock(_mcode, _mmsg):
             note_mm_out_of_stock(order.get("product"), _mcode, _mmsg,
                                  order.get("tipe"),
-                                 product.get("raw_stock") if product else None)
+                                 product.get("raw_stock") if product else None,
+                                 domain=order.get("domain"))
             if _is_po:
                 # PO: order MM gagal karena stok — hapus trx (order
                 # gagal, bukan yang bisa dipoll), kembali antre.
@@ -18863,7 +18876,8 @@ def _fulfill_paid_order_inner(order_id, source):
         save_one_order(order)
         note_mm_out_of_stock(order.get("product"),
                              _mcode, _mmsg, order.get("tipe"),
-                             product.get("raw_stock") if product else None)
+                             product.get("raw_stock") if product else None,
+                             domain=order.get("domain"))
         if _refund_balance_order_terminal(order, order["api_error"]):
             fade_order_admin_msgs(order)
             # (Perbaikan 6 Des 2026: JANGAN save_one_order(order) di
