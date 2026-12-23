@@ -7439,9 +7439,16 @@ def _sync_stock_once_inner(_first):
     restocked = False
     restocked_pids = []  # produk tracked yang baru restock (efektif 0 -> >0)
     for pid, cur in snap.items():
-        old = prev.get(pid)
-        if not old:
-            continue
+        # Perawatan 24 Des 2026: produk bisa HILANG dari katalog
+        # supplier (Regular 3/7 Hari tidak tampil sejak 23 Des pagi)
+        # lalu kembali. Snapshot putaran sebelumnya tidak punya
+        # entrinya, dan dulu `continue` di sini membuat kembalinya
+        # tidak terhitung transisi restock: kabar daftar tunggu dan
+        # sapuan kredit restock terlewat. Produk yang tidak ada di
+        # snapshot sebelumnya diperlakukan stok efektif 0.
+        _old_present = pid in prev
+        old = prev.get(pid) or {"stock": 0, "eff_stock": 0,
+                                "available": False}
         name = cur["name"]
         # Pesan perubahan admin tetap pakai stok mentah (supplier).
         if (old.get("stock") or 0) == 0 and (cur.get("stock") or 0) > 0:
@@ -7454,7 +7461,8 @@ def _sync_stock_once_inner(_first):
                 restocked = True
                 if pid not in restocked_pids:
                     restocked_pids.append(pid)
-        if not old.get("available") and cur.get("available"):
+        if (_old_present and not old.get("available")
+                and cur.get("available")):
             changes.append("✅ %s bisa dibeli lagi." % name)
         elif old.get("available") and not cur.get("available"):
             changes.append("⛔ %s tidak tersedia (maintenance dari supplier)." % name)
@@ -14923,15 +14931,21 @@ def _po_paid_amount(order):
 
 
 def _po_ahead_pids(orders=None):
-    """Produk Regular yang masih punya PO berbayar belum terpenuhi,
-    termasuk yang sudah diklaim sapuan (awaiting_admin/placing_order).
-    Prioritas PO tidak hilang hanya karena statusnya berubah."""
-    return {o.get("product") for o in (orders if orders is not None
-                                       else load_orders())
-            if isinstance(o, dict)
-            and o.get("po_regular") and not o.get("wallet_credited")
-            and o.get("status") in ("preorder_waiting", "awaiting_admin",
-                                    "placing_order")}
+    """Produk Regular yang antrean PO berbayarnya menahan pembeli
+    baru (anti-nyalip), termasuk yang sudah diklaim sapuan
+    (awaiting_admin/placing_order): prioritas PO tidak hilang hanya
+    karena statusnya berubah.
+
+    Perawatan 24 Des 2026: PO domain spesifik yang terbukti kering
+    (cap segar di bawah jumlah order) TIDAK lagi menahan pembeli
+    baru, sama seperti broadcast. PO itu tidak bisa memakai stok
+    umum, pembelinya sudah ditawari pindah Otomatis dan memilih
+    menunggu domainnya, dan aturan tercatatnya memang dilewati agar
+    tidak menahan yang lain. Sebelumnya 3 PO domain kering membuat
+    SEMUA order baru Regular 1 Hari jadi Pre-Order padahal stok 612
+    (23 Des 2026), termasuk melewati gerbang saldo reseller sebelum
+    QRIS. PO Otomatis dan PO yang sudah diklaim tetap menahan."""
+    return _po_broadcast_blocking_pids(orders)
 
 
 def _po_broadcast_blocking_pids(orders=None):
