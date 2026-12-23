@@ -680,9 +680,12 @@ _po_pinned = [{"product": "regular_1d", "po_regular": True,
 _po_auto = [{"product": "regular_1d", "po_regular": True,
              "status": "preorder_waiting", "domain": "otomatis",
              "quantity": 50}]
+# Perawatan 24 Des 2026: PO domain kering juga tidak lagi memaksa
+# pembeli baru jadi Pre-Order (dulu _po_ahead_pids tetap menahan,
+# semua order baru 23 Des jadi PO padahal stok melimpah).
 check("PO domain kering tidak menahan broadcast",
       b._po_broadcast_blocking_pids(_po_pinned) == set()
-      and b._po_ahead_pids(_po_pinned) == {"regular_1d"})
+      and b._po_ahead_pids(_po_pinned) == set())
 check("PO domain otomatis tetap menahan broadcast",
       b._po_broadcast_blocking_pids(_po_auto) == {"regular_1d"})
 
