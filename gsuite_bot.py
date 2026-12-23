@@ -6581,23 +6581,24 @@ def _mm_shortage_domain(msg):
 
 
 def load_stock_ceiling():
-    """Baca batas stok belajar dari file (cache 30 detik di memori)."""
-    now = time.time()
+    """Baca batas stok belajar dari file (cache 30 detik di memori).
+    Seluruhnya di dalam lock (perawatan 23 Des 2026, skenario i):
+    baca file di luar lock bisa menimpa cache segar hasil record
+    thread lain dengan isi file lama."""
     with _STOCK_CEILING_LOCK:
-        if now - _STOCK_CEILING_CACHE["at"] < 30:
+        if time.time() - _STOCK_CEILING_CACHE["at"] < 30:
             return dict(_STOCK_CEILING_CACHE["data"])
-    data = _load_json(STOCK_CEILING_FILE, {})
-    if not isinstance(data, dict):
-        data = {}
-    with _STOCK_CEILING_LOCK:
+        data = _load_json(STOCK_CEILING_FILE, {})
+        if not isinstance(data, dict):
+            data = {}
         _STOCK_CEILING_CACHE["at"] = time.time()
         _STOCK_CEILING_CACHE["data"] = data
-    return dict(data)
+        return dict(data)
 
 
 def _save_stock_ceiling(data):
-    _save_json(STOCK_CEILING_FILE, data)
     with _STOCK_CEILING_LOCK:
+        _save_json(STOCK_CEILING_FILE, data)
         _STOCK_CEILING_CACHE["at"] = time.time()
         _STOCK_CEILING_CACHE["data"] = dict(data)
 
@@ -6651,6 +6652,15 @@ def _ceiling_fresh(entry, catalog_stock=None):
 
 
 def get_stock_ceiling(product_id, tipe=None, catalog_stock=None):
+    # Perawatan 23 Des 2026 (skenario i): pembersihan entri basi di
+    # sini adalah read-modify-write; tanpa lock, save hasil
+    # pembersihan menimpa cap segar yang baru dicatat thread lain
+    # (record_stock_ceiling) dan sapuan PO menghantam supplier lagi.
+    with _STOCK_CEILING_LOCK:
+        return _get_stock_ceiling_locked(product_id, tipe, catalog_stock)
+
+
+def _get_stock_ceiling_locked(product_id, tipe=None, catalog_stock=None):
     """Batas stok belajar yang masih berlaku untuk satu produk, atau None.
     Kalau tipe diberikan: batas tipe itu, jatuh ke entri lama polos
     kalau belum ada batas per-tipe. Kalau tipe tidak diberikan
@@ -6753,6 +6763,13 @@ def clear_stock_ceiling(product_id, tipe=None):
     berhasil tidak membuktikan stok Acak sudah balik)."""
     if not product_id:
         return
+    # Lock: clear bersamaan record thread lain tidak boleh menimpa
+    # cap segar produk/tipe lain (perawatan 23 Des 2026, skenario i).
+    with _STOCK_CEILING_LOCK:
+        _clear_stock_ceiling_locked(product_id, tipe)
+
+
+def _clear_stock_ceiling_locked(product_id, tipe=None):
     data = load_stock_ceiling()
     changed = False
     for key in ({_ceiling_key(product_id, tipe), product_id} if tipe in ("urut", "acak") else {product_id}):
@@ -6788,22 +6805,22 @@ def _domain_cap_key(product_id, domain):
 
 
 def load_domain_caps():
-    now = time.time()
+    # Seluruhnya di dalam lock, sama seperti load_stock_ceiling
+    # (perawatan 23 Des 2026, skenario i).
     with _DOMAIN_CAP_LOCK:
-        if now - _DOMAIN_CAP_CACHE["at"] < 30:
+        if time.time() - _DOMAIN_CAP_CACHE["at"] < 30:
             return dict(_DOMAIN_CAP_CACHE["data"])
-    data = _load_json(DOMAIN_CAP_FILE, {})
-    if not isinstance(data, dict):
-        data = {}
-    with _DOMAIN_CAP_LOCK:
+        data = _load_json(DOMAIN_CAP_FILE, {})
+        if not isinstance(data, dict):
+            data = {}
         _DOMAIN_CAP_CACHE["at"] = time.time()
         _DOMAIN_CAP_CACHE["data"] = data
-    return dict(data)
+        return dict(data)
 
 
 def _save_domain_caps(data):
-    _save_json(DOMAIN_CAP_FILE, data)
     with _DOMAIN_CAP_LOCK:
+        _save_json(DOMAIN_CAP_FILE, data)
         _DOMAIN_CAP_CACHE["at"] = time.time()
         _DOMAIN_CAP_CACHE["data"] = dict(data)
 
@@ -6835,11 +6852,15 @@ def clear_domain_cap(product_id, domain):
     """Hapus batas domain (order berhasil di domain itu, tipe apa pun)."""
     if not product_id or not domain:
         return
-    data = load_domain_caps()
-    key = _domain_cap_key(product_id, domain)
-    if key in data:
-        del data[key]
-        _save_domain_caps(data)
+    # Lock: clear bersamaan record thread lain tidak boleh menimpa
+    # cap segar domain lain (perawatan 23 Des 2026, skenario i;
+    # cap kutleas.com yang hilang = loop sapuan PO 06:33 WIB).
+    with _DOMAIN_CAP_LOCK:
+        data = load_domain_caps()
+        key = _domain_cap_key(product_id, domain)
+        if key in data:
+            del data[key]
+            _save_domain_caps(data)
 
 
 def _domain_cap_blocks(product_id, domain, qty):
