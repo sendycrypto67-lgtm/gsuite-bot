@@ -17753,7 +17753,59 @@ DELIVERY_GUIDE_TEXT = ("Cara pakai: login dengan email & password di atas. "
                        "Gmail tidak bisa kirim/terima email.")
 
 
+_DELIVERY_IN_PROGRESS = {}
+_DELIVERY_LOCK = threading.Lock()
+
+
 def deliver_accounts(order):
+    """Kirim akun dengan klaim per order (perawatan 25 Des 2026,
+    skenario e): worker fulfill dan sapuan kirim ulang
+    done+delivery_pending bisa memanggil fungsi ini untuk order yang
+    sama bersamaan — status done + delivery_pending memang tersimpan
+    SEBELUM akun dikirim, jadi sapuan melihat kewajiban itu selagi
+    worker masih mengirim. Tanpa klaim, keduanya membaca flag
+    header/file yang sama-sama belum terpasang lalu mengirim header
+    dan file akun DOBEL (terbukti di tes), dan file sementara
+    gsuite_<order>.txt yang sama saling hapus. Satu thread jadi
+    pemilik pengiriman; thread lain menunggu pemilik selesai lalu
+    membaca keadaan segar dari disk: sudah terkirim berarti selesai
+    tanpa kirim ulang, belum terkirim berarti gilirannya mencoba
+    dengan flag progres terbaru."""
+    if not isinstance(order, dict) or not order.get("order_id"):
+        return _deliver_accounts_inner(order)
+    _oid = order["order_id"]
+    while True:
+        with _DELIVERY_LOCK:
+            _event = _DELIVERY_IN_PROGRESS.get(_oid)
+            if _event is None:
+                _event = threading.Event()
+                _DELIVERY_IN_PROGRESS[_oid] = _event
+                break
+        # Thread lain sedang mengirim order ini: tunggu, jangan
+        # kirim dobel. Batas tunggu longgar (retry kirim file saja
+        # bisa 5+15 detik plus timeout Telegram).
+        if not _event.wait(timeout=900):
+            log("deliver_accounts %s: tunggu pengiriman lain timeout"
+                % _oid)
+            return False
+        _fresh = find_order(load_orders(), _oid)
+        if _fresh and _fresh.get("accounts_delivered_at") \
+                and not _fresh.get("delivery_pending"):
+            return True
+        if _fresh:
+            # Pemilik sebelumnya gagal: coba sendiri dengan flag
+            # progres segar (header/chunk/file yang sudah sampai
+            # tidak dikirim ulang).
+            order = _fresh
+    try:
+        return _deliver_accounts_inner(order)
+    finally:
+        with _DELIVERY_LOCK:
+            _DELIVERY_IN_PROGRESS.pop(_oid, None)
+        _event.set()
+
+
+def _deliver_accounts_inner(order):
     """Kirim akun ke pembeli. Balik True kalau akun berhasil terkirim
     (file atau minimal satu chunk teks), False kalau semua pengiriman
     gagal. Kalau gagal total, kabari admin supaya bisa ditindaklanjuti
