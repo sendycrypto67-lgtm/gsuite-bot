@@ -7017,6 +7017,12 @@ def _is_mm_out_of_stock(code, msg):
             or "no_api_key" in low or "still_processing" in low
             or _re.search(r"\bhttp_\d+", low)):
         return False
+    # Pesan internal bot sendiri ("stok GSuite Regular 1 Hari
+    # habis", analisa 25 Des 2026): order gagal lama dengan
+    # api_error itu harus dikenali stok habis supaya resolver
+    # mengubahnya jadi PO, bukan mengkredit dompet.
+    if "stok" in low and "habis" in low:
+        return True
     return _re.search(r"tersedia\s*\d+", s, _re.IGNORECASE) is not None
 
 
@@ -9774,6 +9780,12 @@ def po_regular_resume_once():
             _key = o.get("product")
             product = find_product(products, o.get("product"))
             if product is None:
+                continue
+            # Analisa 25 Des 2026: produk available=False (stok 0 /
+            # maintenance) jangan diantrekan ke fulfill — fulfill
+            # akan mengembalikannya ke antrean dan sapuan berputar
+            # tiap putaran. Tunggu katalog menandainya tersedia.
+            if product.get("available") is False:
                 continue
             qty = max(0, _safe_int(o.get("quantity"), 0))
             if qty <= 0:
@@ -18586,16 +18598,20 @@ def _fulfill_paid_order_inner(order_id, source):
             _po_back_to_waiting(order, "stok habis")
             return
         # Pengaman Maintenance (Sendy, 6 Des 2026 01:57 WIB): order
-        # SUDAH DIBAYAR tapi stok habis saat diproses (produk ada,
-        # tersedia, bukan pre-order, stok efektif < jumlah) — JANGAN
+        # SUDAH DIBAYAR tapi stok habis saat diproses — JANGAN
         # dikredit; otomatis jadi Pre-Order, uang tetap dipegang
-        # untuk antrean, sapuan buatkan begitu stok kembali. Produk
-        # tidak ketemu / tidak tersedia (maintenance) tetap dikredit
-        # seperti dulu (bukan kekurangan stok).
-        if (product and product.get("available")
-                and not product.get("pre_order")
-                and (product.get("stock") or 0) < order["quantity"]
-                and order.get("product") in PO_REGULAR_PRODUCTS):
+        # untuk antrean, sapuan buatkan begitu stok kembali.
+        # Analisa harian 25 Des 2026: katalog asli menandai stok 0
+        # dengan available=False (dan Regular 3/7 Hari bisa hilang
+        # dari katalog sama sekali), jadi syarat lama product ada +
+        # available membuat order Regular berbayar 24 Des 13:22 WIB
+        # dikredit dompet, bukan jadi PO. Untuk produk PO Regular,
+        # stok kurang / tidak tersedia / hilang dari katalog semua
+        # berarti belum bisa dibuat sekarang = antre PO (pembeli
+        # tetap bisa batal, uang kembali penuh). Produk non-PO
+        # (Hotmail/Gacha) tetap dikredit seperti dulu.
+        if (order.get("product") in PO_REGULAR_PRODUCTS
+                and not (product and product.get("pre_order"))):
             if not order.get("paid_source"):
                 order["paid_source"] = source
             save_one_order(order)
