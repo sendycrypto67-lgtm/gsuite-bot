@@ -283,6 +283,76 @@ check("S2 stock-out -> otomatis jadi Pre-Order, TANPA kredit, no 'ditahan'",
       and sum("otomatis jadi Pre-Order" in t for _, t in sent) == 1
       and not any("ditahan" in t for _, t in sent),
       "got %s bal=%s sent=%r" % (_o2.get("status"), b.get_user_balance(123), sent))
+# ---------- S2C-S2F: analisa harian 25 Des 2026 ----------
+# Katalog asli: stok 0 = available False, Regular 3/7 Hari bisa
+# hilang dari katalog. Order Regular berbayar pada keadaan itu
+# wajib jadi PO (bukan kredit dompet seperti kejadian 24 Des
+# 13:22 WIB); produk non-PO tetap dikredit; sapuan PO tidak
+# mengantrekan produk available False.
+check("S2F api_error internal stok habis dikenali",
+      b._is_mm_out_of_stock("", "stok GSuite Regular 1 Hari habis")
+      and not b._is_mm_out_of_stock(
+          "", "insufficient_balance stok habis"))
+b.get_products = lambda force=False: [{"id": "regular_1d", "name": "Regular 1 Hari",
+                                        "stock": 0, "raw_stock": 0, "available": False,
+                                        "price_per_account": 150}]
+_o = {"order_id": "GSB-S2C", "status": "awaiting_admin", "buyer_chat_id": 125,
+      "buyer_username": "u", "product": "regular_1d", "product_name": "Regular 1 Hari",
+      "quantity": 10, "modal_total": 1500, "manual_total": 2400, "sell_total": 2400,
+      "created_at": int(time.time()), "accounts": [], "paid_source": "karuhun",
+      "new_order_notified": True, "auto_paid": True}
+b._save_json(b.ORDERS_FILE, [_o])
+sent = []
+b._fulfill_paid_order_inner("GSB-S2C", "karuhun")
+_o2 = b.find_order(b.load_orders(), "GSB-S2C")
+check("S2C available False stok 0 -> PO, tanpa kredit",
+      _o2.get("status") == "preorder_waiting" and _o2.get("po_regular") is True
+      and b.get_user_balance(125) == 0,
+      "got %s bal=%s" % (_o2.get("status"), b.get_user_balance(125)))
+b.get_products = lambda force=False: [{"id": "regular_1d", "name": "Regular 1 Hari",
+                                        "stock": 100, "raw_stock": 100, "available": True,
+                                        "price_per_account": 150}]
+_o = {"order_id": "GSB-S2D", "status": "awaiting_admin", "buyer_chat_id": 126,
+      "buyer_username": "u", "product": "regular_3d", "product_name": "Regular 3 Hari",
+      "quantity": 10, "modal_total": 3500, "manual_total": 5600, "sell_total": 5600,
+      "created_at": int(time.time()), "accounts": [], "paid_source": "karuhun",
+      "new_order_notified": True, "auto_paid": True}
+b._save_json(b.ORDERS_FILE, [_o])
+b._fulfill_paid_order_inner("GSB-S2D", "karuhun")
+_o2 = b.find_order(b.load_orders(), "GSB-S2D")
+check("S2D produk hilang dari katalog -> PO, tanpa kredit",
+      _o2.get("status") == "preorder_waiting" and _o2.get("po_regular") is True
+      and b.get_user_balance(126) == 0,
+      "got %s bal=%s" % (_o2.get("status"), b.get_user_balance(126)))
+b.get_products = lambda force=False: [{"id": "hotmail", "name": "Hotmail/Outlook",
+                                        "stock": 0, "raw_stock": 0, "available": False,
+                                        "price_per_account": 800}]
+_o = {"order_id": "GSB-S2E", "status": "awaiting_admin", "buyer_chat_id": 127,
+      "buyer_username": "u", "product": "hotmail", "product_name": "Hotmail/Outlook",
+      "quantity": 10, "modal_total": 1500, "manual_total": 2400, "sell_total": 2400,
+      "created_at": int(time.time()), "accounts": [], "paid_source": "karuhun",
+      "new_order_notified": True, "auto_paid": True}
+b._save_json(b.ORDERS_FILE, [_o])
+b._fulfill_paid_order_inner("GSB-S2E", "karuhun")
+_o2 = b.find_order(b.load_orders(), "GSB-S2E")
+check("S2E non-PO stok habis tetap dikredit dompet",
+      _o2.get("status") == "refunded" and b.get_user_balance(127) > 0,
+      "got %s bal=%s" % (_o2.get("status"), b.get_user_balance(127)))
+b.get_products = lambda force=False: [{"id": "regular_1d", "name": "Regular 1 Hari",
+                                        "stock": 100, "raw_stock": 100, "available": False,
+                                        "price_per_account": 150}]
+_o = {"order_id": "GSB-S2F", "status": "preorder_waiting", "buyer_chat_id": 128,
+      "buyer_username": "u", "product": "regular_1d", "product_name": "Regular 1 Hari",
+      "quantity": 10, "modal_total": 1500, "manual_total": 2400, "sell_total": 2400,
+      "created_at": int(time.time()), "accounts": [], "paid_source": "karuhun",
+      "po_regular": True, "is_po": True, "domain": "otomatis", "tipe": "otomatis",
+      "tipe_selected": "otomatis", "new_order_notified": True, "auto_paid": True}
+b._save_json(b.ORDERS_FILE, [_o])
+b.po_regular_resume_once()
+_o2 = b.find_order(b.load_orders(), "GSB-S2F")
+check("S2F sapuan PO lewati available False (tidak berputar)",
+      _o2.get("status") == "preorder_waiting",
+      "got %s" % _o2.get("status"))
 # Stok kembali, order BARU (order lama sudah refunded): mm_create gagal
 # 5xx -> status belum jelas -> tetap failed_api, TIDAK dikredit,
 # pembeli dikabari bot sedang mengecek statusnya.
