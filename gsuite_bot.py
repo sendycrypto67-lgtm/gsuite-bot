@@ -15013,10 +15013,19 @@ def po_committed_modal(exclude_order_id=None, before_created_at=None,
                 continue
             if exclude_order_id and o.get("order_id") == exclude_order_id:
                 continue
+            # Perawatan 24 Des 2026 pagi (skenario c): modal_total /
+            # quantity korup raksasa (mis. 10^12) dulu mengunci
+            # SELURUH saldo reseller — semua pembeli baru ditolak
+            # "melebihi batas" walau saldo cukup. Batasi ke angka
+            # wajar: qty maks 500 (opsi terbesar), modal per akun
+            # maks modal katalog tertinggi; modal korup jatuh ke
+            # qty x modal katalog produknya, bukan nol dan bukan
+            # raksasa.
+            _qty = min(max(0, _safe_int(o.get("quantity"), 0)), 500)
+            _catalog_modal = MODAL_PER_ACCOUNT.get(o.get("product")) or 0
             _modal = _safe_int(o.get("modal_total"), 0)
-            if _modal <= 0:
-                _modal = ((MODAL_PER_ACCOUNT.get(o.get("product")) or 0)
-                          * max(0, _safe_int(o.get("quantity"), 0)))
+            if _modal <= 0 or _modal > (_qty or 500) * 2000:
+                _modal = _catalog_modal * _qty
             if not _modal:
                 continue
             _created = _safe_int(o.get("created_at"), 0)
@@ -15041,6 +15050,17 @@ def po_committed_modal(exclude_order_id=None, before_created_at=None,
                 _exp = (_safe_int(o.get("karuhun_expires_at_server"), 0)
                         or _safe_int(o.get("ipaymu_expired_at"), 0)
                         or (_created + KARUHUN_QRIS_TTL))
+                # Perawatan 24 Des 2026 pagi (skenario c): exp korup
+                # (milidetik / masa depan jauh) dulu membuat
+                # reservasi QRIS lama tidak pernah kedaluwarsa dan
+                # modalnya mengunci saldo selamanya. Exp yang tidak
+                # masuk akal dibanding waktu QRIS dibuat jatuh ke
+                # dibuat + TTL; QRIS baru yang exp-nya korup tetap
+                # dicadangkan selama TTL wajar.
+                _qris_at = max(_created, _safe_int(
+                    o.get("karuhun_created_at"), 0))
+                if _exp > _now + KARUHUN_QRIS_TTL + 3600:
+                    _exp = _qris_at + KARUHUN_QRIS_TTL
                 if _now <= _exp + PAYMENT_GRACE_SECONDS:
                     total += _modal
         except Exception:
