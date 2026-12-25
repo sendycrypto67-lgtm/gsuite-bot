@@ -17979,14 +17979,37 @@ def _deliver_accounts_inner(order):
                              order.get("order_id"), order.get("buyer_chat_id"),
                              len(accounts)))
         return False
-    send_message(chat_id,
-                 "Akun di atas aktif %s. Simpan baik-baik, jangan disebar.\n\n%s" % (
-                     dur if dur else "-", DELIVERY_GUIDE_TEXT),
-                 reply_markup=inline_keyboard([
-                     [("👁 Lihat Email Saja", "emails:%s" % order["order_id"], "primary")],
-                     [("🔄 Beli Lagi", "reorder:%s" % order["order_id"], "success")],
-                     [("📄 Syarat & Ketentuan", "sk", "primary")],
-                 ]))
+    # Footer persisten (perawatan pagi 25 Des 2026, skenario h):
+    # dulu hasil kirim footer tidak dicek dan header yang gagal
+    # sesaat juga tidak pernah menyusul — akun sampai tapi header
+    # (ID/password/kadaluarsa) atau footer panduan hilang selamanya
+    # karena order langsung ditandai terkirim. Sekarang pengiriman
+    # baru tuntas kalau header + akun + footer semuanya sampai;
+    # yang kurang dikirim sapuan kirim ulang tanpa mengulang bagian
+    # yang sudah sampai (flag header/file/chunk/footer persisten).
+    if not order.get("delivery_footer_sent"):
+        _fr = send_message(chat_id,
+                     "Akun di atas aktif %s. Simpan baik-baik, jangan disebar.\n\n%s" % (
+                         dur if dur else "-", DELIVERY_GUIDE_TEXT),
+                     reply_markup=inline_keyboard([
+                         [("👁 Lihat Email Saja", "emails:%s" % order["order_id"], "primary")],
+                         [("🔄 Beli Lagi", "reorder:%s" % order["order_id"], "success")],
+                         [("📄 Syarat & Ketentuan", "sk", "primary")],
+                     ]))
+        if _fr.get("ok"):
+            order["delivery_footer_sent"] = True
+            try:
+                save_one_order(order)
+            except Exception:
+                pass
+    if not order.get("delivery_header_sent") \
+            or not order.get("delivery_footer_sent"):
+        log("deliver_accounts %s: akun sampai tapi %s belum terkirim, "
+            "sapuan kirim ulang yang menyusulkan" % (
+                order["order_id"],
+                "header" if not order.get("delivery_header_sent")
+                else "footer"))
+        return False
     # Upsell 7 Hari (Sendy 4 Des 2026): satu pesan tawaran setelah
     # akun 1 Hari terkirim (hanya regular_1d, sekali per order).
     _send_upsell_7d_after_delivery(order)
