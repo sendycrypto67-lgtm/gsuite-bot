@@ -531,7 +531,8 @@ check("H7: restock sweep credits failed_stock, no MM create",
       store_o["ORD-H7"]["status"] == "refunded"
       and b.get_user_balance(CHAT) == 2010 and mm_calls == [],
       repr((store_o["ORD-H7"], mm_calls)))
-# H8: fulfill stok 0 -> kredit dompet + tutup (bukan parkir).
+# H8: fulfill stok 0 available=False -> Pre-Order (analisa 25 Des
+# 2026), uang dipegang antrean, BUKAN kredit dompet.
 reset_all()
 b.mm_get_account = lambda: {"ok": True, "json": {"data": {"balance": 100000}}}
 b.get_products = lambda force=False: [
@@ -542,10 +543,10 @@ o = _h_order("ORD-H8", status="awaiting_admin", paid_via_balance=False,
 o["new_order_notified"] = True
 o["paid_source"] = "karuhun"
 b._fulfill_paid_order_inner("ORD-H8", "karuhun")
-check("H8: fulfill stock 0 -> refunded + wallet credited 2010",
-      store_o["ORD-H8"]["status"] == "refunded"
-      and b.get_user_balance(CHAT) == 2010
-      and any("masuk ke dompet kamu" in t for _, t in sent),
+check("H8: fulfill stock 0 -> preorder_waiting, tanpa kredit",
+      store_o["ORD-H8"]["status"] == "preorder_waiting"
+      and store_o["ORD-H8"].get("po_regular")
+      and b.get_user_balance(CHAT) == 0,
       repr((store_o["ORD-H8"], b.get_user_balance(CHAT))))
 # H9: fulfill mm_create gagal out_of_stock (Pengaman Maintenance,
 # Sendy 6 Des 2026 01:57 WIB) -> JANGAN kredit. Order yang sudah
