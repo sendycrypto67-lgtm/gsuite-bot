@@ -1931,6 +1931,29 @@ def find_product(products, product_id):
     return None
 
 
+_PO_REGULAR_NAMES = {"regular_1d": "GSuite Regular 1 Hari",
+                     "regular_3d": "GSuite Regular 3 Hari",
+                     "regular_7d": "GSuite Regular 7 Hari"}
+
+
+def _po_regular_fallback_product(products, product_id):
+    """Produk Regular sintetis stok 0 untuk jalur Pre-Order saat
+    produknya hilang dari katalog supplier (Regular 3/7 Hari absen
+    sejak 23 Des 2026; perawatan 26 Des 2026 skenario j). Katalog
+    yang berhasil dimuat tapi tidak memuat produk itu = stok habis
+    untuk PO, sama seperti available=False stok 0, bukan katalog
+    gagal dimuat. Katalog kosong/None tetap None (fail-closed:
+    jangan debit pembeli berdasarkan katalog yang tidak terbaca).
+    Harga modal dari MODAL_PER_ACCOUNT, harga jual tetap dari
+    SELL_PRICE_PER_ACCOUNT di pemanggil."""
+    if product_id not in _PO_REGULAR_NAMES or not products:
+        return None
+    return {"id": product_id, "name": _PO_REGULAR_NAMES[product_id],
+            "stock": 0, "raw_stock": 0, "available": False,
+            "price_per_account": MODAL_PER_ACCOUNT.get(product_id) or 0,
+            "min_quantity": MIN_GSUITE_QTY}
+
+
 def format_catalog(products, chat_id=None):
     """Catalog for buyers: only the SELL price and live stock.
     The supplier modal price is NEVER shown here. Prices are flat
@@ -5269,6 +5292,9 @@ def pay_with_balance(chat_id, order_id):
         # bayar supaya pembeli bisa coba lagi nanti atau pakai QRIS.
         _products = get_products(force=True)
         _product = find_product(_products, order.get("product")) if _products else None
+        if _product is None and order.get("is_po"):
+            _product = _po_regular_fallback_product(
+                _products, order.get("product"))
         _qty = int(order.get("quantity") or 0)
         if _product is None:
             send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
@@ -6676,6 +6702,14 @@ def _get_stock_ceiling_locked(product_id, tipe=None, catalog_stock=None):
         return None
     data = load_stock_ceiling()
     dirty = False
+    # Perawatan 26 Des 2026 (skenario i): bersihkan SEMUA entri basi,
+    # bukan hanya kunci yang sedang dibaca. Entri produk yang hilang
+    # dari katalog (regular_3d:urut umur 70 jam) tidak pernah dibaca
+    # lagi sehingga tidak pernah dibersihkan dan menumpuk di file.
+    for _k in list(data):
+        if _learned_cap_value(data.get(_k), STOCK_CEILING_TTL) is None:
+            del data[_k]
+            dirty = True
 
     def _fresh(key):
         nonlocal dirty
@@ -6801,7 +6835,7 @@ def _domain_cap_key(product_id, domain):
     menahan order urut di domain yang sama dan pembeli kedua tetap
     bayar lalu gagal. Sekarang satu cap menahan SEMUA tipe di domain
     itu sampai kedaluwarsa / order berhasil di domain itu."""
-    return "%s:%s" % (product_id, (domain or "").lower())
+    return "%s:%s" % (product_id, (domain or "").strip().lower())
 
 
 def load_domain_caps():
@@ -6844,7 +6878,20 @@ def get_domain_cap(product_id, domain):
     (perawatan 17 Des 2026, skenario i)."""
     if not product_id or not domain:
         return None
-    entry = load_domain_caps().get(_domain_cap_key(product_id, domain))
+    # Perawatan 26 Des 2026 (skenario i): entri basi dibersihkan dari
+    # file saat dibaca (cap segar domain lain dipertahankan), sama
+    # seperti ceiling. Tanpa ini cap domain kering berumur berhari-
+    # hari menumpuk selamanya walau sudah tidak memblokir.
+    with _DOMAIN_CAP_LOCK:
+        data = load_domain_caps()
+        dirty = False
+        for _k in list(data):
+            if _learned_cap_value(data.get(_k), DOMAIN_CAP_TTL) is None:
+                del data[_k]
+                dirty = True
+        if dirty:
+            _save_domain_caps(data)
+        entry = data.get(_domain_cap_key(product_id, domain))
     return _learned_cap_value(entry, DOMAIN_CAP_TTL)
 
 
@@ -11685,6 +11732,11 @@ def _subscription_fire(sub, now):
 
     products = get_products(force=True)
     product = find_product(products, pid) if products else None
+    if product is None and not is_paused(pid):
+        # Perawatan 26 Des 2026 (skenario j): produk Regular hilang
+        # dari katalog = stok habis, langganan jadi Pre-Order di
+        # belakang antrean, bukan dilewati satu siklus penuh.
+        product = _po_regular_fallback_product(products, pid)
     if not product or is_paused(pid):
         return _skip("produk tidak tersedia / dijeda.", "unavailable")
     if find_pending_order(load_orders(), buyer):
@@ -16306,6 +16358,8 @@ def show_dynamic_qris(chat_id, order, orders):
         return False
     products = get_products(force=True)
     product = find_product(products, product_id) if products else None
+    if product is None and order.get("is_po"):
+        product = _po_regular_fallback_product(products, product_id)
     if not product:
         send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
         order["status"] = "awaiting_payment_choice"
@@ -17315,6 +17369,10 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
         return
     products = get_products(force=True)
     product = find_product(products, product_id) if products else None
+    if product is None and is_po:
+        # Perawatan 26 Des 2026 (skenario j): Pre-Order Regular yang
+        # produknya hilang dari katalog tetap dibuat sebagai PO.
+        product = _po_regular_fallback_product(products, product_id)
     if not product:
         send_message(chat_id, "Katalog sedang tidak bisa dimuat. Coba lagi sebentar lagi.")
         return
@@ -17364,7 +17422,12 @@ def create_order_and_show_qris(chat_id, username, is_po=False, show_payment=True
                        and product_id in _po_ahead_pids(orders))
     if _po_queue_ahead:
         _is_po_regular = True
-    if not product.get("available"):
+    if not product.get("available") and not _is_po_regular:
+        # Perawatan 26 Des 2026 (skenario j): katalog asli supplier
+        # menandai stok 0 dengan available=False. Untuk Pre-Order
+        # Regular itu stok habis biasa, bukan maintenance: order PO
+        # tetap dibuat dan mengantre. Order biasa tetap tertahan
+        # supaya pembeli tidak bisa bayar untuk stok kosong.
         send_message(chat_id, "⚠️ %s sedang maintenance, tidak bisa dibeli." % (
             product.get("name") or product_id))
         return
