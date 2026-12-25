@@ -180,8 +180,8 @@ check("R7 http_502 BUKAN stok habis",
       b._is_mm_out_of_stock("http_502", "gateway timeout") is False)
 check("R8 still_processing BUKAN stok habis",
       b._is_mm_out_of_stock("still_processing", "masih diproses") is False)
-check("R9 pesan biasa tanpa kode/pola BUKAN stok habis",
-      b._is_mm_out_of_stock("", "stok habis") is False
+check("R9 pesan stok habis internal = stok habis, pesan kosong bukan",
+      b._is_mm_out_of_stock("", "stok GSuite Regular 1 Hari habis") is True
       and b._is_mm_out_of_stock("", "") is False)
 check("R10 pesan 'tidak tersedia' TANPA kode product_unavailable BUKAN stok habis",
       b._is_mm_out_of_stock("", MSG_LIVE) is False)
