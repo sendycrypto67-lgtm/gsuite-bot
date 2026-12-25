@@ -227,8 +227,8 @@ check("F8 http_502 BUKAN stok habis",
       b._is_mm_out_of_stock("http_502", "gateway timeout") is False)
 check("F9 invalid_api_key BUKAN stok habis",
       b._is_mm_out_of_stock("invalid_api_key", "kunci salah") is False)
-check("F10 pesan biasa tanpa kode/pola BUKAN stok habis",
-      b._is_mm_out_of_stock("", "stok habis") is False
+check("F10 pesan stok habis internal = stok habis, pesan kosong bukan",
+      b._is_mm_out_of_stock("", "stok GSuite Regular 1 Hari habis") is True
       and b._is_mm_out_of_stock("", "") is False)
 check("F11 teks popup maintenance persis (maks ~200 karakter)",
       b.MAINTENANCE_POPUP_TEXT % "Regular 1 Hari" == POPUP_TEXT
