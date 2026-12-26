@@ -8012,6 +8012,30 @@ def _run_broadcast_job(job_id):
                 "lagi, kembali pending" % label)
             _broadcast_job_remove(job_id)
             return
+    # Perawatan 26 Des 2026 pagi (skenario b): job "preorder-done"
+    # yang sudah terantre diperiksa ulang sebelum jalan, sama seperti
+    # restock. Antrean PO bisa terbentuk lagi selagi job menunggu
+    # worker broadcast serial, dan teksnya mengundang order langsung
+    # menyalip PO berbayar baru; kabar basi >1 jam juga tidak boleh
+    # terkirim. Job dibuang tapi pantauan satu kali dipasang lagi
+    # supaya kabar yang benar tetap terkirim saat syarat terpenuhi
+    # lagi. Job yang sudah terkirim sebagian dilanjutkan apa adanya
+    # (memasang ulang akan mengirimi penerima lama dua kali).
+    if kind == "preorder-done" and not job.get("sent_to"):
+        _stale = time.time() - int(job.get("created_at") or 0) > 3600
+        _ahead = _po_broadcast_blocking_pids()
+        if _stale or (_ahead & set(_BROADCAST_READY_PRODUCTS)):
+            _save_json(PREORDER_DONE_BROADCAST_STATE_FILE, {
+                "armed": True,
+                "sent": False,
+                "rearmed_at": int(time.time()),
+            })
+            log("broadcast preorder-selesai ditahan: %s, pantauan "
+                "dipasang lagi" % ("kabar basi lebih dari 1 jam"
+                                   if _stale else
+                                   "antrean Pre-Order terbentuk lagi"))
+            _broadcast_job_remove(job_id)
+            return
     _broadcast_job_update(job_id, status="sending",
                           started_at=int(time.time()))
     try:
@@ -9824,146 +9848,155 @@ def po_regular_resume_once():
                     _committed_tipe[(_pid2, _tt)] = (
                         _committed_tipe.get((_pid2, _tt), 0) + _q2)
         for o in candidates:
-            _key = o.get("product")
-            product = find_product(products, o.get("product"))
-            if product is None:
-                continue
-            # Analisa 25 Des 2026: produk available=False (stok 0 /
-            # maintenance) jangan diantrekan ke fulfill — fulfill
-            # akan mengembalikannya ke antrean dan sapuan berputar
-            # tiap putaran. Tunggu katalog menandainya tersedia.
-            if product.get("available") is False:
-                continue
-            qty = max(0, _safe_int(o.get("quantity"), 0))
-            if qty <= 0:
-                continue
-            # Stok efektif pakai saldo bebas (live - cadangan PO yang
-            # dibayar lebih dulu; PO sendiri tidak dihitung) dikurangi
-            # modal PO yang sudah diantrekan putaran ini.
-            _free = live_balance - po_committed_modal(
-                exclude_order_id=o.get("order_id"),
-                before_created_at=_safe_int(o.get("created_at"), 0))
-            # Modal kandidat yang baru diantrekan sudah terhitung di
-            # po_committed_modal (statusnya awaiting_admin), jangan
-            # dikurangkan dua kali (audit 14 Des 2026).
-            # Rotasi cepat (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap
-            # 1 menit cari Urut dan Acak sampai dapat (Urut dulu,
-            # kalau belum cukup Random; PO Acak sebaliknya). Pilihan
-            # pembeli dibaca dari tipe_selected (order lama tanpa
-            # field itu jatuh ke tipe tercatat). PO Otomatis (Sendy,
-            # 6 Des 2026 03:08 WIB) sudah fleksibel sejak awal.
-            if _domain_cap_blocks(o.get("product"),
-                                  o.get("domain") or "otomatis", qty):
-                # PO domain spesifik kering dilewati, fokus pembeli
-                # lain (Sendy 15 Des 2026). Kalau stok otomatis
-                # cukup, arahkan lagi pindah otomatis maks 1x/24 jam
-                # selama belum menolak.
-                _maybe_warn_po_domain_restock(o, product, _free)
-                continue
-            _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
-            _po_tipe, _sw = _resolve_tipe(
-                product, qty, _sel, _free,
-                committed={t: _committed_tipe.get((_key, t), 0)
-                           for t in ("urut", "acak")})
-            _is_retest = False
-            if _po_tipe is None:
-                # 7 Des 2026 (Sendy: matikan probe cron): kedua tipe
-                # terkunci batas belajar — coba lagi pakai order
-                # pembeli itu sendiri kalau sudah saatnya (katalog
-                # naik / batas sudah tua). Bukan akun palsu, bukan
-                # saldo keluar: create gagal tidak dipungut biaya.
-                _po_tipe = _po_retest_type(o, product)
+            # Perawatan 26 Des 2026 pagi (skenario a): satu
+            # kandidat yang error (peringatan domain gagal kirim,
+            # data korup, simpan gagal) tidak boleh menghentikan
+            # sapuan: PO sesudahnya tetap diantrekan putaran yang
+            # sama selagi restock masih ada.
+            try:
+                _key = o.get("product")
+                product = find_product(products, o.get("product"))
+                if product is None:
+                    continue
+                # Analisa 25 Des 2026: produk available=False (stok 0 /
+                # maintenance) jangan diantrekan ke fulfill — fulfill
+                # akan mengembalikannya ke antrean dan sapuan berputar
+                # tiap putaran. Tunggu katalog menandainya tersedia.
+                if product.get("available") is False:
+                    continue
+                qty = max(0, _safe_int(o.get("quantity"), 0))
+                if qty <= 0:
+                    continue
+                # Stok efektif pakai saldo bebas (live - cadangan PO yang
+                # dibayar lebih dulu; PO sendiri tidak dihitung) dikurangi
+                # modal PO yang sudah diantrekan putaran ini.
+                _free = live_balance - po_committed_modal(
+                    exclude_order_id=o.get("order_id"),
+                    before_created_at=_safe_int(o.get("created_at"), 0))
+                # Modal kandidat yang baru diantrekan sudah terhitung di
+                # po_committed_modal (statusnya awaiting_admin), jangan
+                # dikurangkan dua kali (audit 14 Des 2026).
+                # Rotasi cepat (Sendy, 6 Des 2026 17:30-17:32 WIB): tiap
+                # 1 menit cari Urut dan Acak sampai dapat (Urut dulu,
+                # kalau belum cukup Random; PO Acak sebaliknya). Pilihan
+                # pembeli dibaca dari tipe_selected (order lama tanpa
+                # field itu jatuh ke tipe tercatat). PO Otomatis (Sendy,
+                # 6 Des 2026 03:08 WIB) sudah fleksibel sejak awal.
+                if _domain_cap_blocks(o.get("product"),
+                                      o.get("domain") or "otomatis", qty):
+                    # PO domain spesifik kering dilewati, fokus pembeli
+                    # lain (Sendy 15 Des 2026). Kalau stok otomatis
+                    # cukup, arahkan lagi pindah otomatis maks 1x/24 jam
+                    # selama belum menolak.
+                    _maybe_warn_po_domain_restock(o, product, _free)
+                    continue
+                _sel = o.get("tipe_selected") or o.get("tipe") or "urut"
+                _po_tipe, _sw = _resolve_tipe(
+                    product, qty, _sel, _free,
+                    committed={t: _committed_tipe.get((_key, t), 0)
+                               for t in ("urut", "acak")})
+                _is_retest = False
                 if _po_tipe is None:
-                    continue
-                _is_retest = True
-                _sw = _sel if (_po_tipe != _sel
-                               and _sel in ("urut", "acak")) else None
-            if _is_retest:
-                _eff = effective_stock(product, _free, _po_tipe,
-                                       ignore_ceiling=True)
-            else:
-                _eff = effective_stock(product, _free, _po_tipe)
-            # Sisi tipe yang dipilih harus masih muat sesudah komitmen
-            # tipe itu, dan total terkomitmen produk tidak boleh
-            # melebihi katalog (tanpa batas belajar, stok efektif
-            # tiap tipe sama dengan total katalog, jadi tanpa batas
-            # total ini sapuan bisa mengantrekan katalog dua kali).
-            _catalog = _safe_int(product.get("raw_stock"), None)
-            if _catalog is None:
-                _catalog = _safe_int(product.get("stock"), 0)
-            if (_eff - _committed_tipe.get((_key, _po_tipe), 0) < qty
-                    or _committed_units.get(_key, 0) + qty > _catalog):
-                continue
-            _need = _safe_int(o.get("modal_total"), 0)
-            if _need <= 0:
-                _need = qty * (MODAL_PER_ACCOUNT.get(_key) or 0)
-            if _free < _need:
-                _po_alert_balance_once(o)
-                continue
-            # Giliran tiba: antrekan ke fulfill biasa.
-            fresh = find_order(load_orders(), o.get("order_id"))
-            if not fresh or fresh.get("status") != "preorder_waiting":
-                continue
-            with DATA_LOCK:
-                # Audit mendalam 7 Des 2026, #10: flip antrean ->
-                # awaiting_admin dalam lock yang sama dengan batal PO
-                # dan klaim fulfill, supaya PO tidak dibatalkan dan
-                # dipenuhi bersamaan.
-                _f2 = find_order(load_orders(), o.get("order_id"))
-                if not _f2 or _f2.get("status") != "preorder_waiting":
-                    continue
-                _f2["status"] = "awaiting_admin"
-                _f2["auto_paid"] = True
-                # Kunci tipe konkret yang dikirim ke supplier (PO Otomatis
-                # yang tadi fleksibel sekarang jadi Urut/Acak).
-                _f2["tipe"] = _po_tipe
+                    # 7 Des 2026 (Sendy: matikan probe cron): kedua tipe
+                    # terkunci batas belajar — coba lagi pakai order
+                    # pembeli itu sendiri kalau sudah saatnya (katalog
+                    # naik / batas sudah tua). Bukan akun palsu, bukan
+                    # saldo keluar: create gagal tidak dipungut biaya.
+                    _po_tipe = _po_retest_type(o, product)
+                    if _po_tipe is None:
+                        continue
+                    _is_retest = True
+                    _sw = _sel if (_po_tipe != _sel
+                                   and _sel in ("urut", "acak")) else None
                 if _is_retest:
-                    # Percobaan ulang: worker fulfill mengabaikan batas
-                    # belajar di pra-cek stok (create supplier yang
-                    # memutuskan). Flag dipakai sekali saja.
-                    # po_retest_at dicatat DI SINI, dalam save klaim yang
-                    # sama sebelum _queue_fulfill (perawatan 16 Des
-                    # 2026): dulu dicatat sesudah queue, kalah race versi
-                    # dengan worker fulfill yang menyimpan berkali-kali,
-                    # save-nya dibuang diam-diam oleh penjaga _v, jeda
-                    # 5 menit tidak pernah berlaku, dan sapuan
-                    # menghantam create supplier tiap ~8 detik
-                    # (order PO 10 akun, 224x fade_qris gagal).
-                    _f2["po_retest"] = True
-                    _f2["po_retest_tipe"] = _po_tipe
-                    _f2["po_retest_at"] = int(time.time())
-                _f2["po_balance_warned"] = False
-                if not _f2.get("paid_source"):
-                    _f2["paid_source"] = "po_sweep"
-                save_one_order(_f2)
-                fresh = _f2
-            if _queue_fulfill(fresh["order_id"], "po_sweep"):
-                _committed_units[_key] = _committed_units.get(_key, 0) + qty
-                _committed_tipe[(_key, _po_tipe)] = (
-                    _committed_tipe.get((_key, _po_tipe), 0) + qty)
-                _committed_this_sweep += _need
-                # po_retest_at sudah dicatat saat klaim di atas, jangan
-                # tulis lagi di sini (race versi dengan worker).
-                # Tipe yang dapat tidak sesuai pilihan pembeli: kirim
-                # permintaan maaf saja (Sendy, 6 Des 2026 17:32 WIB),
-                # sekali per order (flag tipe_switch_noted dipakai
-                # ulang supaya pembeli tidak dikabari dua kali kalau
-                # gerbang bayar sudah kirim kalimat pindah tipe).
-                # PO Otomatis tidak perlu dikabari.
-                if _sw and _sel != "otomatis":
-                    _send_po_tipe_apology(
-                        fresh.get("buyer_chat_id"), fresh, _sw, _po_tipe)
-            else:
-                # Fulfill tidak jadi diantrekan: kembalikan ke
-                # antrean, KECUALI order sudah diantrekan/diproses
-                # thread lain (jangan rebut gilirannya).
-                _back = find_order(load_orders(), fresh["order_id"])
-                if (_back and _back.get("status") == "awaiting_admin"
-                        and not _back.get("fulfill_queued")
-                        and _back.get("order_id") not in FULFILL_IN_PROGRESS):
-                    _back["status"] = "preorder_waiting"
-                    _back["po_retest"] = False
-                    save_one_order(_back)
+                    _eff = effective_stock(product, _free, _po_tipe,
+                                           ignore_ceiling=True)
+                else:
+                    _eff = effective_stock(product, _free, _po_tipe)
+                # Sisi tipe yang dipilih harus masih muat sesudah komitmen
+                # tipe itu, dan total terkomitmen produk tidak boleh
+                # melebihi katalog (tanpa batas belajar, stok efektif
+                # tiap tipe sama dengan total katalog, jadi tanpa batas
+                # total ini sapuan bisa mengantrekan katalog dua kali).
+                _catalog = _safe_int(product.get("raw_stock"), None)
+                if _catalog is None:
+                    _catalog = _safe_int(product.get("stock"), 0)
+                if (_eff - _committed_tipe.get((_key, _po_tipe), 0) < qty
+                        or _committed_units.get(_key, 0) + qty > _catalog):
+                    continue
+                _need = _safe_int(o.get("modal_total"), 0)
+                if _need <= 0:
+                    _need = qty * (MODAL_PER_ACCOUNT.get(_key) or 0)
+                if _free < _need:
+                    _po_alert_balance_once(o)
+                    continue
+                # Giliran tiba: antrekan ke fulfill biasa.
+                fresh = find_order(load_orders(), o.get("order_id"))
+                if not fresh or fresh.get("status") != "preorder_waiting":
+                    continue
+                with DATA_LOCK:
+                    # Audit mendalam 7 Des 2026, #10: flip antrean ->
+                    # awaiting_admin dalam lock yang sama dengan batal PO
+                    # dan klaim fulfill, supaya PO tidak dibatalkan dan
+                    # dipenuhi bersamaan.
+                    _f2 = find_order(load_orders(), o.get("order_id"))
+                    if not _f2 or _f2.get("status") != "preorder_waiting":
+                        continue
+                    _f2["status"] = "awaiting_admin"
+                    _f2["auto_paid"] = True
+                    # Kunci tipe konkret yang dikirim ke supplier (PO Otomatis
+                    # yang tadi fleksibel sekarang jadi Urut/Acak).
+                    _f2["tipe"] = _po_tipe
+                    if _is_retest:
+                        # Percobaan ulang: worker fulfill mengabaikan batas
+                        # belajar di pra-cek stok (create supplier yang
+                        # memutuskan). Flag dipakai sekali saja.
+                        # po_retest_at dicatat DI SINI, dalam save klaim yang
+                        # sama sebelum _queue_fulfill (perawatan 16 Des
+                        # 2026): dulu dicatat sesudah queue, kalah race versi
+                        # dengan worker fulfill yang menyimpan berkali-kali,
+                        # save-nya dibuang diam-diam oleh penjaga _v, jeda
+                        # 5 menit tidak pernah berlaku, dan sapuan
+                        # menghantam create supplier tiap ~8 detik
+                        # (order PO 10 akun, 224x fade_qris gagal).
+                        _f2["po_retest"] = True
+                        _f2["po_retest_tipe"] = _po_tipe
+                        _f2["po_retest_at"] = int(time.time())
+                    _f2["po_balance_warned"] = False
+                    if not _f2.get("paid_source"):
+                        _f2["paid_source"] = "po_sweep"
+                    save_one_order(_f2)
+                    fresh = _f2
+                if _queue_fulfill(fresh["order_id"], "po_sweep"):
+                    _committed_units[_key] = _committed_units.get(_key, 0) + qty
+                    _committed_tipe[(_key, _po_tipe)] = (
+                        _committed_tipe.get((_key, _po_tipe), 0) + qty)
+                    _committed_this_sweep += _need
+                    # po_retest_at sudah dicatat saat klaim di atas, jangan
+                    # tulis lagi di sini (race versi dengan worker).
+                    # Tipe yang dapat tidak sesuai pilihan pembeli: kirim
+                    # permintaan maaf saja (Sendy, 6 Des 2026 17:32 WIB),
+                    # sekali per order (flag tipe_switch_noted dipakai
+                    # ulang supaya pembeli tidak dikabari dua kali kalau
+                    # gerbang bayar sudah kirim kalimat pindah tipe).
+                    # PO Otomatis tidak perlu dikabari.
+                    if _sw and _sel != "otomatis":
+                        _send_po_tipe_apology(
+                            fresh.get("buyer_chat_id"), fresh, _sw, _po_tipe)
+                else:
+                    # Fulfill tidak jadi diantrekan: kembalikan ke
+                    # antrean, KECUALI order sudah diantrekan/diproses
+                    # thread lain (jangan rebut gilirannya).
+                    _back = find_order(load_orders(), fresh["order_id"])
+                    if (_back and _back.get("status") == "awaiting_admin"
+                            and not _back.get("fulfill_queued")
+                            and _back.get("order_id") not in FULFILL_IN_PROGRESS):
+                        _back["status"] = "preorder_waiting"
+                        _back["po_retest"] = False
+                        save_one_order(_back)
+            except Exception as _e:
+                log("sapuan PO %s error, lanjut kandidat berikut: %s"
+                    % ((o or {}).get("order_id"), _e))
     finally:
         with _PO_SWEEP_LOCK:
             _PO_SWEEP_IN_PROGRESS[0] = False
